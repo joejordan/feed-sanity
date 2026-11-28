@@ -43,6 +43,32 @@ export function listPart(values: Iterable<string>): readonly string[] | null {
   return distinct.size > 0 ? [...distinct] : null;
 }
 
+/**
+ * Builds a memoized `FilterFields` view from a map of lazy per-part readers.
+ * Each reader runs at most once per item evaluation (preserving `null` results).
+ */
+export function createLazyFields(
+  readers: Readonly<Record<string, () => FilterFieldValue>>,
+  textParts?: readonly string[],
+): FilterFields {
+  const cache = new Map<string, FilterFieldValue>();
+  return {
+    ...(textParts ? { textParts } : {}),
+    get(name) {
+      if (cache.has(name)) {
+        return cache.get(name) ?? null;
+      }
+      const read = Object.hasOwn(readers, name) ? readers[name] : undefined;
+      if (!read) {
+        return null;
+      }
+      const value = read();
+      cache.set(name, value);
+      return value;
+    },
+  };
+}
+
 export interface ConditionResult {
   readonly matched: boolean;
   /** The text that matched, for `{match}` in notes. */
@@ -268,18 +294,27 @@ function testText(condition: TextCondition, context: FilterContext): ConditionRe
 // Other conditions
 // ---------------------------------------------------------------------------
 
-const badSelectors = new WeakSet<ElementCondition>();
+const selectorValidity = new WeakMap<ElementCondition, boolean>();
 
 function testElement(condition: ElementCondition, context: FilterContext): ConditionResult {
   const selector = condition.selector.trim();
-  if (!selector || !context.element || badSelectors.has(condition)) {
+  if (!selector || !context.element) {
+    return NO_MATCH;
+  }
+  const knownValid = selectorValidity.get(condition);
+  if (knownValid === false) {
     return NO_MATCH;
   }
   let found: boolean;
   try {
+    if (knownValid === undefined) {
+      // Validate selector syntax once per condition even when the first tested element is empty.
+      context.element.ownerDocument.createElement('div').querySelectorAll(selector);
+      selectorValidity.set(condition, true);
+    }
     found = queryDeepFirst(context.element, selector, OWN_ATTR) !== null;
   } catch (error) {
-    badSelectors.add(condition);
+    selectorValidity.set(condition, false);
     context.report?.(`Filter selector does not parse: ${selector}`, error);
     return NO_MATCH;
   }

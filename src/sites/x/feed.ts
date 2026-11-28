@@ -3,7 +3,9 @@ import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
-import { listPart } from '../../core/filter-engine';
+import { hasBadgeText } from '../../core/dom';
+import { createLazyFields, listPart } from '../../core/filter-engine';
+import { OWN_ATTR } from '../../core/surface';
 import { SiteFeed } from '../shared/feed';
 import { X_TWEET } from './selectors';
 
@@ -24,24 +26,13 @@ function hasDomAdSignal(article: Element): boolean {
   if (article.querySelector('[data-testid="placementTracking"]') !== null) {
     return true;
   }
-  const doc = article.ownerDocument ?? document;
-  const walker = doc.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const value = node.nodeValue;
-    if (!value || value.length > 16) {
-      continue;
-    }
-    const raw = value.trim();
-    if (raw !== 'Ad' && raw !== 'Promoted') {
-      continue;
-    }
-    // Ignore ordinary tweet body text whose content happens to be "Ad" or "Promoted".
-    if (node.parentElement?.closest('[data-testid="tweetText"]')) {
-      continue;
-    }
-    return true;
-  }
-  return false;
+  // Ignore ordinary tweet body text whose content happens to be "Ad" or "Promoted".
+  return hasBadgeText(article, (raw) => raw === 'Ad' || raw === 'Promoted', {
+    maxLength: 16,
+    excludeSelector: '[data-testid="tweetText"]',
+    skipAttr: OWN_ATTR,
+    pierceShadow: false,
+  });
 }
 
 /** Parts whose text a filter's replace action rewrites on screen. */
@@ -51,70 +42,38 @@ function readXFields(
   article: HTMLElement,
   signals: { readonly isAd: boolean; readonly isSuggested: boolean },
 ): FilterFields {
-  let allText: string | undefined;
-  let tweetText: string | undefined;
-  let author: string | undefined;
-  let hashtags: readonly string[] | null | undefined;
-  let links: readonly string[] | null | undefined;
-  let images: readonly string[] | null | undefined;
-
-  return {
-    textParts: X_TEXT_PARTS,
-    get(name) {
-      switch (name) {
-        case 'text':
-          allText ??= article.textContent ?? '';
-          return allText;
-        case 'body':
-          if (tweetText === undefined) {
-            const direct = article.querySelector('[data-testid="tweetText"]')?.textContent;
-            if (direct) {
-              tweetText = direct;
-            } else {
-              allText ??= article.textContent ?? '';
-              tweetText = allText;
-            }
-          }
-          return tweetText;
-        case 'author':
-          author ??= article.querySelector('[data-testid="User-Name"]')?.textContent ?? '';
-          return author;
-        case 'hashtags':
-          if (hashtags === undefined) {
-            hashtags = listPart(
-              [...article.querySelectorAll('a[href^="/hashtag/"]')].map((a) =>
-                (a.textContent ?? '').trim().replace(/^#/, ''),
-              ),
-            );
-          }
-          return hashtags;
-        case 'link_urls':
-          if (links === undefined) {
-            links = listPart(
-              [...article.querySelectorAll('a[href]')]
-                .map((a) => a.getAttribute('href') ?? '')
-                .filter((href) => href.startsWith('http')),
-            );
-          }
-          return links;
-        case 'image_text':
-          if (images === undefined) {
-            images = listPart(
-              [...article.querySelectorAll('img[alt]')]
-                .map((img) => img.getAttribute('alt')?.trim() ?? '')
-                .filter((alt) => alt !== 'Image'),
-            );
-          }
-          return images;
-        case 'sponsored':
-          return signals.isAd ? 'sponsored' : null;
-        case 'suggested':
-          return signals.isSuggested ? 'suggested' : null;
-        default:
-          return null;
-      }
+  const fields = createLazyFields(
+    {
+      text: () => article.textContent ?? '',
+      body: () => {
+        const direct = article.querySelector('[data-testid="tweetText"]')?.textContent;
+        return direct || (fields.get('text') as string);
+      },
+      author: () => article.querySelector('[data-testid="User-Name"]')?.textContent ?? '',
+      hashtags: () =>
+        listPart(
+          [...article.querySelectorAll('a[href^="/hashtag/"]')].map((a) =>
+            (a.textContent ?? '').trim().replace(/^#/, ''),
+          ),
+        ),
+      link_urls: () =>
+        listPart(
+          [...article.querySelectorAll('a[href]')]
+            .map((a) => a.getAttribute('href') ?? '')
+            .filter((href) => href.startsWith('http')),
+        ),
+      image_text: () =>
+        listPart(
+          [...article.querySelectorAll('img[alt]')]
+            .map((img) => img.getAttribute('alt')?.trim() ?? '')
+            .filter((alt) => alt !== 'Image'),
+        ),
+      sponsored: () => (signals.isAd ? 'sponsored' : null),
+      suggested: () => (signals.isSuggested ? 'suggested' : null),
     },
-  };
+    X_TEXT_PARTS,
+  );
+  return fields;
 }
 
 /**

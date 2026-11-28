@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MediaItem } from '../capabilities';
 import type { Binder } from './feature';
-import { bindFeed, bindLocator, bindVideos, bindWatch, createBridgeActiveToggle } from './bind';
+import {
+  bindFeed,
+  bindLocator,
+  bindVideos,
+  bindWatch,
+  createBridgeActiveToggle,
+  createSiteBridgeRuntime,
+} from './bind';
 import { createDomEnvironment } from './dom-env';
 import { IDENTITY_RESOLVER, Locators } from './locator';
+import { servePageWorld } from './page-world';
 import { Scope } from './scope';
 
 function makeBinder(): {
@@ -168,5 +176,62 @@ describe('core bind helpers', () => {
     // Explicit deactivate is idempotent when already off.
     await toggle.deactivate();
     expect(calls).toHaveLength(2);
+  });
+
+  it('createSiteBridgeRuntime coordinates lazy stats subscription, shadow scan on cold activation, and binder cleanup', async () => {
+    const toggled: boolean[] = [];
+    const emitter = servePageWorld(
+      {},
+      {
+        'demo-active': (enabled) => {
+          toggled.push(enabled);
+          return { enabled };
+        },
+      },
+    );
+    const env = createDomEnvironment({ pierceShadow: true });
+    const scanSpy = vi.spyOn(env, 'scanShadowRoots');
+    const advances: number[] = [];
+
+    const runtime = createSiteBridgeRuntime({
+      env,
+      installPageWorld: async () => undefined,
+      logName: 'demo-bridge',
+      toggleName: 'demo-active',
+      initiallyActive: false,
+      statsTopic: 'demo:stats',
+      initialStats: { count: 0 },
+      scanShadowOnActivate: true,
+      activateOnSubscribe: true,
+      parseStats: (payload) =>
+        payload &&
+        typeof payload === 'object' &&
+        typeof (payload as { count?: unknown }).count === 'number'
+          ? { count: (payload as { count: number }).count }
+          : null,
+      onStatsAdvance: (next, prev) => {
+        if (next.count > prev.count) {
+          advances.push(next.count);
+        }
+      },
+    });
+
+    const { binder, scope } = makeBinder();
+    runtime.bind(binder);
+    runtime.subscribeStats();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(toggled).toEqual([true]);
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+
+    emitter.emit('demo:stats', { count: 3 });
+    expect(runtime.stats()).toEqual({ count: 3 });
+    expect(advances).toEqual([3]);
+
+    scope.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(toggled).toEqual([true, false]);
+
+    env.dispose();
+    emitter.dispose();
   });
 });

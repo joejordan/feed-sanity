@@ -1,4 +1,12 @@
 import type { ReactNode } from 'react';
+import type { DomEnvironment } from '../core/dom-env';
+import type { PageWatcher } from '../core/page-watcher';
+import {
+  closestAcrossShadows,
+  containsAcrossShadows,
+  isShadowRoot,
+  parentAcrossShadows,
+} from '../core/dom';
 import { callSafely } from '../core/listeners';
 import { createLogger } from '../core/log';
 import { pageWatcher } from '../core/page-watcher';
@@ -43,7 +51,7 @@ function preventEnclosingLinkActivation(host: HTMLElement): () => void {
     dragCleanup = undefined;
   };
   const onClick = (event: Event): void => {
-    if (!host.closest('a[href]')) {
+    if (!closestAcrossShadows(host, 'a[href]')) {
       return;
     }
     for (const node of event.composedPath()) {
@@ -57,8 +65,10 @@ function preventEnclosingLinkActivation(host: HTMLElement): () => void {
     event.preventDefault();
   };
   const onPressStart = (): void => {
-    clearDragGuard();
-    const link = host.closest('a[href]');
+    if (dragCleanup) {
+      return;
+    }
+    const link = closestAcrossShadows(host, 'a[href]');
     if (!link) {
       return;
     }
@@ -108,8 +118,11 @@ interface Overlay {
   readonly target: Element;
   readonly container: () => Element | null;
   readonly onMeasure: (() => void) | undefined;
+  readonly env: DomEnvironment | undefined;
   /** The element the host was last put in. */
   parent: Element | null;
+  /** The watcher currently observing this overlay's DOM root (light DOM or ShadowRoot). */
+  watcher: PageWatcher | null;
   /**
    * The host's containing block, as last measured. When the container is
    * not positioned, this is an element further up, and the container can
@@ -136,11 +149,57 @@ const sizing = new Map<Element, Set<Overlay>>();
 const rootAnchored = new Set<Overlay>();
 /** Parents of recently added non-Feed-Sanity nodes, used to avoid re-resolving unaffected overlays. */
 const mutatedParents = new Set<Element>();
+/** Ref-counted tree watchers per light-DOM or ShadowRoot `PageWatcher`. */
+const watchers = new Map<PageWatcher, { count: number; stop: () => void }>();
 let resizes: ResizeObserver | undefined;
-let stopWatching: (() => void) | undefined;
 let rootResizeRaf = 0;
 let listeningRootResize = false;
 let checkQueued = false;
+
+function resolveWatcher(overlay: Overlay): PageWatcher {
+  const root = (overlay.parent ?? overlay.target).getRootNode();
+  if (isShadowRoot(root)) {
+    return overlay.env?.shadowWatcherOf(root) ?? overlay.env?.watcher ?? pageWatcher;
+  }
+  return overlay.env?.watcher ?? pageWatcher;
+}
+
+function retainWatcher(watcher: PageWatcher): void {
+  const entry = watchers.get(watcher);
+  if (entry) {
+    entry.count++;
+    return;
+  }
+  const stop = watcher.watchTree({
+    added: (node) => queueCheck(node, true),
+    removed: (node) => queueCheck(node, false),
+  });
+  watchers.set(watcher, { count: 1, stop });
+}
+
+function releaseWatcher(watcher: PageWatcher): void {
+  const entry = watchers.get(watcher);
+  if (!entry) {
+    return;
+  }
+  entry.count--;
+  if (entry.count <= 0) {
+    entry.stop();
+    watchers.delete(watcher);
+  }
+}
+
+function syncWatcher(overlay: Overlay): void {
+  const next = resolveWatcher(overlay);
+  if (next === overlay.watcher) {
+    return;
+  }
+  if (overlay.watcher) {
+    releaseWatcher(overlay.watcher);
+  }
+  overlay.watcher = next;
+  retainWatcher(next);
+}
 
 function isDocumentRoot(element: Element): boolean {
   return element === document.body || element === document.documentElement;
@@ -189,7 +248,7 @@ function measure(list: Iterable<Overlay>): void {
       target.height > 0
     ) {
       const wanted = overlay.container();
-      if (wanted && wanted !== overlay.parent && wanted.contains(overlay.target)) {
+      if (wanted && wanted !== overlay.parent && containsAcrossShadows(wanted, overlay.target)) {
         reparent.push([overlay, wanted]);
         continue;
       }
@@ -318,6 +377,7 @@ function place(
   }
   overlay.parent = container;
   overlay.reshaped = true;
+  syncWatcher(overlay);
   observe(container, overlay);
   observe(overlay.target, overlay);
   if (!fromResize) {
@@ -344,7 +404,7 @@ function enclosingParentMutated(parent: Element): boolean {
   }
   // Walk up bounded ancestors from `parent` (stopping before `body`) so
   // unrelated feed/body mutations never trigger container re-resolution.
-  let cur = parent.parentElement;
+  let cur = parentAcrossShadows(parent);
   for (
     let depth = 0;
     depth < MAX_MUTATION_CLIMB_DEPTH &&
@@ -356,7 +416,7 @@ function enclosingParentMutated(parent: Element): boolean {
     if (mutatedParents.has(cur)) {
       return true;
     }
-    cur = cur.parentElement;
+    cur = parentAcrossShadows(cur);
   }
   return false;
 }
@@ -377,18 +437,23 @@ function check(): void {
       continue;
     }
     const intact =
-      host.isConnected && parent !== null && host.parentNode === parent && parent.contains(target);
+      host.isConnected &&
+      parent !== null &&
+      host.parentNode === parent &&
+      containsAcrossShadows(parent, target);
     if (intact && !enclosingParentMutated(parent)) {
-      actions.push(() => promoteIfCovered(host, parent));
+      if (hasNonOwnAfter(host)) {
+        actions.push(() => promoteIfCovered(host, parent));
+      }
       continue;
     }
     const wanted = overlay.container();
-    if (!wanted || !wanted.contains(target)) {
+    if (!wanted || !containsAcrossShadows(wanted, target)) {
       continue;
     }
     if (!host.isConnected || host.parentNode !== wanted) {
       actions.push(() => place(overlay, wanted));
-    } else {
+    } else if (hasNonOwnAfter(host)) {
       actions.push(() => promoteIfCovered(host, wanted));
     }
   }
@@ -403,8 +468,11 @@ function queueCheck(node: Element, added: boolean): void {
   if (added && node.hasAttribute(OWN_ATTR)) {
     return;
   }
-  if (added && node.parentElement) {
-    mutatedParents.add(node.parentElement);
+  if (added) {
+    const parent = parentAcrossShadows(node);
+    if (parent) {
+      mutatedParents.add(parent);
+    }
   }
   if (!checkQueued) {
     checkQueued = true;
@@ -429,6 +497,8 @@ export interface OverlayOptions {
   onMeasure?: () => void;
   /** Optional z-index on the overlay host (e.g. top-bar controls sitting above a host link). */
   zIndex?: number;
+  /** Optional `DomEnvironment` enabling Shadow-DOM-scoped self-healing watchers. */
+  env?: DomEnvironment;
 }
 
 /** Removes the overlay when called. */
@@ -460,7 +530,7 @@ export interface MountedOverlay {
 export function mountOverlay(
   target: Element,
   ui: ReactNode,
-  { container = () => target.parentElement, css = '', onMeasure, zIndex }: OverlayOptions = {},
+  { container = () => target.parentElement, css = '', onMeasure, zIndex, env }: OverlayOptions = {},
 ): MountedOverlay {
   const host = document.createElement(HOST_TAG);
   host.setAttribute(OWN_ATTR, '');
@@ -473,17 +543,16 @@ export function mountOverlay(
     target,
     container,
     onMeasure,
+    env,
     parent: null,
+    watcher: null,
     anchor: null,
     box: { left: 0, top: 0, width: 0, height: 0 },
     reshaped: true,
   };
   overlays.add(overlay);
   place(overlay);
-  stopWatching ??= pageWatcher.watchTree({
-    added: (node) => queueCheck(node, true),
-    removed: (node) => queueCheck(node, false),
-  });
+  syncWatcher(overlay);
 
   let removed = false;
   const remove = (): void => {
@@ -492,6 +561,10 @@ export function mountOverlay(
     }
     removed = true;
     overlays.delete(overlay);
+    if (overlay.watcher) {
+      releaseWatcher(overlay.watcher);
+      overlay.watcher = null;
+    }
     forgetAnchor(overlay);
     unobserve(target, overlay);
     if (overlay.parent) {
@@ -501,8 +574,6 @@ export function mountOverlay(
     unmount();
     host.remove();
     if (overlays.size === 0) {
-      stopWatching?.();
-      stopWatching = undefined;
       mutatedParents.clear();
       rootAnchored.clear();
       syncRootResizeListener();

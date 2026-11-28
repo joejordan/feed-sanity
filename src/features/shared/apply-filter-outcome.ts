@@ -5,7 +5,7 @@
 
 import type { FilterHiding, FilterOutcome } from '../../core/filter-engine';
 import type { Scope } from '../../core/scope';
-import { queryDeepAll } from '../../core/dom';
+import { queryDeepAll, walkDeepTextNodes } from '../../core/dom';
 import { hideElement, OWN_ATTR } from '../../core/surface';
 
 /** Splits a newline-separated keyword option into normalized lowercase phrases. */
@@ -143,38 +143,24 @@ function applyTextReplacements(
   itemScope: Scope,
 ): void {
   const originals: [node: Text, before: string][] = [];
-  const walk = (node: Node): void => {
-    for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        const textNode = child as Text;
-        const before = textNode.nodeValue ?? '';
-        if (!before) {
-          continue;
-        }
-        let after = before;
-        for (const { find, replaceWith } of replacements) {
-          after = after.replace(find, replaceWith);
-        }
-        if (after !== before) {
-          originals.push([textNode, before]);
-          textNode.nodeValue = after;
-        }
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as Element;
-        if (SKIP_REPLACE_TAGS.has(el.tagName) || el.hasAttribute(OWN_ATTR)) {
-          continue;
-        }
-        walk(el);
-        if (el.shadowRoot) {
-          walk(el.shadowRoot);
-        }
+  walkDeepTextNodes(
+    root,
+    (textNode) => {
+      const before = textNode.nodeValue ?? '';
+      if (!before) {
+        return;
       }
-    }
-  };
-  walk(root);
-  if (root.shadowRoot) {
-    walk(root.shadowRoot);
-  }
+      let after = before;
+      for (const { find, replaceWith } of replacements) {
+        after = after.replace(find, replaceWith);
+      }
+      if (after !== before) {
+        originals.push([textNode, before]);
+        textNode.nodeValue = after;
+      }
+    },
+    { skipTags: SKIP_REPLACE_TAGS, skipAttr: OWN_ATTR },
+  );
   if (originals.length > 0) {
     itemScope.add(() => {
       for (const [textNode, before] of originals.toReversed()) {

@@ -3,9 +3,12 @@ import {
   addStyle,
   closestAcrossShadows,
   containsAcrossShadows,
+  deepTextContent,
+  hasBadgeText,
   probe,
   queryDeepAll,
   queryDeepFirst,
+  walkDeepTextNodes,
 } from './dom';
 
 describe('addStyle', () => {
@@ -71,5 +74,45 @@ describe('shadow-piercing DOM helpers', () => {
     expect(containsAcrossShadows(host, shadowBtn)).toBe(true);
     expect(closestAcrossShadows(shadowBtn, 'div')).toBe(host);
     host.remove();
+  });
+
+  it('walks text across Shadow DOM while honoring skipAttr, excludeSelector, and leafElementOnly', () => {
+    const root = document.createElement('article');
+    root.innerHTML =
+      '<div data-own="1"><span>Sponsored</span></div><h1>Sponsored</h1><p><span>Hello </span><span>Ad</span></p><span class="badge">Sponsored</span><script>Sponsored</script>';
+    const shadowHost = document.createElement('div');
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<span>Shadow text</span>';
+    root.append(shadowHost);
+
+    expect(deepTextContent(root, { skipAttr: 'data-own', excludeSelector: 'h1' })).toBe(
+      'Hello Ad Sponsored Shadow text',
+    );
+    expect(
+      hasBadgeText(root, /^Sponsored$/i, {
+        skipAttr: 'data-own',
+        excludeSelector: 'h1, .badge',
+        leafElementOnly: true,
+      }),
+    ).toBe(false);
+    expect(
+      hasBadgeText(root, /^Sponsored$/i, {
+        skipAttr: 'data-own',
+        excludeSelector: 'h1',
+        leafElementOnly: true,
+      }),
+    ).toBe(true);
+
+    let visitedCount = 0;
+    const stopped = walkDeepTextNodes(
+      root,
+      () => {
+        visitedCount++;
+        return true;
+      },
+      { skipAttr: 'data-own' },
+    );
+    expect(stopped).toBe(true);
+    expect(visitedCount).toBe(1);
   });
 });

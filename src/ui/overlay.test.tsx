@@ -1,6 +1,7 @@
 import { act } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OverlayOptions } from './overlay';
+import { createDomEnvironment } from '../core/dom-env';
 import { sleep } from '../core/timing';
 import { FakeResizeObserver, placeAt } from '../facebook/testing';
 import { HOST_TAG } from './mount';
@@ -326,5 +327,48 @@ describe('mountOverlay', () => {
     expect(host.isConnected).toBe(false);
     expect(host.shadowRoot?.querySelector('button')).toBeNull();
     expect(observer?.observed.size).toBe(0);
+  });
+
+  it('self-heals overlays inside open Shadow Roots and blocks enclosing light-DOM links across shadow boundaries', async () => {
+    const link = document.createElement('a');
+    link.href = 'https://example.com/post';
+    const playerHost = document.createElement('div');
+    const shadow = playerHost.attachShadow({ mode: 'open' });
+    const shadowWrap = document.createElement('div');
+    const shadowVideo = document.createElement('video');
+    shadowWrap.append(shadowVideo);
+    shadow.append(shadowWrap);
+    link.append(playerHost);
+    document.body.append(link);
+
+    const env = createDomEnvironment({ pierceShadow: true });
+    let overlayHost: HTMLElement | null = null;
+    act(() => {
+      removes.push(
+        mountOverlay(shadowVideo, <button type="button">Download</button>, {
+          container: () => shadowWrap,
+          env,
+        }),
+      );
+    });
+    overlayHost = shadowWrap.querySelector<HTMLElement>(HOST_TAG);
+    expect(overlayHost).not.toBeNull();
+    expect(shadowWrap.lastElementChild).toBe(overlayHost);
+
+    // Clicking inside the shadow-mounted overlay must prevent the enclosing light-DOM `<a href>` from navigating.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+    overlayHost!.shadowRoot?.querySelector('button')?.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+
+    // Removing the overlay host from the ShadowRoot must self-heal via `env.shadowWatcherOf(shadow)`.
+    overlayHost!.remove();
+    expect(overlayHost!.isConnected).toBe(false);
+    await settle();
+    expect(overlayHost!.isConnected).toBe(true);
+    expect(shadowWrap.lastElementChild).toBe(overlayHost);
+
+    act(() => removes.pop()?.());
+    env.dispose();
+    link.remove();
   });
 });

@@ -8,6 +8,7 @@ import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page
 import type { ShadowHookHost } from '../../engines/shadow';
 import { servePageWorld } from '../../core/page-world';
 import { watchHydrationScripts } from '../../engines/hydration';
+import { walkJsonObject } from '../../engines/json-walk';
 import { isObject } from '../../engines/react';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
 
@@ -49,31 +50,13 @@ export function indexRedditHydrationPayload(
   ads: Set<string>,
   suggested: Set<string>,
 ): void {
-  let visited = 0;
-  const seen = new Set<unknown>();
-
-  const walk = (node: unknown, depth: number): void => {
-    if (visited >= MAX_WALK_NODES || !isObject(node) || seen.has(node)) {
-      return;
-    }
-    seen.add(node);
-    visited++;
-
-    if (Array.isArray(node)) {
-      if (depth >= MAX_WALK_DEPTH) {
+  walkJsonObject(
+    payload,
+    (node) => {
+      const id = extractThingId(node);
+      if (!id) {
         return;
       }
-      for (const item of node) {
-        if (visited >= MAX_WALK_NODES) {
-          break;
-        }
-        walk(item, depth + 1);
-      }
-      return;
-    }
-
-    const id = extractThingId(node);
-    if (id) {
       if (
         (node.promoted === true ||
           node.isPromoted === true ||
@@ -92,23 +75,9 @@ export function indexRedditHydrationPayload(
       ) {
         suggested.add(id);
       }
-    }
-
-    if (depth >= MAX_WALK_DEPTH) {
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (visited >= MAX_WALK_NODES) {
-        break;
-      }
-      const value = node[key];
-      if (isObject(value)) {
-        walk(value, depth + 1);
-      }
-    }
-  };
-
-  walk(payload, 0);
+    },
+    { maxDepth: MAX_WALK_DEPTH, maxNodes: MAX_WALK_NODES },
+  );
 }
 
 function readPostMetaFromElement(

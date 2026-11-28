@@ -3,15 +3,14 @@ import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
-import { queryDeepAll, queryDeepFirst } from '../../core/dom';
-import { listPart } from '../../core/filter-engine';
+import { deepTextContent as collectDeepText, queryDeepAll, queryDeepFirst } from '../../core/dom';
+import { createLazyFields, listPart } from '../../core/filter-engine';
 import { OWN_ATTR } from '../../core/surface';
 import { SiteFeed } from '../shared/feed';
 import { REDDIT_POST } from './selectors';
 
 export type RedditPost = SiteFeedItem;
 
-const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 const COMMENTS_LINK = /\/comments\/([a-z0-9]+)/i;
 const SUBREDDIT_LINK = /\/(r\/[A-Za-z0-9_]+)/;
 const AUTHOR_LINK = /\/u(?:ser)?\/([A-Za-z0-9_-]+)/;
@@ -24,34 +23,7 @@ const SUGGESTED_PHRASE =
  * own injected overlays (`OWN_ATTR`).
  */
 export function deepTextContent(root: Node): string {
-  const parts: string[] = [];
-  const walk = (node: Node): void => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const value = node.nodeValue?.trim();
-      if (value) {
-        parts.push(value);
-      }
-      return;
-    }
-    if (node.nodeType === Node.ELEMENT_NODE) {
-      const el = node as Element;
-      if (SKIP_TEXT_TAGS.has(el.tagName) || el.hasAttribute(OWN_ATTR)) {
-        return;
-      }
-      for (const child of el.childNodes) {
-        walk(child);
-      }
-      if (el.shadowRoot) {
-        walk(el.shadowRoot);
-      }
-      return;
-    }
-    for (const child of node.childNodes) {
-      walk(child);
-    }
-  };
-  walk(root);
-  return parts.join(' ');
+  return collectDeepText(root, { skipAttr: OWN_ATTR });
 }
 
 const CREDIT_BAR_SELECTOR =
@@ -210,59 +182,31 @@ function readRedditFields(
   element: HTMLElement,
   signals: { readonly isAd: boolean; readonly isSuggested: boolean },
 ): FilterFields {
-  let allText: string | undefined;
-  let title: string | undefined;
-  let subreddit: string | undefined;
-  let author: string | undefined;
-  let domain: string | undefined;
-  let flair: string | undefined;
-  let links: readonly string[] | null | undefined;
-
-  return {
-    textParts: REDDIT_TEXT_PARTS,
-    get(name) {
-      switch (name) {
-        case 'text': {
-          if (allText === undefined) {
-            title ??= readTitle(element);
-            subreddit ??= readSubreddit(element);
-            author ??= readAuthor(element);
-            domain ??= readDomain(element);
-            const deep = deepTextContent(element);
-            allText = [title, subreddit, author, domain, deep].filter(Boolean).join(' ');
-          }
-          return allText;
-        }
-        case 'title':
-        case 'body':
-          title ??= readTitle(element);
-          return title;
-        case 'subreddit':
-          subreddit ??= readSubreddit(element);
-          return subreddit;
-        case 'author':
-          author ??= readAuthor(element);
-          return author;
-        case 'domain':
-          domain ??= readDomain(element);
-          return domain;
-        case 'link_urls':
-          if (links === undefined) {
-            links = readLinkUrls(element);
-          }
-          return links;
-        case 'flair':
-          flair ??= readFlair(element);
-          return flair;
-        case 'sponsored':
-          return signals.isAd ? 'sponsored' : null;
-        case 'suggested':
-          return signals.isSuggested ? 'suggested' : null;
-        default:
-          return null;
-      }
+  const fields = createLazyFields(
+    {
+      text: () =>
+        [
+          fields.get('title'),
+          fields.get('subreddit'),
+          fields.get('author'),
+          fields.get('domain'),
+          deepTextContent(element),
+        ]
+          .filter(Boolean)
+          .join(' '),
+      title: () => readTitle(element),
+      body: () => fields.get('title'),
+      subreddit: () => readSubreddit(element),
+      author: () => readAuthor(element),
+      domain: () => readDomain(element),
+      link_urls: () => readLinkUrls(element),
+      flair: () => readFlair(element),
+      sponsored: () => (signals.isAd ? 'sponsored' : null),
+      suggested: () => (signals.isSuggested ? 'suggested' : null),
     },
-  };
+    REDDIT_TEXT_PARTS,
+  );
+  return fields;
 }
 
 /**

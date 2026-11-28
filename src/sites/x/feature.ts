@@ -1,4 +1,5 @@
 import type { CapablePage, SiteCapabilities } from '../../capabilities';
+import type { PageBridge } from '../../core/bridge';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Binder, Feature, FeatureDefinition, PageFactory } from '../../core/feature';
 import type { Locate, LocatorStats } from '../../core/locator';
@@ -11,9 +12,8 @@ import {
   bindLocate,
   bindVideos,
   bindWatch,
-  createBridgeActiveToggle,
+  createSiteBridgeRuntime,
 } from '../../core/bind';
-import { PageBridge } from '../../core/bridge';
 import { createDomEnvironment } from '../../core/dom-env';
 import { defineFeature as defineCoreFeature } from '../../core/feature';
 import {
@@ -76,43 +76,42 @@ export function createXPage(
   locators.override(overrides.get());
   env.scope.add(overrides.onChange((value) => locators.override(value)));
 
-  const bridge = new PageBridge(installPageWorld, {
-    log: createLogger('x-bridge'),
-    reconnectOnReady: true,
-  });
-  env.scope.add(() => bridge.dispose());
-  let latestNetwork: XNetworkStats = { matchedResponses: 0, strippedPromoted: 0 };
-  let listeningStats = false;
   let stripPromoted = false;
-  const activeToggle = createBridgeActiveToggle(bridge, 'x-active', readSiteEnabledHint('x', true));
-
-  const subscribeNetworkStats = (): void => {
-    if (listeningStats) {
-      return;
-    }
-    listeningStats = true;
-    env.scope.add(
-      bridge.on('x:network-stats', (payload) => {
-        if (
-          isObject(payload) &&
-          typeof payload.matchedResponses === 'number' &&
-          typeof payload.strippedPromoted === 'number'
-        ) {
-          latestNetwork = {
-            matchedResponses: payload.matchedResponses,
-            strippedPromoted: payload.strippedPromoted,
-            ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
-          };
-        }
-      }),
-    );
-  };
+  const runtime = createSiteBridgeRuntime<XNetworkStats>({
+    env,
+    installPageWorld,
+    logName: 'x-bridge',
+    toggleName: 'x-active',
+    initiallyActive: readSiteEnabledHint('x', true),
+    statsTopic: 'x:network-stats',
+    initialStats: { matchedResponses: 0, strippedPromoted: 0 },
+    scanShadowOnActivate: true,
+    pinOnSetActive: true,
+    onDeactivate: () => {
+      stripPromoted = false;
+    },
+    parseStats: (payload) => {
+      if (
+        isObject(payload) &&
+        typeof payload.matchedResponses === 'number' &&
+        typeof payload.strippedPromoted === 'number'
+      ) {
+        return {
+          matchedResponses: payload.matchedResponses,
+          strippedPromoted: payload.strippedPromoted,
+          ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
+        };
+      }
+      return null;
+    },
+  });
 
   const locate: Locate = (spec) => locators.locate(spec);
-  const feed = new XFeed(env, locate, bridge, subscribeNetworkStats);
+  const feed = new XFeed(env, locate, runtime.bridge, runtime.subscribeStats);
   const videos = new XVideos(env, locate);
 
   const factory: PageFactory<XPage> = (binder: Binder) => {
+    runtime.bind(binder);
     const boundFeed = bindFeed(feed, binder);
     const boundVideos = bindVideos(videos, binder);
     return {
@@ -127,8 +126,8 @@ export function createXPage(
           return;
         }
         stripPromoted = enabled;
-        subscribeNetworkStats();
-        void bridge.set('x-strip-promoted', enabled).catch(() => undefined);
+        runtime.subscribeStats();
+        void runtime.bridge.set('x-strip-promoted', enabled).catch(() => undefined);
       },
       feed: boundFeed,
       videos: boundVideos,
@@ -140,23 +139,12 @@ export function createXPage(
   };
 
   return Object.assign(factory, {
-    setActive(active: boolean) {
-      if (active) {
-        void activeToggle.activate().then((transitioned) => {
-          if (transitioned && !env.scope.disposed) {
-            env.scanShadowRoots();
-          }
-        });
-      } else {
-        stripPromoted = false;
-        void activeToggle.deactivate();
-      }
-    },
+    setActive: runtime.setActive,
     stats: {
       locators,
       feed,
-      bridge,
-      networkStats: () => latestNetwork,
+      bridge: runtime.bridge,
+      networkStats: runtime.stats,
     },
   });
 }

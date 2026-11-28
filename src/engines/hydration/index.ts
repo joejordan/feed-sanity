@@ -5,6 +5,8 @@
 // bounded byte/script budgets, and optional fast pre-filters so non-matching
 // scripts never pay JSON.parse overhead.
 
+import { stripMetaJsonPrefix } from '../json-walk';
+
 export interface HydrationScanOptions {
   /** Selector for candidate script tags (defaults to `'script[type="application/json"]'`). */
   readonly selector?: string;
@@ -70,8 +72,7 @@ function* iterateHydrationScripts(
       continue;
     }
     try {
-      const cleaned = trimmed.startsWith('for (;;);') ? trimmed.slice(9) : trimmed;
-      yield { script, id, data: JSON.parse(cleaned) };
+      yield { script, id, data: JSON.parse(stripMetaJsonPrefix(trimmed)) };
     } catch {
       // Ignore malformed or non-JSON script blocks.
     }

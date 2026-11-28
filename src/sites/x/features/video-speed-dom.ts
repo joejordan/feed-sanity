@@ -1,6 +1,7 @@
 // Pure DOM menu detection, dismissal, polarity CSS, and video-rate helpers for
 // X's custom playback speed feature (`video-speed.tsx`).
 
+import { walkDeepTextNodes } from '../../../core/dom';
 import { OWN_ATTR } from '../../../core/surface';
 import { rgbaLuminance } from '../../../core/theming/color';
 import { resolveEffectiveBackground } from '../../../core/theming/healer';
@@ -71,29 +72,36 @@ export interface DetectedSpeedMenu {
   readonly anchor: Element;
 }
 
+const SPEED_SKIP_TAGS = new Set(['SVG', 'STYLE', 'SCRIPT']);
+const SPEED_EXCLUDE_SEL = `[${OWN_ATTR}], [${NATIVE_HIDDEN_ATTR}]`;
+
 export function extractVisibleText(root: Node): string {
-  let out = '';
-  for (let child = root.firstChild; child; child = child.nextSibling) {
-    if (out.length > MAX_LABEL_SCAN_CHARS) {
-      break;
-    }
-    if (child.nodeType === Node.TEXT_NODE) {
-      out += child.nodeValue ?? '';
-    } else if (child.nodeType === Node.ELEMENT_NODE) {
-      const el = child as Element;
-      const tag = el.tagName.toUpperCase();
-      if (
-        tag === 'SVG' ||
-        tag === 'STYLE' ||
-        tag === 'SCRIPT' ||
-        el.hasAttribute(OWN_ATTR) ||
-        el.hasAttribute(NATIVE_HIDDEN_ATTR)
-      ) {
-        continue;
-      }
-      out += extractVisibleText(el);
+  if (root.nodeType === Node.ELEMENT_NODE) {
+    const el = root as Element;
+    if (SPEED_SKIP_TAGS.has(el.tagName.toUpperCase()) || el.matches(SPEED_EXCLUDE_SEL)) {
+      return '';
     }
   }
+  let out = '';
+  walkDeepTextNodes(
+    root,
+    (text) => {
+      const value = text.nodeValue;
+      if (!value) {
+        return;
+      }
+      let collapsed = value.replaceAll(/\s+/g, ' ');
+      if ((out.length === 0 || out.endsWith(' ')) && collapsed.startsWith(' ')) {
+        collapsed = collapsed.slice(1);
+      }
+      if (!collapsed) {
+        return;
+      }
+      out += collapsed;
+      return out.length > MAX_LABEL_SCAN_CHARS ? true : undefined;
+    },
+    { skipTags: SPEED_SKIP_TAGS, excludeSelector: SPEED_EXCLUDE_SEL, pierceShadow: false },
+  );
   return out.trim();
 }
 
@@ -512,12 +520,14 @@ export function applySpeedToVideo(video: HTMLVideoElement, rate: number): void {
 
 function hasVideoOrMenuNode(nodes: NodeList): boolean {
   for (const node of nodes) {
-    if (
-      node.nodeType === Node.ELEMENT_NODE &&
-      ((node as Element).matches(VIDEO_MENU_SCOPE_SELECTOR) ||
-        (node as Element).querySelector(VIDEO_MENU_SCOPE_SELECTOR) !== null)
-    ) {
-      return true;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      if (
+        el.matches(VIDEO_MENU_SCOPE_SELECTOR) ||
+        (el.childElementCount > 0 && el.querySelector(VIDEO_MENU_SCOPE_SELECTOR) !== null)
+      ) {
+        return true;
+      }
     }
   }
   return false;

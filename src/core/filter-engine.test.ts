@@ -3,6 +3,7 @@ import type { FilterContext, FilterFields, FilterFieldValue } from './filter-eng
 import type { Action, Condition, Filter, TextCondition } from './filter-types';
 import {
   compileTextCondition,
+  createLazyFields,
   dropEmptyAlternatives,
   EMPTY_OUTCOME,
   listPart,
@@ -373,5 +374,30 @@ describe('helpers', () => {
   it('builds list parts from distinct non-empty texts', () => {
     expect(listPart(['a', '', 'b', 'a'])).toEqual(['a', 'b']);
     expect(listPart(['', ''])).toBeNull();
+  });
+
+  it('memoizes createLazyFields including null results and guards prototype keys', () => {
+    const readText = vi.fn(() => 'Hello world');
+    const readMissing = vi.fn(() => null);
+    const fields = createLazyFields(
+      {
+        text: readText,
+        body: () => fields.get('text'),
+        missing: readMissing,
+      },
+      ['text', 'body'],
+    );
+
+    expect(fields.textParts).toEqual(['text', 'body']);
+    expect(fields.get('body')).toBe('Hello world');
+    expect(fields.get('text')).toBe('Hello world');
+    expect(readText).toHaveBeenCalledTimes(1);
+
+    expect(fields.get('missing')).toBeNull();
+    expect(fields.get('missing')).toBeNull();
+    expect(readMissing).toHaveBeenCalledTimes(1);
+
+    expect(fields.get('toString')).toBeNull();
+    expect(fields.get('constructor')).toBeNull();
   });
 });

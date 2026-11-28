@@ -11,10 +11,12 @@ import type {
   ThreadListCapability,
   ThreadRow,
 } from '../capabilities';
-import type { PageBridge } from './bridge';
+import type { DomEnvironment } from './dom-env';
 import type { Binder } from './feature';
 import type { Locate, Locator, LocatorSpec } from './locator';
 import type { PageWatcher, WatchHandlers } from './page-watcher';
+import { PageBridge } from './bridge';
+import { createLogger } from './log';
 
 export function bindLocator(locator: Locator, { listen }: Binder): Locator {
   return {
@@ -62,24 +64,19 @@ export function bindWatch(
   };
 }
 
-export function bindFeed<T extends FeedItem>(
-  feed: {
-    onTrack: (listener: (item: T) => void) => () => void;
-    onUntrack: (listener: (item: T) => void) => () => void;
-    onAdd: (listener: (item: T) => void) => () => void;
-    onUpdate: (listener: (item: T) => void) => () => void;
-    onRemove: (listener: (item: T) => void) => () => void;
-    onReset: (listener: () => void) => () => void;
-  },
-  { listen }: Binder,
-): FeedCapability & {
+interface FeedLike<T extends FeedItem> {
   onTrack: (listener: (item: T) => void) => () => void;
   onUntrack: (listener: (item: T) => void) => () => void;
   onAdd: (listener: (item: T) => void) => () => void;
   onUpdate: (listener: (item: T) => void) => () => void;
   onRemove: (listener: (item: T) => void) => () => void;
   onReset: (listener: () => void) => () => void;
-} {
+}
+
+export function bindFeed<T extends FeedItem>(
+  feed: FeedLike<T>,
+  { listen }: Binder,
+): FeedCapability & FeedLike<T> {
   return {
     onTrack: (listener) => listen((guarded) => feed.onTrack(guarded), listener),
     onUntrack: (listener) => listen((guarded) => feed.onUntrack(guarded), listener),
@@ -90,20 +87,17 @@ export function bindFeed<T extends FeedItem>(
   };
 }
 
-export function bindVideos<V extends MediaItem>(
-  videos: {
-    onAdd: (listener: (video: V) => void) => () => void;
-    onRemove: (listener: (video: V) => void) => () => void;
-    onControls: (listener: (video: V) => void) => () => void;
-    around: (element: Element, within?: Element) => V | undefined;
-  },
-  { listen }: Binder,
-): MediaCapability & {
+interface MediaLike<V extends MediaItem> {
   onAdd: (listener: (video: V) => void) => () => void;
   onRemove: (listener: (video: V) => void) => () => void;
   onControls: (listener: (video: V) => void) => () => void;
   around: (element: Element, within?: Element) => V | undefined;
-} {
+}
+
+export function bindVideos<V extends MediaItem>(
+  videos: MediaLike<V>,
+  { listen }: Binder,
+): MediaCapability & MediaLike<V> {
   // Wrap each yielded `MediaItem` via a WeakMap so calling `video.onControls(cb)`
   // routes through `binder.listen` for error guarding and automatic scope cleanup.
   const wrapped = new WeakMap<V, V>();
@@ -141,20 +135,17 @@ export function bindVideos<V extends MediaItem>(
   };
 }
 
-export function bindThreads<R extends ThreadRow>(
-  threads: {
-    onAdd: (listener: (row: R) => void) => () => void;
-    onUpdate?: (listener: (row: R) => void) => () => void;
-    onRemove: (listener: (row: R) => void) => () => void;
-    onReset?: (listener: () => void) => () => void;
-  },
-  { listen }: Binder,
-): ThreadListCapability & {
+interface ThreadListLike<R extends ThreadRow> {
   onAdd: (listener: (row: R) => void) => () => void;
   onUpdate?: (listener: (row: R) => void) => () => void;
   onRemove: (listener: (row: R) => void) => () => void;
   onReset?: (listener: () => void) => () => void;
-} {
+}
+
+export function bindThreads<R extends ThreadRow>(
+  threads: ThreadListLike<R>,
+  { listen }: Binder,
+): ThreadListCapability & ThreadListLike<R> {
   return {
     onAdd: (listener) => listen((guarded) => threads.onAdd(guarded), listener),
     ...(threads.onUpdate
@@ -225,6 +216,120 @@ export function createBridgeActiveToggle(
           void setRemote(false);
         }
       });
+    },
+  };
+}
+
+export interface SiteBridgeRuntimeOptions<Stats> {
+  readonly env: DomEnvironment;
+  readonly installPageWorld: () => Promise<void>;
+  readonly logName: string;
+  readonly toggleName: string;
+  readonly initiallyActive: boolean;
+  readonly statsTopic: string;
+  readonly initialStats: Stats;
+  readonly parseStats: (payload: unknown, prev: Stats) => Stats | null;
+  readonly onStatsAdvance?: (next: Stats, prev: Stats) => void;
+  /** Calls `env.scanShadowRoots()` whenever the remote toggle transitions inactive -> active. */
+  readonly scanShadowOnActivate?: boolean;
+  /** Activates the remote toggle automatically when `subscribeStats()` is first called. */
+  readonly activateOnSubscribe?: boolean;
+  /** Pins the remote toggle while `setActive(true)` is active, and activates even before any stats subscription. */
+  readonly pinOnSetActive?: boolean;
+  /** Invoked synchronously during `setActive(false)` for site-specific cleanup. */
+  readonly onDeactivate?: () => void;
+}
+
+export interface SiteBridgeRuntime<Stats> {
+  readonly bridge: PageBridge;
+  readonly stats: () => Stats;
+  readonly subscribeStats: () => void;
+  readonly bind: (binder: Binder) => void;
+  readonly setActive: (active: boolean) => void;
+}
+
+/**
+ * Shared passive-start `PageBridge` lifecycle for multi-site page factories:
+ * owns the bridge instance, ref-counted `*-active` toggle, lazy stats topic
+ * subscription, optional Shadow DOM catch-up scan on cold activation, and
+ * `setActive(boolean)` / `bind(binder)` wiring.
+ */
+export function createSiteBridgeRuntime<Stats>({
+  env,
+  installPageWorld,
+  logName,
+  toggleName,
+  initiallyActive,
+  statsTopic,
+  initialStats,
+  parseStats,
+  onStatsAdvance,
+  scanShadowOnActivate = false,
+  activateOnSubscribe = false,
+  pinOnSetActive = false,
+  onDeactivate,
+}: SiteBridgeRuntimeOptions<Stats>): SiteBridgeRuntime<Stats> {
+  const bridge = new PageBridge(installPageWorld, {
+    log: createLogger(logName),
+    reconnectOnReady: true,
+  });
+  env.scope.add(() => bridge.dispose());
+
+  let latestStats: Stats = initialStats;
+  let subscribed = false;
+  const activeToggle = createBridgeActiveToggle(bridge, toggleName, initiallyActive);
+
+  const activate = (): void => {
+    void activeToggle.activate().then((transitioned) => {
+      if (scanShadowOnActivate && transitioned && !env.scope.disposed) {
+        env.scanShadowRoots();
+      }
+    });
+  };
+
+  const subscribeStats = (): void => {
+    if (activateOnSubscribe) {
+      activate();
+    }
+    if (subscribed) {
+      return;
+    }
+    subscribed = true;
+    env.scope.add(
+      bridge.on(statsTopic, (payload) => {
+        const prev = latestStats;
+        const next = parseStats(payload, prev);
+        if (next !== null) {
+          latestStats = next;
+          onStatsAdvance?.(next, prev);
+        }
+      }),
+    );
+  };
+
+  return {
+    bridge,
+    stats: () => latestStats,
+    subscribeStats,
+    bind: (binder) => activeToggle.bind(binder),
+    setActive(active) {
+      if (pinOnSetActive) {
+        activeToggle.setPinned(active);
+      }
+      if (active) {
+        if (pinOnSetActive) {
+          if (activateOnSubscribe) {
+            subscribeStats();
+          } else {
+            activate();
+          }
+        } else if (subscribed) {
+          activate();
+        }
+      } else {
+        onDeactivate?.();
+        void activeToggle.deactivate();
+      }
     },
   };
 }

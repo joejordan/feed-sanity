@@ -3,7 +3,9 @@ import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
-import { listPart } from '../../core/filter-engine';
+import { walkDeepTextNodes } from '../../core/dom';
+import { createLazyFields, listPart } from '../../core/filter-engine';
+import { OWN_ATTR } from '../../core/surface';
 import { SiteFeed } from '../shared/feed';
 import { IG_FEED_POST } from './selectors';
 
@@ -21,6 +23,10 @@ function extractShortcode(article: Element): string | null {
   return SHORTCODE_LINK.exec(href)?.[1] ?? null;
 }
 
+// Exclude post captions and comment bodies so user-authored text reading
+// "Sponsored" or "Suggested for you" never false-positives as an ad/suggestion badge.
+const IG_CAPTION_EXCLUDE = 'h1, [data-testid="post-comment-root"]';
+
 function readInstagramDomSignals(article: HTMLElement): {
   id: string | null;
   isAd: boolean;
@@ -28,22 +34,26 @@ function readInstagramDomSignals(article: HTMLElement): {
 } {
   let isAd = false;
   let isSuggested = false;
-  const doc = article.ownerDocument ?? document;
-  const walker = doc.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const raw = (node.nodeValue ?? '').trim();
-    if (!raw || raw.length > 32) {
-      continue;
-    }
-    if (/^Sponsored$/i.test(raw)) {
-      isAd = true;
-    } else if (/^Suggested for you$/i.test(raw)) {
-      isSuggested = true;
-    }
-    if (isAd && isSuggested) {
-      break;
-    }
-  }
+  walkDeepTextNodes(
+    article,
+    (node) => {
+      const raw = (node.nodeValue ?? '').trim();
+      if (!raw || raw.length > 32) {
+        return;
+      }
+      if (/^Sponsored$/i.test(raw)) {
+        isAd = true;
+      } else if (/^Suggested for you$/i.test(raw)) {
+        isSuggested = true;
+      }
+      return isAd && isSuggested ? true : undefined;
+    },
+    {
+      excludeSelector: IG_CAPTION_EXCLUDE,
+      skipAttr: OWN_ATTR,
+      pierceShadow: false,
+    },
+  );
   return {
     id: extractShortcode(article),
     isAd,
@@ -58,52 +68,32 @@ function readInstagramFields(
   article: HTMLElement,
   signals: { readonly isAd: boolean; readonly isSuggested: boolean },
 ): FilterFields {
-  let fullText: string | undefined;
-  let author: string | undefined;
-  let hashtags: readonly string[] | null | undefined;
-  let images: readonly string[] | null | undefined;
-
-  return {
-    textParts: INSTAGRAM_TEXT_PARTS,
-    get(name) {
-      switch (name) {
-        case 'text':
-        case 'body':
-          fullText ??= article.textContent ?? '';
-          return fullText;
-        case 'author':
-          author ??=
-            article.querySelector('header a[href^="/"]')?.textContent?.trim() ??
-            article.querySelector('a[role="link"]')?.textContent?.trim() ??
-            '';
-          return author;
-        case 'hashtags':
-          if (hashtags === undefined) {
-            hashtags = listPart(
-              [...article.querySelectorAll('a[href*="/explore/tags/"]')].map((a) =>
-                (a.textContent ?? '').trim().replace(/^#/, ''),
-              ),
-            );
-          }
-          return hashtags;
-        case 'image_text':
-          if (images === undefined) {
-            images = listPart(
-              [...article.querySelectorAll('img[alt]')].map(
-                (img) => img.getAttribute('alt')?.trim() ?? '',
-              ),
-            );
-          }
-          return images;
-        case 'sponsored':
-          return signals.isAd ? 'sponsored' : null;
-        case 'suggested':
-          return signals.isSuggested ? 'suggested' : null;
-        default:
-          return null;
-      }
+  const fields = createLazyFields(
+    {
+      text: () => article.textContent ?? '',
+      body: () => fields.get('text'),
+      author: () =>
+        article.querySelector('header a[href^="/"]')?.textContent?.trim() ??
+        article.querySelector('a[role="link"]')?.textContent?.trim() ??
+        '',
+      hashtags: () =>
+        listPart(
+          [...article.querySelectorAll('a[href*="/explore/tags/"]')].map((a) =>
+            (a.textContent ?? '').trim().replace(/^#/, ''),
+          ),
+        ),
+      image_text: () =>
+        listPart(
+          [...article.querySelectorAll('img[alt]')].map(
+            (img) => img.getAttribute('alt')?.trim() ?? '',
+          ),
+        ),
+      sponsored: () => (signals.isAd ? 'sponsored' : null),
+      suggested: () => (signals.isSuggested ? 'suggested' : null),
     },
-  };
+    INSTAGRAM_TEXT_PARTS,
+  );
+  return fields;
 }
 
 /**

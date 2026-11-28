@@ -5,7 +5,8 @@ import type { FeedStats, ThreadListCapability, ThreadRow } from '../../capabilit
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
-import { listPart } from '../../core/filter-engine';
+import { hasBadgeText } from '../../core/dom';
+import { createLazyFields, listPart } from '../../core/filter-engine';
 import { callSafely, Listeners } from '../../core/listeners';
 import { createLogger } from '../../core/log';
 import { OWN_ATTR } from '../../core/surface';
@@ -58,26 +59,13 @@ function isAdRow(row: Element): boolean {
   ) {
     return false;
   }
-  const doc = row.ownerDocument ?? document;
-  const walker = doc.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const value = node.nodeValue;
-    if (!value || value.length > 16) {
-      continue;
-    }
-    const trimmed = value.trim();
-    if (trimmed !== 'Ad' && trimmed !== 'Sponsored') {
-      continue;
-    }
-    const parent = node.parentElement;
-    if (!parent || parent.closest(NON_AD_TEXT_ANCESTOR)) {
-      continue;
-    }
-    if (parent.childNodes.length === 1) {
-      return true;
-    }
-  }
-  return false;
+  return hasBadgeText(row, (trimmed) => trimmed === 'Ad' || trimmed === 'Sponsored', {
+    maxLength: 16,
+    leafElementOnly: true,
+    excludeSelector: NON_AD_TEXT_ANCESTOR,
+    skipAttr: OWN_ATTR,
+    pierceShadow: false,
+  });
 }
 
 /** Parts whose text a filter's replace action rewrites on screen. */
@@ -190,55 +178,31 @@ export class GmailThreadList implements ThreadListCapability {
       return cachedLower;
     };
     const isAd = isAdRow(element);
-    const readFields = (): FilterFields => {
-      let fullText: string | undefined;
-      let sender: string | undefined;
-      let subject: string | undefined;
-      let snippet: string | undefined;
-      let labels: readonly string[] | null | undefined;
-
-      return {
-        textParts: GMAIL_TEXT_PARTS,
-        get(name) {
-          switch (name) {
-            case 'text':
-              fullText ??= element.textContent ?? '';
-              return fullText;
-            case 'sender':
-              if (sender === undefined) {
-                const senderEl = element.querySelector('span[email], .yW');
-                const emailAttr = senderEl?.getAttribute('email') ?? '';
-                const senderName = senderEl?.textContent?.trim() ?? '';
-                sender =
-                  emailAttr && !senderName.includes(emailAttr)
-                    ? `${senderName} <${emailAttr}>`.trim()
-                    : senderName || emailAttr;
-              }
-              return sender;
-            case 'subject':
-              subject ??=
-                element.querySelector('[data-thread-subject], .bog')?.textContent?.trim() ?? '';
-              return subject;
-            case 'snippet':
-              snippet ??= element.querySelector('[data-snippet], .y2')?.textContent?.trim() ?? '';
-              return snippet;
-            case 'label':
-              if (labels === undefined) {
-                labels = listPart(
-                  [...element.querySelectorAll('.av, [data-label-name]')].map(
-                    (el) => el.textContent?.trim() ?? '',
-                  ),
-                );
-              }
-              return labels;
-            case 'sponsored':
-              return isAd ? 'sponsored' : null;
-            default:
-              return null;
-          }
+    const readFields = (): FilterFields =>
+      createLazyFields(
+        {
+          text: () => element.textContent ?? '',
+          sender: () => {
+            const senderEl = element.querySelector('span[email], .yW');
+            const emailAttr = senderEl?.getAttribute('email') ?? '';
+            const senderName = senderEl?.textContent?.trim() ?? '';
+            return emailAttr && !senderName.includes(emailAttr)
+              ? `${senderName} <${emailAttr}>`.trim()
+              : senderName || emailAttr;
+          },
+          subject: () =>
+            element.querySelector('[data-thread-subject], .bog')?.textContent?.trim() ?? '',
+          snippet: () => element.querySelector('[data-snippet], .y2')?.textContent?.trim() ?? '',
+          label: () =>
+            listPart(
+              [...element.querySelectorAll('.av, [data-label-name]')].map(
+                (el) => el.textContent?.trim() ?? '',
+              ),
+            ),
+          sponsored: () => (isAd ? 'sponsored' : null),
         },
-      };
-    };
+        GMAIL_TEXT_PARTS,
+      );
     const row: GmailThreadRow = {
       element,
       id: extractThreadId(element),

@@ -558,4 +558,30 @@ describe('instagramSite adapter and features', () => {
     );
     expect(offlineOrg.hasAttribute(HIDDEN_ATTR)).toBe(false);
   });
+
+  it('does not false-positive when a user caption or comment reads "Sponsored" or "Suggested for you"', () => {
+    document.body.innerHTML = `
+      <main>
+        <article id="caption-post">
+          <a href="/p/Caption1/">1h</a>
+          <h1>Sponsored</h1>
+          <div data-testid="post-comment-root"><span>Suggested for you</span></div>
+        </article>
+      </main>
+    `;
+    const env = createDomEnvironment();
+    cleanups.push(() => env.dispose());
+    const locators = new Locators({ resolve: (s) => s, onChange: () => () => undefined }, [
+      IG_FEED_POST,
+    ]);
+    const bridge = new PageBridge(() => Promise.reject(new Error('offline')));
+    const feed = new InstagramFeed(env, (spec) => locators.locate(spec), bridge);
+
+    const seen: Array<{ isAd?: boolean; isSuggested?: boolean }> = [];
+    const stop = feed.onAdd((post) =>
+      seen.push({ isAd: post.isAd, isSuggested: post.isSuggested }),
+    );
+    expect(seen).toEqual([{ isAd: false, isSuggested: false }]);
+    stop();
+  });
 });

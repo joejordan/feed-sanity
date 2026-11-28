@@ -1,8 +1,10 @@
 import type { Locate, Locator } from '../core/locator';
+import { walkDeepTextNodes } from '../core/dom';
 import { OWN_ELEMENT, POST_FEEDBACK, POST_MESSAGE } from './selectors';
 
 /** Elements whose text the page never shows as text. */
 const UNSHOWN = '[hidden],script,style,noscript,template';
+const EMPTY_TAG_SET = new Set<string>();
 
 /**
  * Everything inside a post that is not the post's own: its comment and
@@ -28,18 +30,11 @@ export function isExcluded(element: Element, content: Element, excluded: string)
  * is not inside an element matching `skip`, until `visit` returns true.
  */
 export function walkText(root: Element, skip: string, visit: (text: Text) => boolean): void {
-  const doc = root.ownerDocument;
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) =>
-      node !== root && node.nodeType === Node.ELEMENT_NODE && (node as Element).matches(skip)
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT,
+  walkDeepTextNodes(root, visit, {
+    skipTags: EMPTY_TAG_SET,
+    excludeSelector: skip,
+    pierceShadow: false,
   });
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.nodeType === Node.TEXT_NODE && visit(node as Text)) {
-      return;
-    }
-  }
 }
 
 /** Collapses runs of whitespace to single spaces and trims the ends. */

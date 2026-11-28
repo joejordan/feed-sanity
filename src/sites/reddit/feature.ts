@@ -1,4 +1,5 @@
 import type { CapablePage, SiteCapabilities } from '../../capabilities';
+import type { PageBridge } from '../../core/bridge';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Binder, Feature, FeatureDefinition, PageFactory } from '../../core/feature';
 import type { Locate, LocatorStats } from '../../core/locator';
@@ -11,9 +12,8 @@ import {
   bindLocate,
   bindVideos,
   bindWatch,
-  createBridgeActiveToggle,
+  createSiteBridgeRuntime,
 } from '../../core/bind';
-import { PageBridge } from '../../core/bridge';
 import { createDomEnvironment } from '../../core/dom-env';
 import { defineFeature as defineCoreFeature } from '../../core/feature';
 import {
@@ -74,79 +74,65 @@ export function createRedditPage(
   locators.override(overrides.get());
   env.scope.add(overrides.onChange((value) => locators.override(value)));
 
-  const bridge = new PageBridge(installPageWorld, {
-    log: createLogger('reddit-bridge'),
-    reconnectOnReady: true,
-  });
-  env.scope.add(() => bridge.dispose());
-
-  let latestRuntime: RedditRuntimeStats = {
-    scannedScripts: 0,
-    indexedAds: 0,
-    indexedSuggested: 0,
-    shadowAttachments: 0,
-  };
-  let bridgeSubscribed = false;
-  const activeToggle = createBridgeActiveToggle(
-    bridge,
-    'reddit-active',
-    readSiteEnabledHint('reddit', false),
-  );
-
-  const subscribeBridgeEvents = (): void => {
-    // Catch up once on any ShadowRoots attached during the passive cold-start window
-    // whenever `reddit-active` transitions from inactive to active.
-    void activeToggle.activate().then((transitioned) => {
-      if (transitioned && !env.scope.disposed) {
-        env.scanShadowRoots();
-      }
-    });
-    if (bridgeSubscribed) {
-      return;
-    }
-    bridgeSubscribed = true;
-    env.scope.add(
-      bridge.on('reddit:runtime-stats', (payload) => {
-        if (
-          isObject(payload) &&
-          typeof payload.scannedScripts === 'number' &&
-          typeof payload.indexedAds === 'number' &&
-          typeof payload.indexedSuggested === 'number' &&
-          typeof payload.shadowAttachments === 'number'
-        ) {
-          const prevAds = latestRuntime.indexedAds;
-          const prevSuggested = latestRuntime.indexedSuggested;
-          latestRuntime = {
-            scannedScripts: payload.scannedScripts,
-            indexedAds: payload.indexedAds,
-            indexedSuggested: payload.indexedSuggested,
-            shadowAttachments: payload.shadowAttachments,
-          };
-          // Re-check tracked posts only when SSR hydration newly indexed more ads/recommendations.
-          if (payload.indexedAds > prevAds || payload.indexedSuggested > prevSuggested) {
-            feed.recheck();
-          }
-        }
-      }),
-    );
-  };
-
   const locate: Locate = (spec) => locators.locate(spec);
-  const feed = new RedditFeed(env, locate, bridge, subscribeBridgeEvents);
+  let feed!: RedditFeed;
+
+  const runtime = createSiteBridgeRuntime<RedditRuntimeStats>({
+    env,
+    installPageWorld,
+    logName: 'reddit-bridge',
+    toggleName: 'reddit-active',
+    initiallyActive: readSiteEnabledHint('reddit', false),
+    statsTopic: 'reddit:runtime-stats',
+    initialStats: {
+      scannedScripts: 0,
+      indexedAds: 0,
+      indexedSuggested: 0,
+      shadowAttachments: 0,
+    },
+    scanShadowOnActivate: true,
+    activateOnSubscribe: true,
+    pinOnSetActive: true,
+    parseStats: (payload) => {
+      if (
+        isObject(payload) &&
+        typeof payload.scannedScripts === 'number' &&
+        typeof payload.indexedAds === 'number' &&
+        typeof payload.indexedSuggested === 'number' &&
+        typeof payload.shadowAttachments === 'number'
+      ) {
+        return {
+          scannedScripts: payload.scannedScripts,
+          indexedAds: payload.indexedAds,
+          indexedSuggested: payload.indexedSuggested,
+          shadowAttachments: payload.shadowAttachments,
+        };
+      }
+      return null;
+    },
+    onStatsAdvance: (next, prev) => {
+      // Re-check tracked posts only when SSR hydration newly indexed more ads/recommendations.
+      if (next.indexedAds > prev.indexedAds || next.indexedSuggested > prev.indexedSuggested) {
+        feed.recheck();
+      }
+    },
+  });
+
+  feed = new RedditFeed(env, locate, runtime.bridge, runtime.subscribeStats);
   const videos = new RedditVideos(env, locate);
 
   const factory: PageFactory<RedditPage> = (binder: Binder) => {
-    activeToggle.bind(binder);
+    runtime.bind(binder);
     const boundFeed = bindFeed(feed, binder);
     const boundVideos = bindVideos(videos, binder);
     const feedWithBridge: RedditPage['feed'] = {
       ...boundFeed,
       onAdd(listener) {
-        subscribeBridgeEvents();
+        runtime.subscribeStats();
         return boundFeed.onAdd(listener);
       },
       onTrack(listener) {
-        subscribeBridgeEvents();
+        runtime.subscribeStats();
         return boundFeed.onTrack(listener);
       },
     };
@@ -166,20 +152,13 @@ export function createRedditPage(
   };
 
   return Object.assign(factory, {
-    setActive(active: boolean) {
-      activeToggle.setPinned(active);
-      if (active) {
-        subscribeBridgeEvents();
-      } else {
-        void activeToggle.deactivate();
-      }
-    },
+    setActive: runtime.setActive,
     stats: {
       locators,
       feed,
-      bridge,
+      bridge: runtime.bridge,
       env,
-      runtimeStats: () => latestRuntime,
+      runtimeStats: runtime.stats,
     },
   });
 }

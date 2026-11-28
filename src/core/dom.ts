@@ -53,12 +53,10 @@ export function addStyle(
     insert(doc.head);
   } else {
     const watcher = doc === document ? pageWatcher : new PageWatcher(undefined, doc);
-    stopWait = watcher.watch('head', {
-      added: (head) => {
-        stopWait?.();
-        stopWait = undefined;
-        insert(head);
-      },
+    stopWait = watcher.watchOnce('head', (head) => {
+      stopWait = undefined;
+      insert(head);
+      return true;
     });
   }
   return () => {
@@ -124,7 +122,7 @@ function walkElementSubtreeForShadows(
   skipAttr: string | undefined,
   onShadow: (shadow: ShadowRoot) => void,
 ): void {
-  for (const child of parent.children) {
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
     if (skipAttr && child.hasAttribute(skipAttr)) {
       continue;
     }
@@ -187,19 +185,135 @@ export function queryDeepFirst(
   const queue: ParentNode[] =
     root instanceof Element && root.shadowRoot ? [root, root.shadowRoot] : [root];
   for (const scope of queue) {
-    if (skipAttr) {
+    const first = scope.querySelector(selector);
+    if (first) {
+      if (!skipAttr || !isInsideSkipped(first, scope, skipAttr)) {
+        return first;
+      }
       for (const candidate of scope.querySelectorAll(selector)) {
         if (!isInsideSkipped(candidate, scope, skipAttr)) {
           return candidate;
         }
       }
-    } else {
-      const found = scope.querySelector(selector);
-      if (found) {
-        return found;
-      }
     }
     walkElementSubtreeForShadows(scope, skipAttr, (shadow) => queue.push(shadow));
   }
   return null;
+}
+
+const DEFAULT_SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+
+export interface DeepTextWalkOptions {
+  /** Tag names (uppercase) whose subtrees are skipped (defaults to `SCRIPT`, `STYLE`, `NOSCRIPT`, `TEMPLATE`). */
+  readonly skipTags?: ReadonlySet<string>;
+  /** Element attribute whose subtrees are skipped (e.g. `OWN_ATTR`). */
+  readonly skipAttr?: string;
+  /** CSS selector matching elements whose subtrees are skipped (checked via `element.matches`). */
+  readonly excludeSelector?: string;
+  /** Whether to descend into open `ShadowRoot`s (defaults to `true`). */
+  readonly pierceShadow?: boolean;
+}
+
+/**
+ * Visits `Text` nodes under `root` in document order, optionally descending
+ * into open `ShadowRoot`s and skipping configured tags, attributes, or
+ * excluded subtrees. Return `true` from `visit` to stop walking early.
+ */
+export function walkDeepTextNodes(
+  root: Node,
+  visit: (text: Text) => boolean | undefined,
+  {
+    skipTags = DEFAULT_SKIP_TEXT_TAGS,
+    skipAttr,
+    excludeSelector,
+    pierceShadow = true,
+  }: DeepTextWalkOptions = {},
+): boolean {
+  const shouldSkipElement = (el: Element): boolean =>
+    skipTags.has(el.tagName.toUpperCase()) ||
+    Boolean(skipAttr && el.hasAttribute(skipAttr)) ||
+    Boolean(excludeSelector && el.matches(excludeSelector));
+
+  const walk = (node: Node, isRoot: boolean): boolean => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return visit(node as Text) === true;
+    }
+    const isEl = node.nodeType === Node.ELEMENT_NODE;
+    if (isEl && !isRoot && shouldSkipElement(node as Element)) {
+      return false;
+    }
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (walk(child, false)) {
+        return true;
+      }
+    }
+    return isEl && pierceShadow && (node as Element).shadowRoot
+      ? walk((node as Element).shadowRoot!, false)
+      : false;
+  };
+
+  if (root.nodeType === Node.ELEMENT_NODE && skipAttr && (root as Element).hasAttribute(skipAttr)) {
+    return false;
+  }
+  return walk(root, true);
+}
+
+/**
+ * Collects trimmed non-empty text across light DOM and open `ShadowRoot`s,
+ * joining pieces with single spaces.
+ */
+export function deepTextContent(root: Node, options?: DeepTextWalkOptions): string {
+  const parts: string[] = [];
+  walkDeepTextNodes(
+    root,
+    (text) => {
+      const value = text.nodeValue?.trim();
+      if (value) {
+        parts.push(value);
+      }
+    },
+    options,
+  );
+  return parts.join(' ');
+}
+
+export interface BadgeTextOptions extends DeepTextWalkOptions {
+  /** Maximum raw text-node length to consider (defaults to 32). */
+  readonly maxLength?: number;
+  /** When true, only matches text nodes that are the sole child of their parent element. */
+  readonly leafElementOnly?: boolean;
+}
+
+/**
+ * Returns true when `root` contains a short badge-like text node matching
+ * `matcher` outside any skipped/excluded subtrees.
+ */
+export function hasBadgeText(
+  root: Node,
+  matcher: RegExp | ((trimmed: string) => boolean),
+  { maxLength = 32, leafElementOnly = false, ...walkOptions }: BadgeTextOptions = {},
+): boolean {
+  const matches =
+    typeof matcher === 'function' ? matcher : (trimmed: string) => matcher.test(trimmed);
+  return walkDeepTextNodes(
+    root,
+    (text) => {
+      const value = text.nodeValue;
+      if (!value || value.length > maxLength) {
+        return;
+      }
+      const trimmed = value.trim();
+      if (!trimmed || !matches(trimmed)) {
+        return;
+      }
+      if (leafElementOnly) {
+        const parent = text.parentElement;
+        if (!parent || parent.childNodes.length !== 1) {
+          return;
+        }
+      }
+      return true;
+    },
+    walkOptions,
+  );
 }

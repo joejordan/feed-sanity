@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { DomEnvironment } from '../core/dom-env';
 import type { Logger } from '../core/log';
 import type { Scope } from '../core/scope';
 import type { Video } from '../facebook/videos';
@@ -43,7 +44,11 @@ const POINTER_MEASURE_COOLDOWN_MS = 250;
  * `scope` is disposed.
  */
 export function overlayEachVideo<T, V extends OverlayVideo = Video>(
-  { page, scope, log }: { page: { videos: VideoOverlaySource<V> }; scope: Scope; log: Logger },
+  {
+    page,
+    scope,
+    log,
+  }: { page: { videos: VideoOverlaySource<V>; env?: DomEnvironment }; scope: Scope; log: Logger },
   { css, initial, measure, same, render }: VideoOverlayOptions<T, V>,
 ): void {
   const shown = new Map<V, MountedOverlay & { stop: () => void }>();
@@ -97,6 +102,7 @@ export function overlayEachVideo<T, V extends OverlayVideo = Video>(
         container: () => video.container,
         css,
         zIndex: 3,
+        ...(page.env ? { env: page.env } : {}),
         onMeasure: () => {
           follow(video.container);
           const next = measure(video);

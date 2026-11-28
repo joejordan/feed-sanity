@@ -7,6 +7,7 @@ import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page
 import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { ShadowHookHost } from '../../engines/shadow';
 import { servePageWorld } from '../../core/page-world';
+import { walkJsonObject } from '../../engines/json-walk';
 import { createNetworkTap } from '../../engines/network-tap';
 import { isObject, walkFiberUp } from '../../engines/react';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
@@ -75,70 +76,34 @@ function isPromotedEntry(entry: unknown): boolean {
  */
 export function stripPromotedEntries(payload: unknown): number {
   let removed = 0;
-  let visited = 0;
-  const seen = new Set<unknown>();
-
-  const walk = (node: unknown, depth: number): void => {
-    if (visited >= MAX_WALK_NODES || !isObject(node) || seen.has(node)) {
-      return;
-    }
-    seen.add(node);
-    visited++;
-
-    if (Array.isArray(node)) {
-      if (depth >= MAX_WALK_DEPTH) {
-        return;
-      }
-      for (const item of node) {
-        if (visited >= MAX_WALK_NODES) {
-          break;
+  walkJsonObject(
+    payload,
+    (node) => {
+      for (const listKey of COLLECTION_KEYS) {
+        if (!Object.hasOwn(node, listKey)) {
+          continue;
         }
-        walk(item, depth + 1);
-      }
-      return;
-    }
-
-    for (const listKey of COLLECTION_KEYS) {
-      if (!Object.hasOwn(node, listKey)) {
-        continue;
-      }
-      const orig = node[listKey];
-      if (!Array.isArray(orig)) {
-        continue;
-      }
-      let kept: unknown[] | undefined;
-      for (let i = 0; i < orig.length; i++) {
-        const entry = orig[i];
-        if (isPromotedEntry(entry)) {
-          kept ??= orig.slice(0, i);
-          removed++;
-        } else if (kept) {
-          kept.push(entry);
+        const orig = node[listKey];
+        if (!Array.isArray(orig)) {
+          continue;
+        }
+        let kept: unknown[] | undefined;
+        for (let i = 0; i < orig.length; i++) {
+          const entry = orig[i];
+          if (isPromotedEntry(entry)) {
+            kept ??= orig.slice(0, i);
+            removed++;
+          } else if (kept) {
+            kept.push(entry);
+          }
+        }
+        if (kept) {
+          node[listKey] = kept;
         }
       }
-      if (kept) {
-        node[listKey] = kept;
-      }
-    }
-
-    if (depth >= MAX_WALK_DEPTH) {
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (visited >= MAX_WALK_NODES) {
-        break;
-      }
-      if (SKIP_KEYS.has(key)) {
-        continue;
-      }
-      const value = node[key];
-      if (isObject(value)) {
-        walk(value, depth + 1);
-      }
-    }
-  };
-
-  walk(payload, 0);
+    },
+    { maxDepth: MAX_WALK_DEPTH, maxNodes: MAX_WALK_NODES, skipKeys: SKIP_KEYS },
+  );
   return removed;
 }
 

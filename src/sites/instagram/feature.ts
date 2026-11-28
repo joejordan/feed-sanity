@@ -1,5 +1,5 @@
 import type { CapablePage, MediaSources, SiteCapabilities } from '../../capabilities';
-import type { BridgeStatus } from '../../core/bridge';
+import type { BridgeStatus, PageBridge } from '../../core/bridge';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Binder, Feature, FeatureDefinition, PageFactory } from '../../core/feature';
 import type { Locate, LocatorStats } from '../../core/locator';
@@ -13,9 +13,8 @@ import {
   bindLocate,
   bindVideos,
   bindWatch,
-  createBridgeActiveToggle,
+  createSiteBridgeRuntime,
 } from '../../core/bind';
-import { PageBridge } from '../../core/bridge';
 import { createDomEnvironment } from '../../core/dom-env';
 import { defineFeature as defineCoreFeature } from '../../core/feature';
 import {
@@ -78,59 +77,48 @@ export function createInstagramPage(
   locators.override(overrides.get());
   env.scope.add(overrides.onChange((value) => locators.override(value)));
 
-  const bridge = new PageBridge(installPageWorld, {
-    log: createLogger('ig-bridge'),
-    reconnectOnReady: true,
-  });
-  env.scope.add(() => bridge.dispose());
-  let latestNetwork: InstagramNetworkStats = { matchedResponses: 0, cachedItems: 0 };
-  let listeningStats = false;
-  const activeToggle = createBridgeActiveToggle(
-    bridge,
-    'ig-active',
-    readSiteEnabledHint('instagram', false),
-  );
-
   const locate: Locate = (spec) => locators.locate(spec);
   let feed!: InstagramFeed;
 
-  const subscribeNetworkStats = (): void => {
-    if (listeningStats) {
-      return;
-    }
-    listeningStats = true;
-    activeToggle.activate();
-    env.scope.add(
-      bridge.on('ig:network-stats', (payload) => {
-        if (
-          isObject(payload) &&
-          typeof payload.matchedResponses === 'number' &&
-          typeof payload.cachedItems === 'number'
-        ) {
-          const prevCached = latestNetwork.cachedItems;
-          const prevMatched = latestNetwork.matchedResponses;
-          latestNetwork = {
-            matchedResponses: payload.matchedResponses,
-            cachedItems: payload.cachedItems,
-            ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
-          };
-          if (payload.cachedItems > prevCached || payload.matchedResponses > prevMatched) {
-            feed.recheck();
-          }
-        }
-      }),
-    );
-  };
+  const runtime = createSiteBridgeRuntime<InstagramNetworkStats>({
+    env,
+    installPageWorld,
+    logName: 'ig-bridge',
+    toggleName: 'ig-active',
+    initiallyActive: readSiteEnabledHint('instagram', false),
+    statsTopic: 'ig:network-stats',
+    initialStats: { matchedResponses: 0, cachedItems: 0 },
+    activateOnSubscribe: true,
+    parseStats: (payload) => {
+      if (
+        isObject(payload) &&
+        typeof payload.matchedResponses === 'number' &&
+        typeof payload.cachedItems === 'number'
+      ) {
+        return {
+          matchedResponses: payload.matchedResponses,
+          cachedItems: payload.cachedItems,
+          ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
+        };
+      }
+      return null;
+    },
+    onStatsAdvance: (next, prev) => {
+      if (next.cachedItems > prev.cachedItems || next.matchedResponses > prev.matchedResponses) {
+        feed.recheck();
+      }
+    },
+  });
 
-  feed = new InstagramFeed(env, locate, bridge, subscribeNetworkStats);
+  feed = new InstagramFeed(env, locate, runtime.bridge, runtime.subscribeStats);
   const videos = new InstagramVideos(env, locate);
 
   const readVideoSources = async (
     element: HTMLVideoElement,
     signal?: AbortSignal,
   ): Promise<MediaSources | null> => {
-    subscribeNetworkStats();
-    const raw = await bridge.ask(element, 'ig-video-sources', signal);
+    runtime.subscribeStats();
+    const raw = await runtime.bridge.ask(element, 'ig-video-sources', signal);
     if (!isObject(raw)) {
       return null;
     }
@@ -144,7 +132,7 @@ export function createInstagramPage(
   };
 
   const factory: PageFactory<InstagramPage> = (binder: Binder) => {
-    activeToggle.bind(binder);
+    runtime.bind(binder);
     const boundFeed = bindFeed(feed, binder);
     const boundVideos = bindVideos(videos, binder);
     return {
@@ -154,9 +142,9 @@ export function createInstagramPage(
       watch: bindWatch(env, binder),
       onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
       bridge: {
-        status: () => bridge.status(),
+        status: () => runtime.bridge.status(),
         onStatus: (listener: (status: BridgeStatus) => void) =>
-          binder.listen((guarded) => bridge.onStatus(guarded), listener),
+          binder.listen((guarded) => runtime.bridge.onStatus(guarded), listener),
         videoSources: readVideoSources,
       },
       feed: boundFeed,
@@ -169,20 +157,12 @@ export function createInstagramPage(
   };
 
   return Object.assign(factory, {
-    setActive(active: boolean) {
-      if (active) {
-        if (listeningStats) {
-          void activeToggle.activate();
-        }
-      } else {
-        void activeToggle.deactivate();
-      }
-    },
+    setActive: runtime.setActive,
     stats: {
       locators,
       feed,
-      bridge,
-      networkStats: () => latestNetwork,
+      bridge: runtime.bridge,
+      networkStats: runtime.stats,
     },
   });
 }

@@ -8,6 +8,7 @@ import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { Loose } from '../../engines/react';
 import { servePageWorld } from '../../core/page-world';
 import { watchHydrationScripts } from '../../engines/hydration';
+import { parseJsonPayloads, walkJsonObject } from '../../engines/json-walk';
 import { createNetworkTap } from '../../engines/network-tap';
 import { isObject, walkFiberUp } from '../../engines/react';
 import { isInstagramMediaAddress } from './urls';
@@ -119,6 +120,17 @@ const STRUCTURAL_CHILD_KEYS = new Set([
   'carousel_media',
 ]);
 
+const IG_SKIP_KEYS = new Set(['video_versions']);
+
+interface IgWalkContext {
+  readonly ad: boolean;
+  readonly suggested: boolean;
+}
+
+const IG_EMPTY_CTX: IgWalkContext = { ad: false, suggested: false };
+const IG_AD_CTX: IgWalkContext = { ad: true, suggested: false };
+const IG_SUGGESTED_CTX: IgWalkContext = { ad: false, suggested: true };
+
 /**
  * Extracts ad/suggested flags and progressive video URLs from a parsed
  * Instagram GraphQL or REST feed payload into `cache`. Returns the number of
@@ -129,8 +141,6 @@ export function indexInstagramPayload(
   cache: Map<string, CachedMediaMeta>,
 ): number {
   let changed = 0;
-  let visitedCount = 0;
-  const seen = new Set<unknown>();
 
   const upsert = (key: string, patch: CachedMediaMeta): void => {
     const existing = cache.get(key);
@@ -159,85 +169,54 @@ export function indexInstagramPayload(
     changed++;
   };
 
-  const walk = (
-    node: unknown,
-    depth: number,
-    inheritedAd: boolean,
-    inheritedSuggested: boolean,
-  ): void => {
-    if (visitedCount >= MAX_WALK_NODES || !isObject(node) || seen.has(node)) {
-      return;
-    }
-    seen.add(node);
-    visitedCount++;
+  walkJsonObject<IgWalkContext, IgWalkContext>(
+    payload,
+    (node, ctx) => {
+      const pk = stringId(node.pk);
+      const fullId = stringId(node.id);
+      const primaryId = pk ?? fullId;
+      const code = stringId(node.code);
+      const selfAd = ctx.ad || hasOwnAdSignal(node);
+      const selfSuggested = ctx.suggested || hasOwnSuggestedSignal(node);
+      const isAd = selfAd || Boolean(node.ad || node.injected);
+      const isSuggested = selfSuggested || Boolean(node.explore_story);
+      const videoUrl = bestVideoVersionUrl(node.video_versions);
 
-    if (Array.isArray(node)) {
-      if (depth >= MAX_WALK_DEPTH) {
-        return;
-      }
-      for (const item of node) {
-        if (visitedCount >= MAX_WALK_NODES) {
-          break;
+      if ((isAd || isSuggested || videoUrl) && (primaryId || code)) {
+        const patch: CachedMediaMeta = {
+          ...(isAd ? { isAd: true } : {}),
+          ...(isSuggested ? { isSuggested: true } : {}),
+          ...(videoUrl ? { videoUrl } : {}),
+        };
+        if (primaryId) {
+          upsert(primaryId, patch);
         }
-        walk(item, depth + 1, inheritedAd, inheritedSuggested);
+        if (fullId && fullId !== primaryId) {
+          upsert(fullId, patch);
+        }
+        if (code && code !== primaryId && code !== fullId) {
+          upsert(code, patch);
+        }
       }
-      return;
-    }
+      return { ad: selfAd, suggested: selfSuggested };
+    },
+    {
+      maxDepth: MAX_WALK_DEPTH,
+      maxNodes: MAX_WALK_NODES,
+      skipKeys: IG_SKIP_KEYS,
+      initialContext: IG_EMPTY_CTX,
+      childContext: (key, selfCtx) => {
+        if (key === 'ad' || key === 'injected') {
+          return IG_AD_CTX;
+        }
+        if (key === 'explore_story') {
+          return IG_SUGGESTED_CTX;
+        }
+        return STRUCTURAL_CHILD_KEYS.has(key) ? selfCtx : IG_EMPTY_CTX;
+      },
+    },
+  );
 
-    const pk = stringId(node.pk);
-    const fullId = stringId(node.id);
-    const primaryId = pk ?? fullId;
-    const code = stringId(node.code);
-    const selfAd = inheritedAd || hasOwnAdSignal(node);
-    const selfSuggested = inheritedSuggested || hasOwnSuggestedSignal(node);
-    const isAd = selfAd || Boolean(node.ad || node.injected);
-    const isSuggested = selfSuggested || Boolean(node.explore_story);
-    const videoUrl = bestVideoVersionUrl(node.video_versions);
-
-    if ((isAd || isSuggested || videoUrl) && (primaryId || code)) {
-      const patch: CachedMediaMeta = {
-        ...(isAd ? { isAd: true } : {}),
-        ...(isSuggested ? { isSuggested: true } : {}),
-        ...(videoUrl ? { videoUrl } : {}),
-      };
-      if (primaryId) {
-        upsert(primaryId, patch);
-      }
-      if (fullId && fullId !== primaryId) {
-        upsert(fullId, patch);
-      }
-      if (code && code !== primaryId && code !== fullId) {
-        upsert(code, patch);
-      }
-    }
-
-    if (depth >= MAX_WALK_DEPTH) {
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (visitedCount >= MAX_WALK_NODES) {
-        break;
-      }
-      if (key === 'video_versions') {
-        continue;
-      }
-      const value = node[key];
-      if (!isObject(value)) {
-        continue;
-      }
-      if (key === 'ad' || key === 'injected') {
-        walk(value, depth + 1, true, false);
-      } else if (key === 'explore_story') {
-        walk(value, depth + 1, false, true);
-      } else if (STRUCTURAL_CHILD_KEYS.has(key)) {
-        walk(value, depth + 1, selfAd, selfSuggested);
-      } else {
-        walk(value, depth + 1, false, false);
-      }
-    }
-  };
-
-  walk(payload, 0, false, false);
   return changed;
 }
 
@@ -427,28 +406,11 @@ export function startInstagramPageWorld(
   const doc = host.document ?? (typeof document === 'undefined' ? undefined : document);
 
   const parseAndIndex = (raw: string): number => {
-    const cleaned = raw.startsWith('for (;;);') ? raw.slice(9) : raw;
-    try {
-      return indexInstagramPayload(JSON.parse(cleaned), cache);
-    } catch {
-      if (!cleaned.includes('\n')) {
-        return 0;
-      }
-      let total = 0;
-      for (const line of cleaned.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          continue;
-        }
-        try {
-          const slice = trimmed.startsWith('for (;;);') ? trimmed.slice(9) : trimmed;
-          total += indexInstagramPayload(JSON.parse(slice), cache);
-        } catch {
-          // Skip non-JSON streamed chunks.
-        }
-      }
-      return total;
+    let total = 0;
+    for (const parsed of parseJsonPayloads(raw)) {
+      total += indexInstagramPayload(parsed, cache);
     }
+    return total;
   };
 
   const setActive = (enabled: boolean): { enabled: boolean } => {
