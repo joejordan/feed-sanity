@@ -1,6 +1,6 @@
-// Minimal zero-dependency WebGL 1 full-screen shader runner for backdrops.
-// Returns `null` (so the scene host falls back to Canvas 2D) whenever WebGL is
-// missing, software-rendered, fails to compile, or throws.
+// Minimal zero-dependency WebGL 2 (with automatic WebGL 1 fallback) full-screen
+// shader runner for backdrops. Returns `null` (so the scene host falls back to
+// Canvas 2D) whenever WebGL is missing, software-rendered, fails to compile, or throws.
 
 import type { EffectParamValues } from '../model';
 import type { ScenePalette } from './palette';
@@ -39,11 +39,20 @@ export interface ShaderSceneSpec<U extends string> {
   readonly maxPixels?: number;
 }
 
-const VERTEX_SOURCE = `
+export const VERTEX_SOURCE_100 = `
 attribute vec2 aPosition;
 void main() {
   gl_Position = vec4(aPosition, 0.0, 1.0);
 }`;
+
+export const VERTEX_SOURCE_300 = `#version 300 es
+in vec2 aPosition;
+void main() {
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}`;
+
+/** Oversized fullscreen triangle geometry shared by WebGL 2/1 runners (no diagonal seam). */
+export const FULLSCREEN_TRIANGLE = new Float32Array([-1, -1, 3, -1, -1, 3]);
 
 /** Prefer high precision so slow clocks stay smooth; fall back gracefully on mobile GPUs. */
 export const GLSL_PRECISION = `
@@ -52,6 +61,24 @@ precision highp float;
 #else
 precision mediump float;
 #endif`;
+
+/** Builds the GLSL ES 3.00 fragment header (optionally shimming ES 1.00 `texture2D`/`gl_FragColor`). */
+export function buildWebgl2FragmentHeader(shimEs100: boolean): readonly string[] {
+  const lines = ['#version 300 es', GLSL_PRECISION.trim(), 'out vec4 fs_fragColor;'];
+  if (shimEs100) {
+    lines.push('#define texture2D texture', '#define gl_FragColor fs_fragColor');
+  }
+  return lines;
+}
+
+/** Shims a built-in GLSL ES 1.00 fragment shader onto GLSL ES 3.00 for WebGL 2 contexts. */
+function shimFragmentForWebgl2(fragment: string): string {
+  const withoutPrecision = fragment.replace(
+    /#ifdef\s+GL_FRAGMENT_PRECISION_HIGH[\s\S]*?#endif/,
+    '',
+  );
+  return `${buildWebgl2FragmentHeader(true).join('\n')}\n${withoutPrecision}`;
+}
 
 export const WEBGL_CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   alpha: true,
@@ -88,14 +115,17 @@ function compileShader(
   return shader;
 }
 
-/** Compiles and links a fullscreen-triangle WebGL 1 program for `fragment`. */
+/** Compiles and links a fullscreen-triangle WebGL 2 (or WebGL 1 fallback) program for `fragment`. */
 export function linkFullscreenProgram(
   gl: WebGLRenderingContext,
   fragment: string,
   onError?: (stage: 'compile' | 'link', info: string) => void,
+  isWebgl2 = false,
 ): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SOURCE, onError);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragment, onError);
+  const vsSource = isWebgl2 ? VERTEX_SOURCE_300 : VERTEX_SOURCE_100;
+  const fsSource = isWebgl2 ? shimFragmentForWebgl2(fragment) : fragment;
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSource, onError);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSource, onError);
   const program = vs && fs ? gl.createProgram() : null;
   if (!program || !vs || !fs) {
     if (vs) gl.deleteShader(vs);
@@ -131,8 +161,7 @@ export function setupFullscreenTriangle(
     return null;
   }
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  // One oversized triangle covers the viewport with no diagonal seam.
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, FULLSCREEN_TRIANGLE, gl.STATIC_DRAW);
   // biome-ignore lint/correctness/useHookAtTopLevel: WebGL API method, not a React hook
   gl.useProgram(program);
   const position = gl.getAttribLocation(program, 'aPosition');
@@ -143,13 +172,30 @@ export function setupFullscreenTriangle(
   return buffer;
 }
 
+/** Acquires a WebGL 2 context when available, falling back cleanly to WebGL 1. */
+export function acquireWebglContext(canvas: HTMLCanvasElement): {
+  readonly gl: WebGL2RenderingContext | WebGLRenderingContext;
+  readonly isWebgl2: boolean;
+} | null {
+  try {
+    const gl2 = canvas.getContext('webgl2', WEBGL_CONTEXT_ATTRIBUTES);
+    if (gl2) {
+      return { gl: gl2, isWebgl2: true };
+    }
+    const gl1 = canvas.getContext('webgl', WEBGL_CONTEXT_ATTRIBUTES);
+    return gl1 ? { gl: gl1, isWebgl2: false } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function releaseWebglContext(gl: WebGLRenderingContext): void {
   gl.getExtension('WEBGL_lose_context')?.loseContext();
 }
 
 /**
  * Paints a square offscreen RGB data atlas via `paint` and uploads it as a
- * mipmapped WebGL 1 texture on unit 0 (falling back to a 1×1 black texture when
+ * mipmapped WebGL texture on unit 0 (falling back to a 1×1 black texture when
  * no 2D context is available). Releases the staging canvas immediately.
  */
 export function uploadAtlasTexture(
@@ -226,23 +272,24 @@ export interface FullscreenWebglSpec<TState> {
 }
 
 /**
- * Shared WebGL 1 fullscreen-triangle scene factory encapsulating context setup,
- * error teardown, context-loss recovery, resolution/palette/param dirty-checks,
- * fullscreen draw, and GPU resource disposal.
+ * Shared WebGL 2 (with WebGL 1 fallback) fullscreen-triangle scene factory
+ * encapsulating context setup, error teardown, context-loss recovery,
+ * resolution/palette/param dirty-checks, fullscreen draw, and GPU disposal.
  */
 export function createFullscreenWebglScene<TState>(
   spec: FullscreenWebglSpec<TState>,
 ): SceneFactory {
   return (canvas, hooks) => {
-    const gl = canvas.getContext('webgl', WEBGL_CONTEXT_ATTRIBUTES);
-    if (!gl) {
+    const acquired = acquireWebglContext(canvas);
+    if (!acquired) {
       return null;
     }
+    const { gl, isWebgl2 } = acquired;
     let program: WebGLProgram | null = null;
     let buffer: WebGLBuffer | null = null;
     let state: TState;
     try {
-      program = linkFullscreenProgram(gl, spec.fragment, spec.onError);
+      program = linkFullscreenProgram(gl, spec.fragment, spec.onError, isWebgl2);
       buffer = program ? setupFullscreenTriangle(gl, program) : null;
       if (!program || !buffer) {
         throw new Error('WebGL program setup failed');

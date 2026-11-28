@@ -1,6 +1,6 @@
 import { OPTIONS_TITLE } from '../project';
-import { STUDIO_VIBES } from '../src/core/theme-effects/vibes';
-import { applyStudioVibe, DEFAULT_THEME_DOCUMENT } from '../src/core/theming/config';
+import { LIVE_THEMES } from '../src/core/theme-effects/live-themes';
+import { applyLiveTheme, DEFAULT_THEME_DOCUMENT } from '../src/core/theming/config';
 import { readThemeLibraryState, THEME_LIBRARY_KEY } from '../src/core/theming/library';
 import { FILTERED_ATTR, FILTERED_HIDDEN } from '../src/features/post-filters/markers';
 import { expect, ORIGIN, test } from './extension';
@@ -157,9 +157,9 @@ test('extension toolbar popup previews & switches My Themes, pauses live backdro
   stored,
   openPopup,
 }) => {
-  const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
+  const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
   const savedDoc = {
-    ...applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe),
+    ...applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme),
     id: 'midnight-rain',
     meta: {
       name: 'Midnight Rain',

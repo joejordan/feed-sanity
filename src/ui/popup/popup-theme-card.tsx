@@ -4,8 +4,9 @@ import type { SavedThemeEntry } from '../../core/theming/library';
 import { findBackdropOption, getBackdropDisplayName } from '../../core/theme-effects/model';
 import {
   describeThemeDocument,
-  findActiveStudioVibe,
+  findActiveLiveTheme,
   findActiveThemePreset,
+  hasEngineEffects,
   hasPaletteOverrides,
 } from '../../core/theming/config';
 import { analyzeThemeDocument, documentEffectsToConfig } from '../../core/theming/document';
@@ -58,7 +59,13 @@ export function useAnalyzedSavedThemes(
         return {
           entry,
           fingerprint: caps.fingerprint,
-          hasEffects: Boolean(caps.backdropEngine || caps.surfaceFinish || caps.clickEffect),
+          hasEffects: Boolean(
+            caps.backdropEngine ||
+              caps.surfaceFinish ||
+              caps.clickEffect ||
+              caps.hasCustomScene ||
+              caps.hasCustomShader,
+          ),
           ...(backdropName ? { backdropName } : {}),
           dotBackground: getSavedThemeDotStyle(entry.document),
         };
@@ -153,51 +160,55 @@ export function PopupThemeCard({
   const {
     activeEffects,
     effectsActive,
-    activeVibe,
+    activeLiveTheme,
     activePreset,
     activeBackdrop,
     paletteCustomized,
     themeSummaryLabel,
     themeBadgeLabel,
+    studioBarLabel,
   } = useMemo(() => {
     const resolvedEffects = documentEffectsToConfig(theme.effects);
-    const hasEffects = Boolean(resolvedEffects);
-    const vibe = findActiveStudioVibe(theme);
+    const hasEffects = Boolean(resolvedEffects) || hasEngineEffects(theme.engineSpec);
+    const liveTheme = findActiveLiveTheme(theme);
     const preset = findActiveThemePreset(theme);
+    const activeBackdropName =
+      resolvedEffects && resolvedEffects.backdrop !== 'none'
+        ? getBackdropDisplayName(resolvedEffects.backdrop)
+        : undefined;
     const backdrop =
       resolvedEffects && resolvedEffects.backdrop !== 'none'
         ? findBackdropOption(resolvedEffects.backdrop)
         : undefined;
     const summaryLabel = describeThemeDocument(theme).label;
+    let barLabel = 'Studio FX';
+    if (activeBackdropName) {
+      barLabel = resolvedEffects?.paused ? `${activeBackdropName} · Paused` : activeBackdropName;
+    } else if (resolvedEffects?.paused) {
+      barLabel = 'Motion paused';
+    } else if (theme.engineSpec?.backdrop) {
+      barLabel = `${theme.meta.name} · Live`;
+    }
     return {
       activeEffects: resolvedEffects,
       effectsActive: hasEffects,
-      activeVibe: vibe,
+      activeLiveTheme: liveTheme,
       activePreset: preset,
       activeBackdrop: backdrop,
       paletteCustomized: hasPaletteOverrides(theme),
       themeSummaryLabel: summaryLabel,
-      themeBadgeLabel: hasEffects && !vibe ? `${summaryLabel} · FX` : summaryLabel,
+      themeBadgeLabel:
+        hasEffects && !liveTheme && !theme.engineSpec ? `${summaryLabel} · FX` : summaryLabel,
+      studioBarLabel: barLabel,
     };
   }, [theme]);
-
-  let studioBarLabel = 'Studio FX';
-  const activeBackdropName =
-    activeEffects && activeEffects.backdrop !== 'none'
-      ? getBackdropDisplayName(activeEffects.backdrop)
-      : undefined;
-  if (activeBackdropName) {
-    studioBarLabel = activeEffects?.paused ? `${activeBackdropName} · Paused` : activeBackdropName;
-  } else if (activeEffects?.paused) {
-    studioBarLabel = 'Motion paused';
-  }
 
   return (
     <SettingCard
       title="Theme"
       action={<Badge tone={effectsActive ? 'accent' : 'neutral'}>{themeBadgeLabel}</Badge>}
     >
-      {activeEffects && (
+      {effectsActive && (
         <div className="qp-studio-bar">
           <span className="qp-studio-info">
             <span
@@ -205,7 +216,7 @@ export function PopupThemeCard({
               aria-hidden="true"
               style={{
                 background:
-                  activeVibe?.swatch ??
+                  activeLiveTheme?.swatch ??
                   activeBackdrop?.preview ??
                   'linear-gradient(135deg, var(--fs-accent), var(--fs-card-bg))',
               }}
@@ -213,7 +224,7 @@ export function PopupThemeCard({
             <span className="qp-studio-label">{studioBarLabel}</span>
           </span>
           <span className="qp-studio-actions">
-            {activeEffects.backdrop !== 'none' && (
+            {activeEffects && activeEffects.backdrop !== 'none' && (
               <button
                 type="button"
                 className="qp-mini-btn"

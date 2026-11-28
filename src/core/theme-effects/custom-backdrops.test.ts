@@ -4,11 +4,12 @@ import type { CustomSceneSpec, CustomShaderSpec } from './scene-schema';
 import { xThemeMapping } from '../../sites/x/theme-mapping';
 import { compileHostThemeCss } from '../theming/compile';
 import { compileUiSurfaceCss } from '../theming/compile-ui';
-import { applyStudioVibe, DEFAULT_THEME_DOCUMENT, resolveTheme } from '../theming/config';
+import { applyLiveTheme, DEFAULT_THEME_DOCUMENT, resolveTheme } from '../theming/config';
 import { BUILTIN_THEMES, findThemePreset } from '../theming/presets';
 import { THEME_LAYER_ORDER } from '../theming/types';
 import { createEffectsLayerController } from './controller';
 import { EVENT_HORIZON_SHADER } from './event-horizon-shader';
+import { LIVE_THEMES } from './live-themes';
 import { LUMINOUS_TIDE_SHADER } from './luminous-tide-shader';
 import { DEFAULT_THEME_EFFECTS } from './model';
 import { buildCustomFragmentSource } from './renderers/custom-shader';
@@ -20,7 +21,6 @@ import {
   validateCustomShaderSource,
 } from './scene-schema';
 import { compileSurfaceFinishCss } from './surfaces';
-import { STUDIO_VIBES } from './vibes';
 
 const DARK_PALETTE: ThemePalette = {
   colorScheme: 'dark',
@@ -714,7 +714,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
     expect(built).toContain('float fbm(vec2 p)');
     expect(built).toContain('vec3 hsv2rgb(vec3 c)');
 
-    const vibe = STUDIO_VIBES.find((entry) => entry.id === 'event-horizon')!;
+    const vibe = LIVE_THEMES.find((entry) => entry.id === 'event-horizon')!;
     expect(vibe.effects.backdrop).toBe('custom-shader');
     expect(vibe.effects.surface).toBe('prism');
     expect(vibe.effects.click).toBe('supernova');
@@ -980,7 +980,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
     }
 
     // Leads the Live Themes list, and its palette follows the presets that came before it.
-    const vibe = STUDIO_VIBES[0]!;
+    const vibe = LIVE_THEMES[0]!;
     expect(vibe.id).toBe('luminous-tide');
     expect(vibe.effects).toMatchObject({
       backdrop: 'custom-shader',
@@ -1029,7 +1029,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
 
     // The whole theme compiles into layered host CSS with the waterline ribbon on the bottom edge.
     const hostCss = compileHostThemeCss(
-      resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, vibe))!,
+      resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, vibe))!,
       xThemeMapping,
       'dark',
     );
@@ -1044,7 +1044,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
   });
 
   it('feeds Luminous Tide its enum params, lunar phase, and pointer velocity, and spawns Tide click FX', () => {
-    const vibe = STUDIO_VIBES.find((entry) => entry.id === 'luminous-tide')!;
+    const vibe = LIVE_THEMES.find((entry) => entry.id === 'luminous-tide')!;
     const fake = makeFakeWebGLContext({ compileOk: true });
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) =>
       kind === 'webgl' ? fake.gl : null) as HTMLCanvasElement['getContext']);

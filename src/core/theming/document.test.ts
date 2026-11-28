@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { STUDIO_VIBES } from '../theme-effects';
+import { LIVE_THEMES } from '../theme-effects';
 import {
   analyzeThemeDocument,
   applyGeneratedPalette,
-  applyStudioVibe,
+  applyLiveTheme,
   applyThemeDocument,
   applyThemePreset,
   autoFixDocumentContrast,
@@ -18,6 +18,7 @@ import {
   generateThemePalette,
   hydratePalette,
   isCustomImportedDocument,
+  liveThemeToDocument,
   MAX_CUSTOM_CSS_BYTES,
   MAX_THEME_FILE_BYTES,
   minTextContrast,
@@ -37,7 +38,6 @@ import {
   updateThemeEffects,
   updateThemePalette,
   updateThemeTypography,
-  vibeToThemeDocument,
   WCAG_AA_ACCENT_CONTRAST,
   WCAG_AA_TEXT_CONTRAST,
 } from '../theming';
@@ -65,15 +65,15 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
       expect(resolved?.chrome).toEqual(preset.chrome);
     }
 
-    for (const vibe of STUDIO_VIBES) {
-      const doc = vibeToThemeDocument(vibe);
-      expect(applyStudioVibe(DEFAULT_THEME_DOCUMENT, vibe)).toEqual(doc);
+    for (const liveTheme of LIVE_THEMES) {
+      const doc = liveThemeToDocument(liveTheme);
+      expect(applyLiveTheme(DEFAULT_THEME_DOCUMENT, liveTheme)).toEqual(doc);
       const json = serializeThemeDocument(doc);
       const parsed = parseThemeDocument(json);
 
-      expect(parsed.ok, `${vibe.id} should parse cleanly`).toBe(true);
-      expect(parsed.document?.id).toBe(vibe.id);
-      expect(parsed.document?.effects?.backdrop?.id).toBe(vibe.effects.backdrop);
+      expect(parsed.ok, `${liveTheme.id} should parse cleanly`).toBe(true);
+      expect(parsed.document?.id).toBe(liveTheme.id);
+      expect(parsed.document?.effects?.backdrop?.id).toBe(liveTheme.effects.backdrop);
       expect(isCustomImportedDocument(parsed.document!)).toBe(false);
 
       const applied = applyThemeDocument(parsed.document!);
@@ -326,17 +326,17 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
 
     // Tweaking a Studio Vibe and then clearing effects (or manually turning all effects off)
     // still reverts vibe identity & vibe-owned font cleanly while preserving custom palette swatches.
-    const matrix = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    const tweakedVibe = updateThemeEffects(
-      updateThemePalette(applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrix), { accent: '#ff0066' }),
+    const matrix = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const tweakedLiveTheme = updateThemeEffects(
+      updateThemePalette(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrix), { accent: '#ff0066' }),
       { backdrop: 'aurora' },
     );
-    const clearedTweaked = clearThemeEffects(tweakedVibe);
+    const clearedTweaked = clearThemeEffects(tweakedLiveTheme);
     expect(clearedTweaked.id).toBe('terminal-phosphor');
     expect(clearedTweaked.typography).toBeUndefined();
     expect(clearedTweaked.meta.swatches).toContain('#ff0066');
 
-    const manuallyOff = updateThemeEffects(tweakedVibe, {
+    const manuallyOff = updateThemeEffects(tweakedLiveTheme, {
       backdrop: 'none',
       surface: 'default',
       click: 'none',
@@ -345,7 +345,7 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
     expect(manuallyOff.effects).toBeUndefined();
     expect(manuallyOff.typography).toBeUndefined();
 
-    const switchedAfterTweak = applyThemePreset(tweakedVibe, 'warm-paper');
+    const switchedAfterTweak = applyThemePreset(tweakedLiveTheme, 'warm-paper');
     expect(switchedAfterTweak.id).toBe('warm-paper');
     expect(switchedAfterTweak.typography).toBeUndefined();
   });

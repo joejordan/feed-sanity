@@ -19,12 +19,20 @@ import type { OklchColor, PaintPropertyKind, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { OWN_ATTR } from '../surface';
 import {
+  classifyBrandMatch,
+  hexToHslTriplet,
   hexWithAlpha,
+  isCanvasTierNeutral,
   isNeutralColor,
+  isSafeBoxShadowValue,
+  mapBrandColorToPalette,
   mapHostNeutralToPalette,
-  matchesBrandHue,
+  parseBrandColorsOklch,
   parseCssColor,
+  remapBoxShadow,
+  rgbToHex,
   rgbToOklch,
+  sameRgbaApprox,
 } from './color';
 import { formatRootSelectors, withThemeLayerOrder, wrapThemeLayer } from './types';
 
@@ -66,6 +74,13 @@ const VAR_BORDER_HINT =
 const VAR_BRAND_HINT = /(?:^|[-_])(?:brand|accent|primary[-_]?btn|link|blue)(?:$|[-_])/i;
 const VAR_SKIP_HINT =
   /(?:^|[-_])(?:fs|feed[-_]?sanity|danger|error|warn|success|green|red|yellow|gold|verified|shadow)(?:$|[-_])/i;
+// Context-fixed tokens (media overlays, badges on color, always-white/black, static alpha scrims)
+// form self-contained contrast pairs independent of page polarity and must not be half-inverted.
+const VAR_CONTEXT_INVARIANT_HINT =
+  /(?:^|[-_])(?:on[-_](?:media|color|dark|light|brand|accent|primary|image)|always|static|constant|black[-_]?alpha|white[-_]?alpha)(?:$|[-_])/i;
+const FILTER_VAR_HINT = /(?:^|[-_])filter(?:$|[-_])/i;
+const SAFE_FILTER_VALUE =
+  /^(?:none|(?:(?:invert|sepia|saturate|hue-rotate|brightness|contrast|opacity|grayscale|blur)\(\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|deg|rad|grad|turn|px)?\s*\)\s*)+)$/i;
 const ICON_OR_MONO_FONT_RE =
   /\b(?:icon|icons|symbol|symbols|fontawesome|icomoon|octicon|glyph|mono|monospace|courier|consolas|menlo|fira\s*code|jetbrains)\b/i;
 
@@ -80,6 +95,7 @@ const PAINT_PROPERTIES: ReadonlyArray<{
   { prop: 'border-right-color', kind: 'border' },
   { prop: 'border-bottom-color', kind: 'border' },
   { prop: 'border-left-color', kind: 'border' },
+  { prop: 'outline-color', kind: 'border' },
   { prop: 'fill', kind: 'text' },
   { prop: 'stroke', kind: 'border' },
 ];
@@ -93,7 +109,7 @@ const PAINT_PROPERTY_MAP = new Map<string, PaintPropertyKind>(
 const MEDIA_SELECTOR_HINT =
   /(?:^|[\s>+~(,])(?:video|img|picture|canvas|iframe)(?=$|[\s.#[:>+~),])/i;
 const PURE_ROOT_SELECTOR =
-  /^(?::root|:host(?:\([^)]*\))?|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|\[data-theme(?:=[^\]]+)?\]|\.__fb-(?:dark|light)-mode)$/i;
+  /^(?::root|:host(?:\([^)]*\))?|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|\[data-theme(?:=[^\]]+)?\])$/i;
 const HOST_PSEUDO_HINT = /:host(?:-context)?\b/i;
 const MAX_RULES_PER_ROOT = 12_000;
 const FONT_EXCLUDE_CLAUSE = `:not(:where([${OWN_ATTR}], [${OWN_ATTR}] *, code, pre, kbd, samp, svg *))`;
@@ -105,11 +121,66 @@ interface ParsedPaintDecl {
   readonly oklch: OklchColor;
 }
 
+type TripletFormat = 'rgb-triplet' | 'hsl-triplet';
+
 interface ParsedRootVar {
   readonly name: string;
   readonly color: RgbaColor;
   readonly oklch: OklchColor;
+  /** Optional bare triplet format (`R, G, B` or `H S% L%`) preserved when re-emitting. */
+  readonly tripletFormat?: TripletFormat;
   /** Optional polarity scope when declared exclusively on a dark/dim or light root selector. */
+  readonly scheme?: ThemeColorScheme;
+}
+
+const BARE_RGB_TRIPLET_RE = /^\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*$/;
+const BARE_HSL_TRIPLET_RE =
+  /^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|grad|rad|turn)?)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%\s*$/i;
+
+function parseBareColorTriplet(
+  propName: string,
+  rawVal: string,
+): { readonly color: RgbaColor; readonly format: TripletFormat } | null {
+  // Only interpret bare numeric triplets as colors on color-hinted custom properties
+  // (e.g. `--ig-primary-background`, `--color-text`) so spacing/z-index tokens are never touched.
+  if (
+    !VAR_BG_HINT.test(propName) &&
+    !VAR_FG_HINT.test(propName) &&
+    !VAR_BORDER_HINT.test(propName) &&
+    !VAR_BRAND_HINT.test(propName) &&
+    !/(?:^|[-_])color(?:$|[-_])/i.test(propName)
+  ) {
+    return null;
+  }
+  const rgbMatch = BARE_RGB_TRIPLET_RE.exec(rawVal);
+  if (rgbMatch) {
+    const color = parseCssColor(`rgb(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]})`);
+    return color ? { color, format: 'rgb-triplet' } : null;
+  }
+  const hslMatch = BARE_HSL_TRIPLET_RE.exec(rawVal);
+  if (hslMatch) {
+    const color = parseCssColor(`hsl(${hslMatch[1]} ${hslMatch[2]}% ${hslMatch[3]}%)`);
+    return color ? { color, format: 'hsl-triplet' } : null;
+  }
+  return null;
+}
+
+function formatMappedVarValue(mapped: string, tripletFormat?: TripletFormat): string {
+  if (!tripletFormat) {
+    return mapped;
+  }
+  const parsed = parseCssColor(mapped);
+  if (!parsed) {
+    return mapped;
+  }
+  return tripletFormat === 'rgb-triplet'
+    ? `${parsed.r}, ${parsed.g}, ${parsed.b}`
+    : hexToHslTriplet(rgbToHex(parsed.r, parsed.g, parsed.b));
+}
+
+interface ParsedRootFilterVar {
+  readonly name: string;
+  readonly value: string;
   readonly scheme?: ThemeColorScheme;
 }
 
@@ -117,6 +188,7 @@ interface ParsedStyleEntry {
   readonly groupableRaw: readonly string[];
   readonly isolated: readonly string[];
   readonly paint: readonly ParsedPaintDecl[];
+  readonly boxShadow?: string;
   readonly hasNonIconFont: boolean;
 }
 
@@ -128,6 +200,7 @@ interface RawSheetExtraction {
   readonly rootSelectorsKey: string;
   readonly mediaConds: ReadonlyArray<readonly [string, boolean]>;
   readonly rootVars: readonly ParsedRootVar[];
+  readonly rootFilterVars: readonly ParsedRootFilterVar[];
   readonly entries: readonly ParsedStyleEntry[];
 }
 
@@ -349,9 +422,14 @@ function classifyCustomProperty(
   hostScheme: ThemeColorScheme,
   palette: ThemePalette,
   brandOklch: readonly OklchColor[],
+  isPolarityInvariant: boolean,
 ): string | null {
-  if (matchesBrandHue(color, brandOklch, oklch)) {
-    return color.a < 0.99 ? hexWithAlpha(palette.accent, color.a) : palette.accent;
+  const brandMatch = classifyBrandMatch(color, brandOklch, oklch, hostScheme);
+  if (brandMatch) {
+    return mapBrandColorToPalette(color, brandMatch, palette);
+  }
+  if (isPolarityInvariant || VAR_CONTEXT_INVARIANT_HINT.test(name)) {
+    return null;
   }
   if (!isNeutralColor(color, 0.045, oklch)) {
     return null;
@@ -374,7 +452,24 @@ function classifyCustomProperty(
   return null;
 }
 
-function shouldSkipSelector(selector: string): boolean {
+function matchesExtraRootSelector(clean: string, extraRootSelectors: ReadonlySet<string>): boolean {
+  if (extraRootSelectors.size === 0) {
+    return false;
+  }
+  if (extraRootSelectors.has(clean)) {
+    return true;
+  }
+  // Support compound `:root` forms (e.g. `.__fb-dark-mode:root` or `:root.theme-dark`) generically.
+  if (clean.endsWith(':root')) {
+    return extraRootSelectors.has(clean.slice(0, -5));
+  }
+  if (clean.startsWith(':root')) {
+    return extraRootSelectors.has(clean.slice(5));
+  }
+  return false;
+}
+
+function shouldSkipSelector(selector: string, extraRootSelectors: ReadonlySet<string>): boolean {
   const trimmed = selector.trim();
   if (!trimmed || trimmed.includes(OWN_ATTR) || trimmed.includes('feed-sanity')) {
     return true;
@@ -383,6 +478,7 @@ function shouldSkipSelector(selector: string): boolean {
     trimmed === '*' ||
     trimmed.startsWith('::') ||
     PURE_ROOT_SELECTOR.test(trimmed) ||
+    matchesExtraRootSelector(trimmed, extraRootSelectors) ||
     MEDIA_SELECTOR_HINT.test(trimmed)
   );
 }
@@ -392,11 +488,14 @@ interface PartitionedSelectors {
   readonly isolated: readonly string[];
 }
 
-function partitionSelectors(selector: string): PartitionedSelectors {
+function partitionSelectors(
+  selector: string,
+  extraRootSelectors: ReadonlySet<string>,
+): PartitionedSelectors {
   const groupableRaw: string[] = [];
   const isolated: string[] = [];
   for (const clean of splitSelectorList(selector)) {
-    if (shouldSkipSelector(clean)) {
+    if (shouldSkipSelector(clean, extraRootSelectors)) {
       continue;
     }
     // Keep pseudo-elements (`::before`, `::-moz-placeholder`, etc.) in isolated single
@@ -414,18 +513,25 @@ function partitionSelectors(selector: string): PartitionedSelectors {
   return { groupableRaw, isolated };
 }
 
+interface MappedPaintDecl {
+  readonly css: string;
+  readonly isBrand: boolean;
+}
+
 function mapPaintProperty(
   { prop, kind, color, oklch }: ParsedPaintDecl,
   hostScheme: ThemeColorScheme,
   palette: ThemePalette,
   brandOklch: readonly OklchColor[],
   backdropActive: boolean,
-): string | null {
-  let mapped: string | null = null;
-  if (matchesBrandHue(color, brandOklch, oklch)) {
-    mapped = color.a < 0.99 ? hexWithAlpha(palette.accent, color.a) : palette.accent;
-  } else if (isNeutralColor(color, 0.045, oklch)) {
-    mapped = mapHostNeutralToPalette(color, hostScheme, kind, palette, oklch);
+): MappedPaintDecl | null {
+  const brandMatch = classifyBrandMatch(color, brandOklch, oklch, hostScheme);
+  if (brandMatch) {
+    const mapped = mapBrandColorToPalette(color, brandMatch, palette);
+    return { css: `${prop}: ${mapped} !important;`, isBrand: true };
+  }
+  if (isNeutralColor(color, 0.045, oklch)) {
+    let mapped = mapHostNeutralToPalette(color, hostScheme, kind, palette, oklch);
     // When a Studio backdrop is active, bind opaque canvas-tier backgrounds to
     // `--fs-reveal-canvas` so outer shell wrappers turn transparent automatically
     // while reading columns, cards, and popups re-bind `--fs-reveal-canvas` cleanly.
@@ -437,8 +543,9 @@ function mapPaintProperty(
     ) {
       mapped = `var(--fs-reveal-canvas, ${palette.background})`;
     }
+    return mapped ? { css: `${prop}: ${mapped} !important;`, isBrand: false } : null;
   }
-  return mapped ? `${prop}: ${mapped} !important;` : null;
+  return null;
 }
 
 const BORDER_GEOMETRY_FOR_COLOR: Readonly<Record<string, readonly [string, string]>> = {
@@ -447,6 +554,7 @@ const BORDER_GEOMETRY_FOR_COLOR: Readonly<Record<string, readonly [string, strin
   'border-right-color': ['border-right-width', 'border-right-style'],
   'border-bottom-color': ['border-bottom-width', 'border-bottom-style'],
   'border-left-color': ['border-left-width', 'border-left-style'],
+  'outline-color': ['outline-width', 'outline-style'],
 };
 
 const ALL_ZERO_LENGTHS_RE = /^0(?:\.0+)?[a-z%]*(?:\s+0(?:\.0+)?[a-z%]*)*$/i;
@@ -472,9 +580,14 @@ function isZeroOrNoneBorder(style: CSSStyleDeclaration, prop: string): boolean {
 function extractParsedPaintAndFont(
   style: CSSStyleDeclaration,
   selector: string,
-): { readonly paint: ParsedPaintDecl[]; readonly hasNonIconFont: boolean } {
+): {
+  readonly paint: ParsedPaintDecl[];
+  readonly boxShadow?: string;
+  readonly hasNonIconFont: boolean;
+} {
   const paint: ParsedPaintDecl[] = [];
   let rawFont = '';
+  let rawShadow = '';
   const pushPaint = (prop: string, kind: PaintPropertyKind): void => {
     const raw = style.getPropertyValue(prop);
     if (!raw || (kind === 'border' && isZeroOrNoneBorder(style, prop))) {
@@ -492,6 +605,10 @@ function extractParsedPaintAndFont(
         rawFont = style.getPropertyValue(prop).trim();
         continue;
       }
+      if (prop === 'box-shadow') {
+        rawShadow = style.getPropertyValue(prop).trim();
+        continue;
+      }
       const kind = PAINT_PROPERTY_MAP.get(prop);
       if (kind) {
         pushPaint(prop, kind);
@@ -502,10 +619,12 @@ function extractParsedPaintAndFont(
       pushPaint(prop, kind);
     }
     rawFont = style.getPropertyValue('font-family').trim();
+    rawShadow = style.getPropertyValue('box-shadow').trim();
   }
+  const boxShadow = rawShadow && isSafeBoxShadowValue(rawShadow) ? rawShadow : undefined;
   const hasNonIconFont =
     rawFont.length > 0 && !ICON_OR_MONO_FONT_RE.test(rawFont) && !/\bicon\b/i.test(selector);
-  return { paint, hasNonIconFont };
+  return { paint, ...(boxShadow ? { boxShadow } : {}), hasNonIconFont };
 }
 
 function normalizeExtraRootSelectors(rootSelectors: readonly string[] | undefined): string[] {
@@ -522,8 +641,14 @@ function normalizeExtraRootSelectors(rootSelectors: readonly string[] | undefine
   return extra;
 }
 
-const DARK_ROOT_TOKEN_RE = /(?:dark|dim)/i;
-const LIGHT_ROOT_TOKEN_RE = /light/i;
+const DARK_ROOT_TOKEN_RE = /(?:^|[-_.[="'\s])(?:dark|dim)(?:mode|theme)?(?:$|[-_.\]"'\s)])/i;
+const LIGHT_ROOT_TOKEN_RE = /(?:^|[-_.[="'\s])light(?:mode|theme)?(?:$|[-_.\]"'\s)])/i;
+
+type RootVarClassification = { readonly isRoot: boolean; readonly scheme?: ThemeColorScheme };
+const NOT_ROOT: RootVarClassification = { isRoot: false };
+const ROOT_ANY: RootVarClassification = { isRoot: true };
+const ROOT_DARK: RootVarClassification = { isRoot: true, scheme: 'dark' };
+const ROOT_LIGHT: RootVarClassification = { isRoot: true, scheme: 'light' };
 
 /**
  * Checks whether `selector` targets a pure document/theme root (never a descendant
@@ -533,17 +658,34 @@ const LIGHT_ROOT_TOKEN_RE = /light/i;
 function classifyRootVarSelector(
   selector: string,
   extraRootSelectors: ReadonlySet<string>,
-): { readonly isRoot: boolean; readonly scheme?: ThemeColorScheme } {
+): RootVarClassification {
+  if (!selector.includes(',')) {
+    const clean = selector.trim();
+    if (
+      !clean ||
+      (!PURE_ROOT_SELECTOR.test(clean) && !matchesExtraRootSelector(clean, extraRootSelectors))
+    ) {
+      return NOT_ROOT;
+    }
+    const dark = DARK_ROOT_TOKEN_RE.test(clean);
+    const light = LIGHT_ROOT_TOKEN_RE.test(clean);
+    if (dark && !light) {
+      return ROOT_DARK;
+    }
+    if (light && !dark) {
+      return ROOT_LIGHT;
+    }
+    return ROOT_ANY;
+  }
   let hasMatch = false;
   let hasDark = false;
   let hasLight = false;
-  let hasNeutral = false;
   for (const part of splitSelectorList(selector)) {
     const clean = part.trim();
-    if (!clean) {
-      continue;
-    }
-    if (!PURE_ROOT_SELECTOR.test(clean) && !extraRootSelectors.has(clean)) {
+    if (
+      !clean ||
+      (!PURE_ROOT_SELECTOR.test(clean) && !matchesExtraRootSelector(clean, extraRootSelectors))
+    ) {
       continue;
     }
     hasMatch = true;
@@ -553,17 +695,38 @@ function classifyRootVarSelector(
       hasDark = true;
     } else if (light && !dark) {
       hasLight = true;
-    } else {
-      hasNeutral = true;
     }
   }
   if (!hasMatch) {
-    return { isRoot: false };
+    return NOT_ROOT;
   }
-  if (hasNeutral || (hasDark && hasLight)) {
-    return { isRoot: true };
+  if (hasDark && hasLight) {
+    return ROOT_ANY;
   }
-  return hasDark ? { isRoot: true, scheme: 'dark' } : { isRoot: true, scheme: 'light' };
+  // A selector list pairing `:root` with a single-polarity class (e.g.
+  // `:root, .theme-light:root, .theme-light`) is explicitly that polarity's block.
+  if (hasDark) {
+    return ROOT_DARK;
+  }
+  if (hasLight) {
+    return ROOT_LIGHT;
+  }
+  return ROOT_ANY;
+}
+
+const PREFERS_DARK_RE = /prefers-color-scheme\s*:\s*dark/i;
+const PREFERS_LIGHT_RE = /prefers-color-scheme\s*:\s*light/i;
+
+function mediaConditionScheme(cond: string): ThemeColorScheme | undefined {
+  const dark = PREFERS_DARK_RE.test(cond);
+  const light = PREFERS_LIGHT_RE.test(cond);
+  if (dark && !light) {
+    return 'dark';
+  }
+  if (light && !dark) {
+    return 'light';
+  }
+  return undefined;
 }
 
 function lastRuleOf(rules: CSSRuleList): CSSRule | undefined {
@@ -605,11 +768,12 @@ function extractSheet(
     return cached;
   }
   const rootVars: ParsedRootVar[] = [];
+  const rootFilterVars: ParsedRootFilterVar[] = [];
   const entries: ParsedStyleEntry[] = [];
-  const mediaConds: Array<readonly [string, boolean]> = [];
+  const mediaCondMap = new Map<string, boolean>();
   let inspectedCount = 0;
 
-  const walk = (list: CSSRuleList): void => {
+  const walk = (list: CSSRuleList, mediaScheme?: ThemeColorScheme): void => {
     for (const rule of list) {
       if (inspectedCount >= MAX_RULES_PER_ROOT) {
         return;
@@ -618,12 +782,13 @@ function extractSheet(
         inspectedCount++;
         const styleRule = rule as CSSStyleRule;
         const selector = styleRule.selectorText;
-        if (!selector) {
+        const style = styleRule.style;
+        if (!selector || style.length === 0) {
           continue;
         }
-        const style = styleRule.style;
         const rootMatch = classifyRootVarSelector(selector, extraRootSelectors);
         if (rootMatch.isRoot) {
+          const effectiveScheme = rootMatch.scheme ?? mediaScheme;
           for (let j = 0; j < style.length; j++) {
             const propName = style.item(j);
             if (
@@ -643,32 +808,64 @@ function extractSheet(
                 name: propName,
                 color,
                 oklch: rgbToOklch(color),
-                ...(rootMatch.scheme ? { scheme: rootMatch.scheme } : {}),
+                ...(effectiveScheme ? { scheme: effectiveScheme } : {}),
               });
+            } else {
+              const triplet = parseBareColorTriplet(propName, rawVal);
+              if (triplet) {
+                rootVars.push({
+                  name: propName,
+                  color: triplet.color,
+                  oklch: rgbToOklch(triplet.color),
+                  tripletFormat: triplet.format,
+                  ...(effectiveScheme ? { scheme: effectiveScheme } : {}),
+                });
+              } else if (
+                FILTER_VAR_HINT.test(propName) &&
+                !VAR_CONTEXT_INVARIANT_HINT.test(propName) &&
+                SAFE_FILTER_VALUE.test(rawVal)
+              ) {
+                rootFilterVars.push({
+                  name: propName,
+                  value: rawVal,
+                  ...(effectiveScheme ? { scheme: effectiveScheme } : {}),
+                });
+              }
             }
           }
         }
-        const { paint, hasNonIconFont } = extractParsedPaintAndFont(style, selector);
-        if (paint.length > 0 || hasNonIconFont) {
-          const { groupableRaw, isolated } = partitionSelectors(selector);
+        if (rootMatch.isRoot && !selector.includes(',')) {
+          continue;
+        }
+        const { paint, boxShadow, hasNonIconFont } = extractParsedPaintAndFont(style, selector);
+        if (paint.length > 0 || boxShadow || hasNonIconFont) {
+          const { groupableRaw, isolated } = partitionSelectors(selector, extraRootSelectors);
           if (groupableRaw.length > 0 || isolated.length > 0) {
-            entries.push({ groupableRaw, isolated, paint, hasNonIconFont });
+            entries.push({
+              groupableRaw,
+              isolated,
+              paint,
+              ...(boxShadow ? { boxShadow } : {}),
+              hasNonIconFont,
+            });
           }
         }
       } else if ('cssRules' in rule) {
+        let nextMediaScheme = mediaScheme;
         if (rule.type === 4) {
           const mediaRule = rule as CSSMediaRule;
           const cond = mediaRule.conditionText ?? mediaRule.media?.mediaText ?? '';
           const matched = matchesMedia(cond);
-          if (cond) {
-            mediaConds.push([cond, matched]);
+          if (cond && !mediaCondMap.has(cond)) {
+            mediaCondMap.set(cond, matched);
           }
           if (!matched) {
             continue;
           }
+          nextMediaScheme = mediaConditionScheme(cond) ?? mediaScheme;
         }
         try {
-          walk((rule as CSSGroupingRule).cssRules);
+          walk((rule as CSSGroupingRule).cssRules, nextMediaScheme);
         } catch {
           // Ignore inaccessible nested rule lists.
         }
@@ -683,12 +880,87 @@ function extractSheet(
     firstRule: rules[0],
     lastRule: lastRuleOf(rules),
     rootSelectorsKey,
-    mediaConds,
+    mediaConds: [...mediaCondMap.entries()],
     rootVars,
+    rootFilterVars,
     entries,
   };
   sheetCache.set(sheet, extracted);
   return extracted;
+}
+
+type SchemeBucket<T> = { light?: T; dark?: T; neutral?: T };
+
+function setSchemeSlot<T>(
+  map: Map<string, SchemeBucket<T>>,
+  name: string,
+  scheme: ThemeColorScheme | undefined,
+  value: T,
+): void {
+  let bucket = map.get(name);
+  if (!bucket) {
+    bucket = {};
+    map.set(name, bucket);
+  }
+  bucket[scheme ?? 'neutral'] = value;
+}
+
+function resolveSchemePair<T>(
+  bucket: SchemeBucket<T> | undefined,
+  neutralFallbackScheme?: ThemeColorScheme,
+): { readonly light: T; readonly dark: T } | null {
+  if (!bucket) {
+    return null;
+  }
+  const light = bucket.light ?? (neutralFallbackScheme === 'light' ? bucket.neutral : undefined);
+  const dark = bucket.dark ?? (neutralFallbackScheme === 'dark' ? bucket.neutral : undefined);
+  return light !== undefined && dark !== undefined ? { light, dark } : null;
+}
+
+/**
+ * Infers whether un-scoped `:root` declarations act as the opposite-polarity
+ * default for a single explicit scheme block (e.g. `:root` light defaults +
+ * `html.dark` overrides) by verifying that at least one color token differs
+ * between `:root` and that explicit scheme block.
+ */
+function inferNeutralFallbackScheme(
+  varSchemeColors: Map<
+    string,
+    SchemeBucket<{ readonly color: RgbaColor; readonly oklch: OklchColor }>
+  >,
+): ThemeColorScheme | undefined {
+  let neutralOpposesDark = false;
+  let neutralOpposesLight = false;
+  for (const bucket of varSchemeColors.values()) {
+    if (!bucket.neutral) {
+      continue;
+    }
+    if (
+      bucket.dark &&
+      !bucket.light &&
+      !sameRgbaApprox(bucket.neutral.color, bucket.dark.color, 2, 0.01)
+    ) {
+      neutralOpposesDark = true;
+    }
+    if (
+      bucket.light &&
+      !bucket.dark &&
+      !sameRgbaApprox(bucket.neutral.color, bucket.light.color, 2, 0.01)
+    ) {
+      neutralOpposesLight = true;
+    }
+  }
+  if (neutralOpposesDark && !neutralOpposesLight) {
+    return 'light';
+  }
+  if (neutralOpposesLight && !neutralOpposesDark) {
+    return 'dark';
+  }
+  return undefined;
+}
+
+function normalizeFilterValue(raw: string): string {
+  return raw.trim().replaceAll(/\s+/g, ' ').toLowerCase();
 }
 
 /**
@@ -703,21 +975,18 @@ export function compileAdaptiveRootCss(
   options: AdaptiveCompilerOptions,
 ): string {
   const fontFamily = options.fontFamily?.trim() || undefined;
-  if (!palette && !fontFamily) {
+  const backdropActive = options.backdropActive === true;
+  if (!palette && !fontFamily && !backdropActive) {
     return '';
   }
   const isShadow = root.nodeType === Node.DOCUMENT_FRAGMENT_NODE;
   const win = isShadow ? root.ownerDocument?.defaultView : (root as Document).defaultView;
   const mediaMatchesCache = new Map<string, boolean>();
   const skipIds = options.skipStyleIds;
-  const backdropActive = options.backdropActive === true;
   const extraRootList = normalizeExtraRootSelectors(options.rootSelectors);
   const extraRootSelectors = new Set(extraRootList);
   const rootSelectorsKey = extraRootList.join('\0');
-  const brandOklch = (options.brandColors ?? [])
-    .map((hex) => parseCssColor(hex))
-    .filter((c): c is NonNullable<typeof c> => c !== null)
-    .map((c) => rgbToOklch(c));
+  const brandOklch = parseBrandColorsOklch(options.brandColors);
 
   const excludeItems = [
     `[${OWN_ATTR}]`,
@@ -732,6 +1001,8 @@ export function compileAdaptiveRootCss(
   const discoveredVars = new Map<string, string>();
   const declToSelectors = new Map<string, Set<string>>();
   const isolatedRules = new Set<string>();
+  const brandDeclToSelectors = new Map<string, Set<string>>();
+  const brandIsolatedRules = new Set<string>();
   const fontSelectors = new Set<string>();
 
   const matchesMedia = (cond: string): boolean => {
@@ -751,8 +1022,34 @@ export function compileAdaptiveRootCss(
     return result;
   };
 
+  const pushBucketedEntry = (
+    entry: ParsedStyleEntry,
+    decls: readonly string[],
+    targetMap: Map<string, Set<string>>,
+    targetIsolated: Set<string>,
+  ): void => {
+    if (decls.length === 0) {
+      return;
+    }
+    const block = decls.join(' ');
+    if (entry.groupableRaw.length > 0) {
+      let set = targetMap.get(block);
+      if (!set) {
+        set = new Set();
+        targetMap.set(block, set);
+      }
+      for (const sel of entry.groupableRaw) {
+        set.add(`${sel}${excludeClause}`);
+      }
+    }
+    for (const sel of entry.isolated) {
+      targetIsolated.add(`${sel} { ${block} }`);
+    }
+  };
+
   const recordPaintEntry = (entry: ParsedStyleEntry, activePalette: ThemePalette): void => {
-    const decls: string[] = [];
+    const neutralDecls: string[] = [];
+    const brandDecls: string[] = [];
     for (const paintDecl of entry.paint) {
       const mapped = mapPaintProperty(
         paintDecl,
@@ -762,31 +1059,58 @@ export function compileAdaptiveRootCss(
         backdropActive,
       );
       if (mapped) {
-        decls.push(mapped);
+        if (mapped.isBrand) {
+          brandDecls.push(mapped.css);
+        } else {
+          neutralDecls.push(mapped.css);
+        }
       }
     }
-    if (decls.length === 0) {
-      return;
-    }
-    const block = decls.join(' ');
-    if (entry.groupableRaw.length > 0) {
-      let set = declToSelectors.get(block);
-      if (!set) {
-        set = new Set();
-        declToSelectors.set(block, set);
+    if (entry.boxShadow) {
+      const remappedShadow = remapBoxShadow(
+        entry.boxShadow,
+        options.hostScheme,
+        brandOklch,
+        activePalette,
+      );
+      if (remappedShadow) {
+        const decl = `box-shadow: ${remappedShadow.css} !important;`;
+        if (remappedShadow.hasBrand) {
+          brandDecls.push(decl);
+        } else {
+          neutralDecls.push(decl);
+        }
       }
-      for (const sel of entry.groupableRaw) {
-        set.add(`${sel}${excludeClause}`);
+    }
+    pushBucketedEntry(entry, neutralDecls, declToSelectors, isolatedRules);
+    pushBucketedEntry(entry, brandDecls, brandDeclToSelectors, brandIsolatedRules);
+  };
+
+  // Site Default + Studio Backdrop mode (`palette === null && backdropActive`):
+  // leave all native host colors intact and bind ONLY opaque canvas-tier backgrounds
+  // to `var(--fs-reveal-canvas, <original>)` so the live backdrop shines through.
+  const recordBackdropRevealEntry = (entry: ParsedStyleEntry): void => {
+    const decls: string[] = [];
+    for (const paintDecl of entry.paint) {
+      if (
+        paintDecl.kind === 'background' &&
+        isCanvasTierNeutral(paintDecl.color, paintDecl.oklch, options.hostScheme)
+      ) {
+        const orig = `rgb(${paintDecl.color.r}, ${paintDecl.color.g}, ${paintDecl.color.b})`;
+        decls.push(`background-color: var(--fs-reveal-canvas, ${orig}) !important;`);
       }
     }
-    for (const sel of entry.isolated) {
-      isolatedRules.add(`${sel} { ${block} }`);
-    }
+    pushBucketedEntry(entry, decls, declToSelectors, isolatedRules);
   };
 
   let totalInspected = 0;
   const onCssomSnapshot = options.onCssomSnapshot;
   const snapshotSignature: number[] | undefined = onCssomSnapshot ? [] : undefined;
+  const flipPolarity = palette !== null && palette.colorScheme !== options.hostScheme;
+  const varSchemeColors =
+    palette || backdropActive ? new Map<string, SchemeBucket<ParsedRootVar>>() : undefined;
+  const filterByScheme = flipPolarity ? new Map<string, SchemeBucket<string>>() : undefined;
+
   for (const sheet of collectStyleSheets(root, skipIds)) {
     let rules: CSSRuleList | null = null;
     try {
@@ -808,27 +1132,21 @@ export function compileAdaptiveRootCss(
       rootSelectorsKey,
     );
     totalInspected += extracted.inspectedCount;
-    if (palette) {
-      for (const { name, color, oklch, scheme } of extracted.rootVars) {
-        if (scheme && scheme !== options.hostScheme) {
-          continue;
-        }
-        const mappedVar = classifyCustomProperty(
-          name,
-          color,
-          oklch,
-          options.hostScheme,
-          palette,
-          brandOklch,
-        );
-        if (mappedVar) {
-          discoveredVars.set(name, mappedVar);
-        }
+    if (varSchemeColors) {
+      for (const rootVar of extracted.rootVars) {
+        setSchemeSlot(varSchemeColors, rootVar.name, rootVar.scheme, rootVar);
+      }
+    }
+    if (filterByScheme) {
+      for (const filterVar of extracted.rootFilterVars) {
+        setSchemeSlot(filterByScheme, filterVar.name, filterVar.scheme, filterVar.value);
       }
     }
     for (const entry of extracted.entries) {
-      if (palette && entry.paint.length > 0) {
+      if (palette && (entry.paint.length > 0 || entry.boxShadow)) {
         recordPaintEntry(entry, palette);
+      } else if (!palette && backdropActive && entry.paint.length > 0) {
+        recordBackdropRevealEntry(entry);
       }
       if (fontFamily && entry.hasNonIconFont) {
         for (const sel of entry.groupableRaw) {
@@ -841,6 +1159,78 @@ export function compileAdaptiveRootCss(
     onCssomSnapshot({ signature: snapshotSignature });
   }
 
+  const neutralFallbackScheme = varSchemeColors
+    ? inferNeutralFallbackScheme(varSchemeColors)
+    : undefined;
+
+  if (varSchemeColors) {
+    for (const [name, bucket] of varSchemeColors) {
+      // Resolve the single winning declaration for the active host polarity (so an explicit
+      // `html.dark` override is never clobbered by a lower-specificity `:root` default).
+      const active = bucket[options.hostScheme] ?? bucket.neutral;
+      if (!active) {
+        continue;
+      }
+      const pair = resolveSchemePair(bucket, neutralFallbackScheme);
+      const isPolarityInvariant = Boolean(
+        pair && sameRgbaApprox(pair.light.color, pair.dark.color, 2, 0.01),
+      );
+      if (palette) {
+        const mappedVar = classifyCustomProperty(
+          name,
+          active.color,
+          active.oklch,
+          options.hostScheme,
+          palette,
+          brandOklch,
+          isPolarityInvariant,
+        );
+        if (mappedVar) {
+          discoveredVars.set(name, formatMappedVarValue(mappedVar, active.tripletFormat));
+        }
+      } else if (
+        backdropActive &&
+        !active.tripletFormat &&
+        !isPolarityInvariant &&
+        !VAR_CONTEXT_INVARIANT_HINT.test(name) &&
+        VAR_BG_HINT.test(name) &&
+        isCanvasTierNeutral(active.color, active.oklch, options.hostScheme)
+      ) {
+        discoveredVars.set(
+          name,
+          `var(--fs-reveal-canvas, rgb(${active.color.r}, ${active.color.g}, ${active.color.b}))`,
+        );
+      }
+    }
+  }
+
+  if (palette && filterByScheme) {
+    for (const [name, bucket] of filterByScheme) {
+      const pair = resolveSchemePair(bucket, neutralFallbackScheme);
+      if (!pair) {
+        continue;
+      }
+      const targetVal = pair[palette.colorScheme];
+      const hostVal = pair[options.hostScheme];
+      if (normalizeFilterValue(targetVal) !== normalizeFilterValue(hostVal)) {
+        discoveredVars.set(name, targetVal);
+      }
+    }
+  }
+
+  const flushRuleBuckets = (
+    target: string[],
+    decls: ReadonlyMap<string, ReadonlySet<string>>,
+    isolated: Iterable<string>,
+  ): void => {
+    for (const [block, selectors] of decls) {
+      target.push(`${[...selectors].join(', ')} { ${block} }`);
+    }
+    for (const rule of isolated) {
+      target.push(rule);
+    }
+  };
+
   const chunks: string[] = [];
   if (discoveredVars.size > 0) {
     const varTarget = formatRootSelectors(options.rootSelectors, {
@@ -850,17 +1240,21 @@ export function compileAdaptiveRootCss(
     const lines = [...discoveredVars.entries()].map(([k, v]) => `  ${k}: ${v} !important;`);
     chunks.push(`${varTarget} {\n${lines.join('\n')}\n}`);
   }
-  for (const [block, selectors] of declToSelectors) {
-    chunks.push(`${[...selectors].join(', ')} { ${block} }`);
-  }
-  for (const rule of isolatedRules) {
-    chunks.push(rule);
-  }
+  flushRuleBuckets(chunks, declToSelectors, isolatedRules);
   if (fontFamily && fontSelectors.size > 0) {
     chunks.push(`${[...fontSelectors].join(', ')} { font-family: ${fontFamily} !important; }`);
   }
-  if (chunks.length === 0) {
+  const brandChunks: string[] = [];
+  flushRuleBuckets(brandChunks, brandDeclToSelectors, brandIsolatedRules);
+  if (chunks.length === 0 && brandChunks.length === 0) {
     return '';
   }
-  return withThemeLayerOrder([wrapThemeLayer('fs-adaptive', chunks.join('\n'))]);
+  const layers: string[] = [];
+  if (chunks.length > 0) {
+    layers.push(wrapThemeLayer('fs-adaptive', chunks.join('\n')));
+  }
+  if (brandChunks.length > 0) {
+    layers.push(wrapThemeLayer('fs-brand', brandChunks.join('\n')));
+  }
+  return withThemeLayerOrder(layers);
 }

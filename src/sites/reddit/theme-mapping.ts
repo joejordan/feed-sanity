@@ -1,5 +1,13 @@
 import type { SiteThemeMapping } from '../../core/theming';
-import { hexWithAlpha, TEXT_INPUT_SELECTOR } from '../../core/theming';
+import { hexWithAlpha } from '../../core/theming';
+
+const REDDIT_SOFT_SURFACES = [
+  'header',
+  'nav',
+  '#left-sidebar-container',
+  '#right-sidebar-container',
+  'shreddit-post',
+] as const;
 
 /**
  * Maps Feed Sanity's semantic `ThemePalette` onto Reddit Shreddit's CSS custom
@@ -7,6 +15,7 @@ import { hexWithAlpha, TEXT_INPUT_SELECTOR } from '../../core/theming';
  * DOM chrome, AND nested open Shadow DOM Web Components via `shadowExtraCss`.
  */
 export const redditThemeMapping: SiteThemeMapping = {
+  siteId: 'reddit',
   rootSelectors: [':root', 'html.theme-dark', 'html.theme-light', 'shreddit-app'],
   adaptive: {
     enabled: true,
@@ -14,14 +23,6 @@ export const redditThemeMapping: SiteThemeMapping = {
     mediaPreserveSelectors: ['shreddit-player *', 'shreddit-player-2 *'],
   },
   colorVars: {
-    '--fs-host-bg': (p) => p.background,
-    '--fs-host-surface': (p) => p.surface,
-    '--fs-host-surface-alt': (p) => p.surfaceAlt,
-    '--fs-host-text': (p) => p.text,
-    '--fs-host-muted': (p) => p.textMuted,
-    '--fs-host-border': (p) => p.border,
-    '--fs-host-accent': (p) => p.accent,
-
     // Shreddit design system tokens (inherited across Shadow DOM boundaries)
     '--color-neutral-background': (p) => p.background,
     '--color-neutral-background-strong': (p) => p.surface,
@@ -45,26 +46,19 @@ export const redditThemeMapping: SiteThemeMapping = {
   },
   extraCss: (p) =>
     `
-html, body, shreddit-app, main, reddit-header-large {
+shreddit-app, main, reddit-header-large {
   background-color: ${p.background} !important;
   color: ${p.text} !important;
   scrollbar-color: ${p.border} ${p.background} !important;
 }
-header, nav, #left-sidebar-container, #right-sidebar-container, shreddit-post {
+${REDDIT_SOFT_SURFACES.join(', ')} {
   background-color: ${p.surface} !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
 }
-::selection {
-  background-color: ${hexWithAlpha(p.accent, 0.28)} !important;
-}
 `.trim(),
   shadowExtraCss: (p) =>
     `
-:host {
-  color: ${p.text};
-  scrollbar-color: ${p.border} ${p.background};
-}
 :where(.post-card, .shreddit-card, article, header, aside) {
   background-color: ${p.surface} !important;
   border-color: ${p.border} !important;
@@ -76,28 +70,10 @@ header, nav, #left-sidebar-container, #right-sidebar-container, shreddit-post {
 :where(a, .subreddit-link) {
   color: ${p.accent};
 }
-:where(${TEXT_INPUT_SELECTOR}, textarea, select) {
-  background-color: ${p.surfaceAlt} !important;
-  border-color: ${p.border} !important;
-  color: ${p.text} !important;
-}
-:where(hr, [role="separator"]) {
-  border-color: ${p.border} !important;
-  background-color: ${p.border} !important;
-}
-::selection {
-  background-color: ${hexWithAlpha(p.accent, 0.28)} !important;
-}
 `.trim(),
   surfaces: {
     transparentShell: ['reddit-header-large'],
-    softSurfaces: [
-      'header',
-      'nav',
-      '#left-sidebar-container',
-      '#right-sidebar-container',
-      'shreddit-post',
-    ],
+    softSurfaces: REDDIT_SOFT_SURFACES,
     leafCards: ['recent-posts', 'shreddit-subreddit-header'],
     feedCards: ['shreddit-post'],
     primaryCtas: [
@@ -106,6 +82,5 @@ header, nav, #left-sidebar-container, #right-sidebar-container, shreddit-post {
       '#create-post',
       'button[slot="create-post"]',
     ],
-    popups: ['[role="dialog"]', '[role="menu"]', '[role="listbox"]'],
   },
 };

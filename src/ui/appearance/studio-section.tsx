@@ -4,10 +4,11 @@ import type {
   EffectParamUnit,
   EffectParamValue,
   EffectParamValues,
-  StudioVibe,
-  StudioVibeMeta,
+  LiveTheme,
+  LiveThemeMeta,
   ThemeEffectsConfig,
 } from '../../core/theme-effects';
+import type { ThemeParamSpec } from '../../core/theme-engine/types';
 import {
   BACKDROP_OPTIONS,
   CLICK_EFFECT_OPTIONS,
@@ -17,9 +18,9 @@ import {
   getClickParamSpecs,
   getSurfaceFinishLabel,
   getSurfaceParamSpecs,
+  LIVE_THEMES,
   mergeEffectsPatch,
   resolveEffectParams,
-  STUDIO_VIBES,
   SURFACE_FINISH_OPTIONS,
   THEME_EFFECT_BOUNDS,
   validateEffectParams,
@@ -294,24 +295,38 @@ function matchesCommittedParams(
 }
 
 /**
- * Buffers continuous range-slider drags into live `onPreview` calls without
- * flooding storage writes, committing once on pointer release / blur / keyup
- * (with a short fallback debounce for non-pointer input).
+ * Generic continuous-slider drag & debounce draft hook shared by built-in
+ * effect sliders and v2 `engineSpec.params` tuners. Buffers pointer drags into
+ * live `onPreview` calls without flooding storage, commits once on pointer
+ * release / blur / keyup (or debounce fallback), and keeps the thumb from
+ * snapping back while async storage resolves.
  */
-function useEffectSliderDraft(
-  effects: ThemeEffectsConfig,
-  onPreviewEffects: ((patch: Partial<ThemeEffectsConfig>) => void) | undefined,
-  onUpdateEffects: (patch: Partial<ThemeEffectsConfig>, toastLabel?: string) => void,
-) {
-  const [sliderDraft, setSliderDraft] = useState<Partial<ThemeEffectsConfig> | null>(null);
-  const draftRef = useRef<Partial<ThemeEffectsConfig> | null>(null);
-  const lastCommittedRef = useRef<Partial<ThemeEffectsConfig> | null>(null);
+function useSliderDraft<TCommitted, TPatch>({
+  committed,
+  mergePatch,
+  applyDraft,
+  matchesOwnCommit,
+  onPreview,
+  onCommit,
+}: {
+  readonly committed: TCommitted;
+  readonly mergePatch: (prev: TPatch | null, patch: TPatch) => TPatch;
+  readonly applyDraft: (base: TCommitted, draft: TPatch) => TCommitted;
+  readonly matchesOwnCommit: (nextCommitted: TCommitted, pending: TPatch) => boolean;
+  readonly onPreview?: ((patch: TPatch) => void) | undefined;
+  readonly onCommit: (patch: TPatch) => void;
+}) {
+  const [sliderDraft, setSliderDraft] = useState<TPatch | null>(null);
+  const draftRef = useRef<TPatch | null>(null);
+  const lastCommittedRef = useRef<TPatch | null>(null);
   const isDraggingRef = useRef(false);
   const stopWindowDragRef = useRef<(() => void) | undefined>(undefined);
-  const prevEffectsRef = useRef(effects);
+  const prevCommittedRef = useRef(committed);
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const onUpdateRef = useRef(onUpdateEffects);
-  onUpdateRef.current = onUpdateEffects;
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+  const matchesOwnCommitRef = useRef(matchesOwnCommit);
+  matchesOwnCommitRef.current = matchesOwnCommit;
 
   const clearCommitTimer = useCallback((): void => {
     if (commitTimerRef.current !== undefined) {
@@ -343,33 +358,21 @@ function useEffectSliderDraft(
   );
 
   useEffect(() => {
-    if (prevEffectsRef.current === effects) {
+    if (prevCommittedRef.current === committed) {
       return;
     }
-    prevEffectsRef.current = effects;
-    const committed = lastCommittedRef.current;
-    if (!draftRef.current || !committed) {
+    prevCommittedRef.current = committed;
+    const lastPending = lastCommittedRef.current;
+    if (!draftRef.current || !lastPending) {
       resetDraft();
       return;
     }
-    const matchesOwnCommit = (Object.keys(committed) as Array<keyof ThemeEffectsConfig>).every(
-      (key) => {
-        if (key === 'backdropParams' || key === 'surfaceParams' || key === 'clickParams') {
-          return matchesCommittedParams(
-            effects[key],
-            committed[key],
-            getScopedParamSpecs(effects, key),
-          );
-        }
-        return effects[key] === committed[key];
-      },
-    );
-    if (matchesOwnCommit) {
+    if (matchesOwnCommitRef.current(committed, lastPending)) {
       lastCommittedRef.current = null;
       return;
     }
     resetDraft();
-  }, [effects, resetDraft]);
+  }, [committed, resetDraft]);
 
   const commitDraft = useCallback((): void => {
     clearCommitTimer();
@@ -381,8 +384,7 @@ function useEffectSliderDraft(
     }
     draftRef.current = null;
     lastCommittedRef.current = pending;
-    // Keep `sliderDraft` visible until async `saved.set` updates `effects` so the thumb never snaps back.
-    onUpdateRef.current(pending);
+    onCommitRef.current(pending);
   }, [clearCommitTimer, detachWindowDrag]);
 
   const onDragStart = (): void => {
@@ -398,44 +400,89 @@ function useEffectSliderDraft(
     };
   };
 
-  const handleInput = (patch: Partial<ThemeEffectsConfig>): void => {
-    if (!onPreviewEffects) {
-      onUpdateEffects(patch);
+  const handleInput = (patch: TPatch): void => {
+    if (!onPreview) {
+      onCommit(patch);
       return;
     }
-    const merged = mergeEffectsPatch(draftRef.current ?? {}, patch);
+    const merged = mergePatch(draftRef.current, patch);
     draftRef.current = merged;
     setSliderDraft(merged);
-    onPreviewEffects(merged);
+    onPreview(merged);
     clearCommitTimer();
     if (!isDraggingRef.current) {
       commitTimerRef.current = setTimeout(commitDraft, SLIDER_COMMIT_DEBOUNCE_MS);
     }
   };
 
-  const displayEffects: ThemeEffectsConfig = sliderDraft
-    ? mergeEffectsPatch(effects, sliderDraft)
-    : effects;
-  return { displayEffects, handleInput, onDragStart, commitDraft };
+  const displayValue = useMemo(
+    () => (sliderDraft ? applyDraft(committed, sliderDraft) : committed),
+    [committed, sliderDraft, applyDraft],
+  );
+  return { displayValue, handleInput, onDragStart, commitDraft };
 }
 
-export interface StudioVibesCardProps {
-  readonly activeVibe: StudioVibeMeta | undefined;
+const mergeEffectDraftPatch = (
+  prev: Partial<ThemeEffectsConfig> | null,
+  patch: Partial<ThemeEffectsConfig>,
+): Partial<ThemeEffectsConfig> => mergeEffectsPatch(prev ?? {}, patch);
+
+const applyEffectDraft = (
+  base: ThemeEffectsConfig,
+  draft: Partial<ThemeEffectsConfig>,
+): ThemeEffectsConfig => mergeEffectsPatch(base, draft);
+
+const matchesEffectCommit = (
+  nextEffects: ThemeEffectsConfig,
+  committed: Partial<ThemeEffectsConfig>,
+): boolean =>
+  (Object.keys(committed) as Array<keyof ThemeEffectsConfig>).every((key) => {
+    if (key === 'backdropParams' || key === 'surfaceParams' || key === 'clickParams') {
+      return matchesCommittedParams(
+        nextEffects[key],
+        committed[key],
+        getScopedParamSpecs(nextEffects, key),
+      );
+    }
+    return nextEffects[key] === committed[key];
+  });
+
+function useEffectSliderDraft(
+  effects: ThemeEffectsConfig,
+  onPreviewEffects: ((patch: Partial<ThemeEffectsConfig>) => void) | undefined,
+  onUpdateEffects: (patch: Partial<ThemeEffectsConfig>, toastLabel?: string) => void,
+) {
+  const { displayValue, handleInput, onDragStart, commitDraft } = useSliderDraft<
+    ThemeEffectsConfig,
+    Partial<ThemeEffectsConfig>
+  >({
+    committed: effects,
+    mergePatch: mergeEffectDraftPatch,
+    applyDraft: applyEffectDraft,
+    matchesOwnCommit: matchesEffectCommit,
+    onPreview: onPreviewEffects,
+    onCommit: onUpdateEffects,
+  });
+  return { displayEffects: displayValue, handleInput, onDragStart, commitDraft };
+}
+
+export interface LiveThemesCardProps {
+  readonly activeLiveTheme: LiveThemeMeta | undefined;
   readonly hoverPreviewEnabled?: boolean;
-  readonly onApplyVibe: (vibe: StudioVibe) => void;
-  readonly onPreviewVibe?: (vibe: StudioVibe | null) => void;
+  readonly onApplyLiveTheme: (liveTheme: LiveTheme) => void;
+  readonly onPreviewLiveTheme?: (liveTheme: LiveTheme | null) => void;
 }
 
-export function StudioVibesCard({
-  activeVibe,
+export function LiveThemesCard({
+  activeLiveTheme,
   hoverPreviewEnabled = false,
-  onApplyVibe,
-  onPreviewVibe,
-}: StudioVibesCardProps) {
+  onApplyLiveTheme,
+  onPreviewLiveTheme,
+}: LiveThemesCardProps) {
   return (
     <SettingCard
       title="Live Themes"
-      action={activeVibe ? <Badge tone="accent">{activeVibe.name}</Badge> : undefined}
+      action={activeLiveTheme ? <Badge tone="accent">{activeLiveTheme.name}</Badge> : undefined}
     >
       <div className="theme-studio-pad">
         <p className="theme-studio-intro">
@@ -446,33 +493,33 @@ export function StudioVibesCard({
           className="theme-vibe-grid"
           role="group"
           aria-label="Live themes"
-          {...previewLeaveProps(() => onPreviewVibe?.(null))}
+          {...previewLeaveProps(() => onPreviewLiveTheme?.(null))}
         >
-          {STUDIO_VIBES.map((vibe) => {
-            const backdropName = vibe.effects.backdrop
-              ? getBackdropDisplayName(vibe.effects.backdrop)
+          {LIVE_THEMES.map((liveTheme) => {
+            const backdropName = liveTheme.effects.backdrop
+              ? getBackdropDisplayName(liveTheme.effects.backdrop)
               : undefined;
             return (
               <button
-                key={vibe.id}
+                key={liveTheme.id}
                 type="button"
                 className="theme-vibe-card"
-                data-fs-jump-id={`vibe:${vibe.id}`}
-                aria-pressed={activeVibe?.id === vibe.id}
-                onMouseEnter={() => onPreviewVibe?.(vibe)}
-                onFocus={() => onPreviewVibe?.(vibe)}
-                onClick={() => onApplyVibe(vibe)}
+                data-fs-jump-id={`live-theme:${liveTheme.id}`}
+                aria-pressed={activeLiveTheme?.id === liveTheme.id}
+                onMouseEnter={() => onPreviewLiveTheme?.(liveTheme)}
+                onFocus={() => onPreviewLiveTheme?.(liveTheme)}
+                onClick={() => onApplyLiveTheme(liveTheme)}
               >
                 <span
                   className="theme-vibe-banner"
                   aria-hidden="true"
-                  style={{ background: vibe.swatch }}
+                  style={{ background: liveTheme.swatch }}
                 >
                   {backdropName && <span className="theme-vibe-tag">{backdropName}</span>}
                 </span>
                 <span className="theme-vibe-body">
-                  <span className="theme-card-name">{vibe.name}</span>
-                  <span className="theme-card-desc">{vibe.tagline}</span>
+                  <span className="theme-card-name">{liveTheme.name}</span>
+                  <span className="theme-card-desc">{liveTheme.tagline}</span>
                 </span>
               </button>
             );
@@ -483,10 +530,83 @@ export function StudioVibesCard({
   );
 }
 
+export interface EngineThemeParamsProps {
+  readonly themeName: string;
+  readonly specs: readonly ThemeParamSpec[];
+  readonly values: EffectParamValues | undefined;
+  readonly onPreview: (patch: EffectParamValues) => void;
+  readonly onCommit: (patch: EffectParamValues, toastLabel?: string) => void;
+}
+
+const mergeParamDraftPatch = (
+  prev: EffectParamValues | null,
+  patch: EffectParamValues,
+): EffectParamValues => ({ ...prev, ...patch });
+
+const applyParamDraft = (
+  base: EffectParamValues | undefined,
+  draft: EffectParamValues,
+): EffectParamValues | undefined => ({ ...base, ...draft });
+
+function EngineThemeParamsSection({
+  themeName,
+  specs,
+  values,
+  onPreview,
+  onCommit,
+}: EngineThemeParamsProps) {
+  const {
+    displayValue: displayValues,
+    handleInput,
+    onDragStart,
+    commitDraft,
+  } = useSliderDraft<EffectParamValues | undefined, EffectParamValues>({
+    committed: values,
+    mergePatch: mergeParamDraftPatch,
+    applyDraft: applyParamDraft,
+    matchesOwnCommit: (actual, committed) => matchesCommittedParams(actual, committed, specs),
+    onPreview,
+    onCommit,
+  });
+
+  const groups = useMemo(() => {
+    const byGroup = new Map<string, ThemeParamSpec[]>();
+    for (const spec of specs) {
+      const label = (typeof spec.group === 'string' ? spec.group.trim() : '') || themeName;
+      const list = byGroup.get(label);
+      if (list) {
+        list.push(spec);
+      } else {
+        byGroup.set(label, [spec]);
+      }
+    }
+    return [...byGroup.entries()];
+  }, [specs, themeName]);
+
+  return (
+    <>
+      {groups.map(([groupLabel, groupSpecs]) => (
+        <PluginParamsBox
+          key={groupLabel}
+          groupName={groupLabel}
+          specs={groupSpecs}
+          rawValues={displayValues}
+          onUpdateParam={(key, val) => onCommit({ [key]: val })}
+          onInputParam={(key, val) => handleInput({ [key]: val })}
+          onResetParams={(defaults) => onCommit(defaults, `Reset ${groupLabel} tuners`)}
+          onDragStart={onDragStart}
+          onCommit={commitDraft}
+        />
+      ))}
+    </>
+  );
+}
+
 export interface CreativeStudioCardProps {
   readonly effects: ThemeEffectsConfig;
   readonly effectsActive: boolean;
-  readonly activeVibe?: StudioVibeMeta | undefined;
+  readonly activeLiveTheme?: LiveThemeMeta | undefined;
+  readonly engineParams?: EngineThemeParamsProps | undefined;
   readonly jumpId?: string;
   readonly onPreviewEffects?: (patch: Partial<ThemeEffectsConfig>) => void;
   readonly onUpdateEffects: (patch: Partial<ThemeEffectsConfig>, toastLabel?: string) => void;
@@ -496,7 +616,8 @@ export interface CreativeStudioCardProps {
 export function CreativeStudioCard({
   effects,
   effectsActive,
-  activeVibe,
+  activeLiveTheme,
+  engineParams,
   jumpId,
   onPreviewEffects,
   onUpdateEffects,
@@ -515,14 +636,18 @@ export function CreativeStudioCard({
   const activeSurfaceLabel = getSurfaceFinishLabel(effects.surface) ?? effects.surface;
   const clickSpecs = getClickParamSpecs(effects.click);
   const activeClickLabel = getClickEffectLabel(effects.click) ?? effects.click;
-  const vibeBackdropDefaults =
-    activeVibe?.effects.backdrop === effects.backdrop
-      ? activeVibe.effects.backdropParams
+  const liveBackdropDefaults =
+    activeLiveTheme?.effects.backdrop === effects.backdrop
+      ? activeLiveTheme.effects.backdropParams
       : undefined;
-  const vibeSurfaceDefaults =
-    activeVibe?.effects.surface === effects.surface ? activeVibe.effects.surfaceParams : undefined;
-  const vibeClickDefaults =
-    activeVibe?.effects.click === effects.click ? activeVibe.effects.clickParams : undefined;
+  const liveSurfaceDefaults =
+    activeLiveTheme?.effects.surface === effects.surface
+      ? activeLiveTheme.effects.surfaceParams
+      : undefined;
+  const liveClickDefaults =
+    activeLiveTheme?.effects.click === effects.click
+      ? activeLiveTheme.effects.clickParams
+      : undefined;
 
   return (
     <SettingCard
@@ -591,12 +716,16 @@ export function CreativeStudioCard({
           </div>
         )}
 
+        {engineParams && engineParams.specs.length > 0 && (
+          <EngineThemeParamsSection {...engineParams} />
+        )}
+
         {backdropSpecs.length > 0 && (
           <PluginParamsBox
             groupName={activeBackdropName}
             specs={backdropSpecs}
             rawValues={displayEffects.backdropParams}
-            defaultValues={vibeBackdropDefaults}
+            defaultValues={liveBackdropDefaults}
             onUpdateParam={(key, val) => onUpdateEffects({ backdropParams: { [key]: val } })}
             onInputParam={(key, val) => handleInput({ backdropParams: { [key]: val } })}
             onResetParams={(defaults) =>
@@ -694,7 +823,7 @@ export function CreativeStudioCard({
               groupName={`${activeSurfaceLabel} surface`}
               specs={surfaceSpecs}
               rawValues={displayEffects.surfaceParams}
-              defaultValues={vibeSurfaceDefaults}
+              defaultValues={liveSurfaceDefaults}
               onUpdateParam={(key, val) => onUpdateEffects({ surfaceParams: { [key]: val } })}
               onInputParam={(key, val) => handleInput({ surfaceParams: { [key]: val } })}
               onResetParams={(defaults) =>
@@ -735,7 +864,7 @@ export function CreativeStudioCard({
               groupName={`${activeClickLabel} click effect`}
               specs={clickSpecs}
               rawValues={displayEffects.clickParams}
-              defaultValues={vibeClickDefaults}
+              defaultValues={liveClickDefaults}
               onUpdateParam={(key, val) => onUpdateEffects({ clickParams: { [key]: val } })}
               onInputParam={(key, val) => handleInput({ clickParams: { [key]: val } })}
               onResetParams={(defaults) =>

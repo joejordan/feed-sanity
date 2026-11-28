@@ -334,4 +334,238 @@ describe('core/theming/adaptive-compiler', () => {
     const afterSwap = captureCssomSnapshot(shadow);
     expect(sameCssomSnapshot(afterReplace, afterSwap)).toBe(false);
   });
+
+  it('preserves context-fixed and polarity-invariant tokens while flipping paired --filter-* tokens across polarities', () => {
+    const midnight = findThemePreset('midnight')!.palette;
+    const style = document.createElement('style');
+    style.textContent = `
+      :root, .__fb-light-mode:root, .__fb-light-mode {
+        --surface-background: #ffffff;
+        --primary-button-background-on-media: #ffffff;
+        --primary-button-icon-on-media: #080809;
+        --custom-invariant-bg: #ffffff;
+        --accent: #0866ff;
+        --filter-primary-icon: invert(8%) brightness(104%);
+        --filter-always-white: invert(100%);
+        --filter-unsafe: url(https://evil.example/x.svg#f);
+      }
+      .__fb-dark-mode:root, .__fb-dark-mode {
+        --surface-background: #242526;
+        --primary-button-background-on-media: #ffffff;
+        --primary-button-icon-on-media: #080809;
+        --custom-invariant-bg: #ffffff;
+        --accent: #0866ff;
+        --filter-primary-icon: invert(89%) sepia(6%) hue-rotate(185deg);
+        --filter-always-white: invert(100%);
+        --filter-unsafe: url(https://evil.example/y.svg#f);
+      }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, midnight, {
+      hostScheme: 'light',
+      rootSelectors: [':root', '.__fb-dark-mode', '.__fb-light-mode'],
+      brandColors: ['#0866ff'],
+    });
+
+    // Theme-varying surface and brand accent still remap cleanly.
+    expect(compiled).toContain(`--surface-background: ${midnight.background} !important;`);
+    expect(compiled).toContain(`--accent: ${midnight.accent} !important;`);
+
+    // Context-fixed (`on-media`) and polarity-invariant (`#ffffff` in both light & dark) neutral
+    // tokens stay untouched so paired media controls never invert half of a contrast pair.
+    expect(compiled).not.toContain('--primary-button-background-on-media');
+    expect(compiled).not.toContain('--primary-button-icon-on-media');
+    expect(compiled).not.toContain('--custom-invariant-bg');
+
+    // Polarity-paired `--filter-*` adopts the dark-mode filter when flipping light -> dark,
+    // while invariant (`invert(100%)`) and unsafe (`url(...)`) filters are skipped.
+    expect(compiled).toContain(
+      '--filter-primary-icon: invert(89%) sepia(6%) hue-rotate(185deg) !important;',
+    );
+    expect(compiled).not.toContain('--filter-always-white');
+    expect(compiled).not.toContain('--filter-unsafe');
+
+    // Same-polarity (light host -> light theme) does not flip `--filter-primary-icon`.
+    const samePolarity = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'light',
+      rootSelectors: [':root', '.__fb-dark-mode', '.__fb-light-mode'],
+      brandColors: ['#0866ff'],
+    });
+    expect(samePolarity).not.toContain('--filter-primary-icon');
+  });
+
+  it('pairs un-scoped :root defaults with html.dark overrides and avoids substring false positives like html.highlight', () => {
+    const midnight = findThemePreset('midnight')!.palette;
+    const style = document.createElement('style');
+    style.textContent = `
+      :root {
+        --card-bg: #ffffff;
+        --invariant-pill-bg: #ffffff;
+        --icon_filter: invert(10%);
+      }
+      html.dark {
+        --card-bg: #18191a;
+        --invariant-pill-bg: #ffffff;
+        --icon_filter: invert(90%);
+      }
+      html.highlight {
+        --highlight-bg: #ffffff;
+      }
+      html[data-dimension="wide"] {
+        --dim-attr-bg: #ffffff;
+      }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, midnight, {
+      hostScheme: 'light',
+      rootSelectors: [':root', 'html.dark'],
+    });
+    // `:root` + `html.dark` pair recognizes invariant neutral token AND flips `--icon_filter`.
+    expect(compiled).toContain(`--card-bg: ${midnight.background} !important;`);
+    expect(compiled).not.toContain('--invariant-pill-bg');
+    expect(compiled).toContain('--icon_filter: invert(90%) !important;');
+    // `html.highlight` and `html[data-dimension="wide"]` are not misclassified as light/dark polarity blocks.
+    expect(compiled).toContain('--highlight-bg:');
+    expect(compiled).toContain('--dim-attr-bg:');
+    // Verify `html.highlight` is also accepted on a dark host (not rejected as a light-only selector).
+    const darkHighlight = document.createElement('style');
+    darkHighlight.textContent = 'html.highlight { --highlight-dark-bg: #1a1a1a; }';
+    document.head.append(darkHighlight);
+    expect(
+      compileAdaptiveRootCss(document, warmPaper, {
+        hostScheme: 'dark',
+        rootSelectors: [':root', 'html.dark'],
+      }),
+    ).toContain('--highlight-dark-bg:');
+  });
+
+  it('tracks @media (prefers-color-scheme) polarity and never leaks overridden :root tokens over active hostScheme overrides', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      :root {
+        --bg-surface: #ffffff;
+        --cta-bg: #111111;
+        --status-text: #555555;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg-surface: #0d1117;
+        }
+      }
+      [data-theme="dark"] {
+        --bg-surface: #0d1117;
+        --cta-bg: #f0f0f0;
+        --status-text: #4ade80;
+      }
+    `;
+    document.head.append(style);
+
+    const origMatchMedia = globalThis.matchMedia;
+    globalThis.matchMedia = ((query: string) => ({
+      matches: query.includes('prefers-color-scheme: dark'),
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as typeof globalThis.matchMedia;
+
+    try {
+      const compiled = compileAdaptiveRootCss(document, warmPaper, {
+        hostScheme: 'dark',
+        rootSelectors: [':root', '[data-theme="dark"]'],
+      });
+      // `:root` inside `@media (prefers-color-scheme: dark)` lands in dark scheme instead of
+      // overwriting neutral `:root`, so `--bg-surface` is NOT falsely treated as polarity-invariant.
+      expect(compiled).toContain(`--bg-surface: ${warmPaper.background} !important;`);
+      // `[data-theme="dark"]` wins cleanly over lower-specificity `:root`, so dark-mode inverted
+      // `--cta-bg: #f0f0f0` and chromatic `--status-text: #4ade80` are preserved without leaking `:root`.
+      expect(compiled).not.toContain('--cta-bg');
+      expect(compiled).not.toContain('--status-text');
+    } finally {
+      globalThis.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('remaps stylesheet outline-color, brand box-shadow rings, and soft brand tints while keeping neutral drop shadows intact', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      .toggle-track-on { background-color: rgb(142, 205, 248); }
+      .toggle-thumb-on { background-color: rgb(29, 155, 240); }
+      .skin-ring { box-shadow: rgb(15, 20, 25) 0px 0px 0px 2px, rgb(29, 155, 240) 0px 0px 0px 4px; }
+      .focus-outline { outline: 2px solid rgb(29, 155, 240); }
+      .zero-outline { outline: 0 none rgb(29, 155, 240); }
+      .card-shadow { box-shadow: rgba(0, 0, 0, 0.35) 0px 4px 12px; }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'dark',
+      brandColors: ['#1d9bf0'],
+    });
+
+    // Soft toggle track maps to a distinct softer tint than the solid thumb.
+    expect(compiled).toContain('.toggle-thumb-on');
+    expect(compiled).toContain(`background-color: ${warmPaper.accent} !important;`);
+    expect(compiled).toContain('.toggle-track-on');
+    expect(compiled).not.toMatch(
+      new RegExp(
+        `\\.toggle-track-on[^{]*\\{[^}]*background-color:\\s*${warmPaper.accent}\\s*!important`,
+      ),
+    );
+    // Brand box-shadow ring and visible outline-color remap cleanly; zero outline and neutral shadow are skipped.
+    expect(compiled).toContain('@layer fs-brand');
+    expect(compiled).toContain('.skin-ring');
+    expect(compiled).toContain(
+      `box-shadow: ${warmPaper.border} 0px 0px 0px 2px, ${warmPaper.accent} 0px 0px 0px 4px !important;`,
+    );
+    expect(compiled).toContain('.focus-outline');
+    expect(compiled).toContain(`outline-color: ${warmPaper.accent} !important;`);
+    expect(compiled).not.toContain('.zero-outline');
+    expect(compiled).not.toContain('.card-shadow');
+  });
+
+  it('discovers bare RGB/HSL triplet custom properties, remaps hairline/glow shadows, and reveals canvas under Site Default + backdrop', () => {
+    const midnight = findThemePreset('midnight')!.palette;
+    const style = document.createElement('style');
+    style.textContent = `
+      :root {
+        --ig-primary-background: 255, 255, 255;
+        --color-text: 210 20% 10%;
+        --web-wash: #ffffff;
+        --spacing-triplet: 8, 12, 16;
+      }
+      .canvas-wrap { background-color: #ffffff; }
+      .card-surface { background-color: #f0f2f5; }
+      .hairline { box-shadow: rgb(207, 217, 222) 0px 0px 0px 1px inset; }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, midnight, {
+      hostScheme: 'light',
+    });
+    // Bare RGB & HSL triplets re-emit in their original triplet syntax; non-color triplets are ignored.
+    expect(compiled).toContain('--ig-primary-background: 11, 15, 23 !important;');
+    expect(compiled).toMatch(/--color-text:\s*\d+\s+\d+%\s+\d+%\s*!important;/);
+    expect(compiled).not.toContain('--spacing-triplet');
+    expect(compiled).toContain(`box-shadow: ${midnight.border} 0px 0px 0px 1px inset !important;`);
+
+    // Site Default (`palette: null`) + active Studio backdrop binds ONLY canvas-tier backgrounds to `--fs-reveal-canvas`.
+    const backdropOnly = compileAdaptiveRootCss(document, null, {
+      hostScheme: 'light',
+      backdropActive: true,
+    });
+    expect(backdropOnly).toContain(
+      '--web-wash: var(--fs-reveal-canvas, rgb(255, 255, 255)) !important;',
+    );
+    expect(backdropOnly).toContain(
+      '.canvas-wrap:not(:where([data-feed-sanity], [data-feed-sanity] *, video, img, canvas)) { background-color: var(--fs-reveal-canvas, rgb(255, 255, 255)) !important; }',
+    );
+    expect(backdropOnly).not.toContain('.card-surface');
+    expect(backdropOnly).not.toContain('.hairline');
+  });
 });

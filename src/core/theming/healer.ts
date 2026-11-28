@@ -11,7 +11,7 @@
 
 import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
-import type { RgbaColor } from './color';
+import type { OklchColor, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { parentAcrossShadows } from '../dom';
 import { addStyleAcrossRoots, isOwnUiElement, OWN_ATTR, OWN_UI_TAG, SHELL_ATTR } from '../surface';
@@ -20,20 +20,56 @@ import {
   compositeOver,
   isNeutralColor,
   isOppositePolarityNeutral,
+  isSafeBoxShadowValue,
+  mapHostNeutralToPalette,
+  matchUnmappedBrand,
+  parseBrandColorsOklch,
   parseCssColor,
+  remapBrandBoxShadow,
   rgbaContrastRatio,
   rgbToOklch,
   samePalette,
+  sameRgbaApprox,
+  softBrandAccent,
+  WCAG_AA_TEXT_CONTRAST,
 } from './color';
 import { withThemeLayerOrder, wrapThemeLayer } from './types';
 
 export const HEAL_BG_ATTR = 'data-fs-heal-bg';
 export const HEAL_FG_ATTR = 'data-fs-heal-fg';
+export const HEAL_SVG_ATTR = 'data-fs-heal-svg';
 export const HEAL_BORDER_ATTR = 'data-fs-heal-border';
+export const HEAL_RING_ATTR = 'data-fs-heal-ring';
 export const HEALER_STYLE_ID = 'feed_sanity_healer_theme';
 export { isOwnUiElement, OWN_UI_TAG };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_COMPLEX_TAGS = new Set([
+  'image',
+  'foreignobject',
+  'lineargradient',
+  'radialgradient',
+  'pattern',
+  'filter',
+  'mask',
+]);
+const SVG_SKIP_CONTAINER_TAGS = new Set(['defs', 'clippath', 'symbol']);
+const SVG_SHAPE_TAGS = new Set([
+  'path',
+  'circle',
+  'rect',
+  'polygon',
+  'polyline',
+  'ellipse',
+  'line',
+]);
+const SVG_SHAPE_SELECTOR = 'path, circle, rect, polygon, polyline, ellipse, line';
+const SVG_NON_RENDERED_DESCENDANT = 'defs *, clipPath *, mask *, symbol *';
+const INTERACTIVE_CONTROL_SELECTOR = 'button, a, [role="button"]';
+const BLOCK_CONTENT_SELECTOR = 'article, p, h1, h2, h3, h4, h5, h6, ul, ol, table, form';
+const DISABLED_CONTROL_SELECTOR = '[aria-disabled="true"], [disabled]';
+const MAX_ICON_SHAPES = 12;
+const MIN_ICON_CONTRAST = 3.0;
 
 /** Non-visual and media lowercase tag names (`el.localName`) shared by healer and auditor. */
 export const NON_VISUAL_OR_MEDIA_TAGS: ReadonlySet<string> = new Set([
@@ -62,7 +98,6 @@ const HEAL_SKIP_TAGS = new Set([
   'source',
   'track',
   'hr',
-  'svg',
 ]);
 
 const INPUT_TAGS = new Set(['input', 'textarea', 'select']);
@@ -85,9 +120,23 @@ const BORDER_SIDES = [
   ['borderRightWidth', 'borderRightColor'],
 ] as const;
 
+const MAX_DYNAMIC_RINGS = 64;
+const BRAND_RECHECK_ATTRS = [
+  'style',
+  'class',
+  'stroke',
+  'fill',
+  'aria-checked',
+  'aria-selected',
+  'aria-pressed',
+];
+const BRAND_CONTROL_SELECTOR =
+  '[role="switch"], [role="tab"], [role="radio"], [role="option"], button';
+
 export interface ThemeHealerOptions {
   readonly mediaPreserveSelectors?: readonly string[];
   readonly transparentShellSelectors?: readonly string[];
+  readonly brandColors?: readonly string[];
 }
 
 export interface ThemeHealer {
@@ -115,8 +164,369 @@ export function hasDirectText(el: Element): boolean {
   return false;
 }
 
+/** WCAG 2.1 AA minimum contrast ratio for `style` (3.0 for large text, 4.5 otherwise). */
+export function minTextContrastForStyle(style: CSSStyleDeclaration): number {
+  const fontSize = Number.parseFloat(style.fontSize || '14');
+  const fontWeight = Number.parseInt(style.fontWeight || '400', 10);
+  const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+  return isLarge ? 3.0 : WCAG_AA_TEXT_CONTRAST;
+}
+
+type SvgPaintMode = 'f' | 's' | 'S' | 'fs' | 'fS';
+
+interface MonochromeSvgIcon {
+  readonly color: RgbaColor;
+  readonly mode: SvgPaintMode;
+}
+
+function isIconSized(svg: Element, style: CSSStyleDeclaration): boolean {
+  const rect = svg.getBoundingClientRect();
+  let width = rect.width;
+  let height = rect.height;
+  if (width <= 0 || height <= 0) {
+    const parsedW =
+      Number.parseFloat(style.width || '') || Number.parseFloat(svg.getAttribute('width') ?? '');
+    const parsedH =
+      Number.parseFloat(style.height || '') || Number.parseFloat(svg.getAttribute('height') ?? '');
+    width = Number.isFinite(parsedW) ? parsedW : 0;
+    height = Number.isFinite(parsedH) ? parsedH : 0;
+  }
+  return width >= 8 && height >= 8 && width <= 64 && height <= 64;
+}
+
+function parseOpacityFactor(raw: string | null | undefined): number {
+  if (!raw) {
+    return 1;
+  }
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
+}
+
+function applyAlphaFactor(color: RgbaColor, factor: number): RgbaColor {
+  return factor >= 0.999 ? color : { r: color.r, g: color.g, b: color.b, a: color.a * factor };
+}
+
+function isExplicitZeroStroke(el: Element, style: CSSStyleDeclaration): boolean {
+  const raw = style.strokeWidth || el.getAttribute('stroke-width');
+  if (!raw) {
+    return false;
+  }
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n <= 0;
+}
+
+type SvgPaintChannelResult =
+  | { readonly kind: 'bail' }
+  | { readonly kind: 'none'; readonly explicitAttr: boolean }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'paint'; readonly color: RgbaColor; readonly hasAttr: boolean };
+
+function readSvgPaintChannel(
+  el: Element,
+  style: CSSStyleDeclaration,
+  prop: 'fill' | 'stroke',
+  currentColor: RgbaColor | null,
+  opacityFactor: number,
+): SvgPaintChannelResult {
+  const attr = el.getAttribute(prop)?.trim().toLowerCase() ?? '';
+  const computed = style[prop]?.trim().toLowerCase() ?? '';
+  const raw = computed || attr;
+  if (!raw) {
+    return { kind: 'empty' };
+  }
+  if (raw.includes('url(') || raw.includes('var(')) {
+    return { kind: 'bail' };
+  }
+  const explicitAttr = attr === 'none' || attr === 'transparent';
+  if (raw === 'none' || raw === 'transparent') {
+    return { kind: 'none', explicitAttr };
+  }
+  const parsed = raw === 'currentcolor' ? currentColor : parseCssColor(raw);
+  if (!parsed) {
+    return { kind: 'bail' };
+  }
+  const effective = applyAlphaFactor(parsed, opacityFactor);
+  if (effective.a < 0.05) {
+    return { kind: 'none', explicitAttr };
+  }
+  if (effective.a < 0.3) {
+    return { kind: 'none', explicitAttr: false };
+  }
+  return { kind: 'paint', color: effective, hasAttr: attr !== '' && !explicitAttr };
+}
+
+/** Collects rendered SVG shapes in one bounded walk, skipping `<defs>`/`<clipPath>`/`<symbol>` and bailing on complex graphics. */
+function collectIconShapes(svg: Element): Element[] | null {
+  const shapes: Element[] = [];
+  const stack: Element[] = [];
+  for (let i = svg.children.length - 1; i >= 0; i--) {
+    const child = svg.children[i];
+    if (child) {
+      stack.push(child);
+    }
+  }
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) {
+      continue;
+    }
+    const tag = node.localName.toLowerCase();
+    if (SVG_COMPLEX_TAGS.has(tag)) {
+      return null;
+    }
+    if (SVG_SKIP_CONTAINER_TAGS.has(tag)) {
+      continue;
+    }
+    if (SVG_SHAPE_TAGS.has(tag)) {
+      shapes.push(node);
+      if (shapes.length > MAX_ICON_SHAPES) {
+        return null;
+      }
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      const child = node.children[i];
+      if (child) {
+        stack.push(child);
+      }
+    }
+  }
+  return shapes.length > 0 ? shapes : null;
+}
+
+function hasNonPaintFillAncestor(shape: Element, svg: Element): boolean {
+  let cur: Element | null = shape.parentElement;
+  while (cur) {
+    const fill = cur.getAttribute('fill')?.trim().toLowerCase();
+    if (fill === 'none' || fill === 'transparent') {
+      return true;
+    }
+    if (cur === svg) {
+      break;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function findInheritedGroupStroke(
+  shape: Element,
+  svg: Element,
+  view: Pick<Window, 'getComputedStyle'>,
+  currentColor: RgbaColor | null,
+  opacityFactor: number,
+): SvgPaintChannelResult {
+  let cur = shape.parentElement;
+  while (cur && cur !== svg) {
+    const res = readSvgChannel(
+      cur,
+      view.getComputedStyle(cur),
+      'stroke',
+      currentColor,
+      opacityFactor,
+    );
+    if (res.kind !== 'empty') {
+      return res;
+    }
+    cur = cur.parentElement;
+  }
+  return { kind: 'empty' };
+}
+
+interface SvgRootPaint {
+  readonly svgOpacity: number;
+  readonly rawSvgColor: string;
+  readonly svgColor: RgbaColor | null;
+  readonly svgFillRes: SvgPaintChannelResult;
+  readonly svgStrokeRes: SvgPaintChannelResult;
+  readonly inheritedSvgFill: RgbaColor | null;
+  readonly inheritedSvgStroke: RgbaColor | null;
+}
+
+function readSvgChannel(
+  el: Element,
+  style: CSSStyleDeclaration,
+  prop: 'fill' | 'stroke',
+  currentColor: RgbaColor | null,
+  opacityScale: number,
+): SvgPaintChannelResult {
+  if (prop === 'stroke' && isExplicitZeroStroke(el, style)) {
+    return { kind: 'none', explicitAttr: false };
+  }
+  const channelOpacity =
+    prop === 'fill'
+      ? parseOpacityFactor(style.fillOpacity || el.getAttribute('fill-opacity'))
+      : parseOpacityFactor(style.strokeOpacity || el.getAttribute('stroke-opacity'));
+  return readSvgPaintChannel(el, style, prop, currentColor, opacityScale * channelOpacity);
+}
+
+function readSvgRootPaint(svg: Element, style: CSSStyleDeclaration): SvgRootPaint | null {
+  const svgOpacity = parseOpacityFactor(style.opacity);
+  if (svgOpacity < 0.3) {
+    return null;
+  }
+  const rawSvgColor = style.color;
+  const svgColor = parseCssColor(rawSvgColor);
+  const svgFillRes = readSvgChannel(svg, style, 'fill', svgColor, svgOpacity);
+  const svgStrokeRes = readSvgChannel(svg, style, 'stroke', svgColor, svgOpacity);
+
+  let inheritedSvgFill: RgbaColor | null = null;
+  if (svgFillRes.kind === 'paint') {
+    inheritedSvgFill = svgFillRes.color;
+  } else if (
+    svgFillRes.kind === 'empty' &&
+    svgStrokeRes.kind !== 'paint' &&
+    svgColor &&
+    svgColor.a * svgOpacity >= 0.3
+  ) {
+    inheritedSvgFill = applyAlphaFactor(svgColor, svgOpacity);
+  }
+  const inheritedSvgStroke = svgStrokeRes.kind === 'paint' ? svgStrokeRes.color : null;
+  return {
+    svgOpacity,
+    rawSvgColor,
+    svgColor,
+    svgFillRes,
+    svgStrokeRes,
+    inheritedSvgFill,
+    inheritedSvgStroke,
+  };
+}
+
 /**
- * True for compact high-contrast interactive CTA pills (e.g. "Follow", "Post")
+ * Inspects a compact `<svg>` element and returns its single neutral ink color
+ * and paint channels (`fill` / `stroke`) when it is a monochrome UI icon.
+ * Returns `null` for avatars, gradients, masks, multi-color graphics, chromatic
+ * brand/status icons, and large illustrations so they are never recolored.
+ */
+function inspectMonochromeSvgIcon(
+  svg: Element,
+  view: Pick<Window, 'getComputedStyle'>,
+  svgStyle?: CSSStyleDeclaration,
+  checkSize = true,
+  precollectedShapes?: readonly Element[],
+): MonochromeSvgIcon | null {
+  const shapes = precollectedShapes ?? collectIconShapes(svg);
+  if (!shapes) {
+    return null;
+  }
+  const style = svgStyle ?? view.getComputedStyle(svg);
+  if (checkSize && !isIconSized(svg, style)) {
+    return null;
+  }
+  const rootPaint = readSvgRootPaint(svg, style);
+  if (
+    !rootPaint ||
+    rootPaint.svgFillRes.kind === 'bail' ||
+    rootPaint.svgStrokeRes.kind === 'bail'
+  ) {
+    return null;
+  }
+  const {
+    svgOpacity,
+    rawSvgColor,
+    svgColor,
+    inheritedSvgFill,
+    inheritedSvgStroke: svgStrokeColor,
+  } = rootPaint;
+
+  let iconColor: RgbaColor | null = null;
+  let usesFill = false;
+  let usesChildStroke = false;
+  let usesSvgStroke = svgStrokeColor !== null;
+  let hasCssOnlyNoneFill = false;
+  let hasUnstrokedShape = false;
+
+  const recordPaint = (color: RgbaColor): boolean => {
+    if (!iconColor) {
+      if (!isNeutralColor(color, 0.045)) {
+        return false;
+      }
+      iconColor = color;
+      return true;
+    }
+    return sameRgbaApprox(iconColor, color, 12);
+  };
+
+  if (svgStrokeColor && !recordPaint(svgStrokeColor)) {
+    return null;
+  }
+
+  for (const shape of shapes) {
+    const shapeStyle = view.getComputedStyle(shape);
+    if (isStyleHidden(shapeStyle)) {
+      continue;
+    }
+    const shapeOpacity = svgOpacity * parseOpacityFactor(shapeStyle.opacity);
+    if (shapeOpacity < 0.05) {
+      continue;
+    }
+    const shapeColor =
+      shapeStyle.color === rawSvgColor ? svgColor : (parseCssColor(shapeStyle.color) ?? svgColor);
+
+    const fillRes = readSvgChannel(shape, shapeStyle, 'fill', shapeColor, shapeOpacity);
+    if (fillRes.kind === 'bail') {
+      return null;
+    }
+    let shapeFill: RgbaColor | null = null;
+    if (fillRes.kind === 'paint') {
+      shapeFill = fillRes.color;
+    } else if (fillRes.kind === 'none') {
+      if (!fillRes.explicitAttr && !hasNonPaintFillAncestor(shape, svg)) {
+        hasCssOnlyNoneFill = true;
+      }
+    } else if (!hasNonPaintFillAncestor(shape, svg)) {
+      shapeFill = inheritedSvgFill;
+    }
+
+    let strokeRes = readSvgChannel(shape, shapeStyle, 'stroke', shapeColor, shapeOpacity);
+    if (strokeRes.kind === 'empty') {
+      strokeRes = findInheritedGroupStroke(shape, svg, view, shapeColor, shapeOpacity);
+    }
+    if (strokeRes.kind === 'bail') {
+      return null;
+    }
+
+    if (shapeFill) {
+      usesFill = true;
+      if (!recordPaint(shapeFill)) {
+        return null;
+      }
+    }
+    if (strokeRes.kind === 'paint') {
+      if (strokeRes.hasAttr) {
+        usesChildStroke = true;
+      } else {
+        usesSvgStroke = true;
+      }
+      if (!recordPaint(strokeRes.color)) {
+        return null;
+      }
+    } else if (
+      (strokeRes.kind === 'none' && !strokeRes.explicitAttr) ||
+      (strokeRes.kind === 'empty' && svgStrokeColor === null)
+    ) {
+      hasUnstrokedShape = true;
+    }
+  }
+
+  // Avoid forcing blanket child fill/stroke on mixed icons whose non-painted shapes lack
+  // explicit `fill="none"` / `stroke="none"` attributes (e.g. CSS-hidden fill or spacer boxes).
+  if (!iconColor || (usesFill && hasCssOnlyNoneFill) || (usesSvgStroke && hasUnstrokedShape)) {
+    return null;
+  }
+  let strokeToken = '';
+  if (usesSvgStroke) {
+    strokeToken = 'S';
+  } else if (usesChildStroke) {
+    strokeToken = 's';
+  }
+  const mode = `${usesFill ? 'f' : ''}${strokeToken}` as SvgPaintMode | '';
+  return mode ? { color: iconColor, mode } : null;
+}
+
+/**
+ * True for compact high-contrast interactive CTA pills or icon buttons (e.g.
+ * "Follow", "Post", or Facebook's white-over-media Next/Previous photo circle)
  * whose intentional inverted polarity should be preserved rather than flattened.
  * When `hostScheme` is known, rejects buttons whose background matches the host's
  * native surface polarity (e.g. ordinary dark-mode `#16181c` buttons on dark X
@@ -128,20 +538,56 @@ export function isIntentionalInvertedPill(
   fg: RgbaColor | null,
   rect?: DOMRect,
   hostScheme?: ThemeColorScheme,
+  view?: Pick<Window, 'getComputedStyle'>,
 ): boolean {
-  const tag = el.localName;
-  const role = el.getAttribute('role');
-  if (tag !== 'button' && tag !== 'a' && role !== 'button') {
-    return false;
-  }
   if (hostScheme !== undefined && colorSchemeOf(bg) === hostScheme) {
     return false;
   }
-  if (fg && rgbaContrastRatio(fg, bg) >= 5.5) {
-    const box = rect ?? el.getBoundingClientRect();
-    if (box.width > 0 && box.height > 0 && box.height <= 64 && box.width <= 360) {
-      return true;
+  const tag = el.localName;
+  const isDirectControl = tag === 'button' || tag === 'a' || el.getAttribute('role') === 'button';
+  const hasText = hasDirectText(el);
+  if (!isDirectControl && el.childElementCount === 0 && !hasText) {
+    return false;
+  }
+  const control = isDirectControl ? el : el.closest(INTERACTIVE_CONTROL_SELECTOR);
+  if (!control) {
+    return false;
+  }
+  if (control.childElementCount > 0 && control.querySelector(BLOCK_CONTENT_SELECTOR) !== null) {
+    return false;
+  }
+  let box = rect;
+  const isCompactBox = (b: DOMRect): boolean =>
+    b.width > 0 && b.height > 0 && b.height <= 64 && b.width <= 360;
+  // Never let a large card-wrapping `<a>` exempt an arbitrary inner badge/strip.
+  if (
+    !isDirectControl &&
+    control.localName === 'a' &&
+    !isCompactBox(control.getBoundingClientRect())
+  ) {
+    return false;
+  }
+
+  let effectiveFg = fg;
+  if (!hasText) {
+    const svg = el.childElementCount > 0 ? el.querySelector('svg') : null;
+    if (svg) {
+      box ??= el.getBoundingClientRect();
+      if (!isCompactBox(box)) {
+        return false;
+      }
+      const resolvedView = view ?? el.ownerDocument?.defaultView ?? globalThis;
+      const icon = inspectMonochromeSvgIcon(svg, resolvedView);
+      if (icon) {
+        effectiveFg = icon.color;
+      }
+    } else if (!isDirectControl) {
+      return false;
     }
+  }
+  if (effectiveFg && rgbaContrastRatio(effectiveFg, bg) >= 5.5) {
+    box ??= el.getBoundingClientRect();
+    return isCompactBox(box);
   }
   return false;
 }
@@ -196,35 +642,157 @@ export function resolveEffectiveBackground(
   return backdrop;
 }
 
+type BrandSvgShapeMode = 'brand-f' | 'brand-s' | 'brand-fs';
+
+interface BrandSvgShapeHeal {
+  readonly el: Element;
+  readonly mode: BrandSvgShapeMode;
+}
+
+/**
+ * Inspects compact `<svg>` elements (including multi-color progress meters and
+ * spinners) for individual shapes whose computed `fill` or `stroke` matches a
+ * declared host brand hue and has not already been remapped to `palette.accent`.
+ */
+function inspectBrandSvgShapes(
+  svg: Element,
+  svgStyle: CSSStyleDeclaration,
+  view: Pick<Window, 'getComputedStyle'>,
+  brandOklch: readonly OklchColor[],
+  paletteAccentRgba: RgbaColor,
+  paletteAccentSoftRgba: RgbaColor,
+  shapes: readonly Element[],
+  hostScheme?: ThemeColorScheme,
+): BrandSvgShapeHeal[] | null {
+  if (brandOklch.length === 0) {
+    return null;
+  }
+  const rootPaint = readSvgRootPaint(svg, svgStyle);
+  if (!rootPaint) {
+    return null;
+  }
+  const { svgOpacity, rawSvgColor, svgColor, inheritedSvgFill, inheritedSvgStroke } = rootPaint;
+
+  const hits: BrandSvgShapeHeal[] = [];
+  for (const shape of shapes) {
+    const shapeStyle = view.getComputedStyle(shape);
+    if (isStyleHidden(shapeStyle)) {
+      continue;
+    }
+    if (svgOpacity * parseOpacityFactor(shapeStyle.opacity) < 0.05) {
+      continue;
+    }
+    const shapeColor =
+      shapeStyle.color === rawSvgColor ? svgColor : (parseCssColor(shapeStyle.color) ?? svgColor);
+    const fillRes = readSvgChannel(shape, shapeStyle, 'fill', shapeColor, 1);
+    let shapeFill: RgbaColor | null = null;
+    if (fillRes.kind === 'paint') {
+      shapeFill = fillRes.color;
+    } else if (fillRes.kind === 'empty' && !hasNonPaintFillAncestor(shape, svg)) {
+      shapeFill = inheritedSvgFill;
+    }
+
+    let strokeRes = readSvgChannel(shape, shapeStyle, 'stroke', shapeColor, 1);
+    if (strokeRes.kind === 'empty') {
+      strokeRes = findInheritedGroupStroke(shape, svg, view, shapeColor, 1);
+    }
+    let shapeStroke: RgbaColor | null = null;
+    if (strokeRes.kind === 'paint') {
+      shapeStroke = strokeRes.color;
+    } else if (strokeRes.kind === 'empty') {
+      shapeStroke = inheritedSvgStroke;
+    }
+
+    const fillBrand =
+      shapeFill !== null &&
+      matchUnmappedBrand(
+        shapeFill,
+        brandOklch,
+        paletteAccentRgba,
+        paletteAccentSoftRgba,
+        undefined,
+        hostScheme,
+      ) !== null;
+    const strokeBrand =
+      shapeStroke !== null &&
+      matchUnmappedBrand(
+        shapeStroke,
+        brandOklch,
+        paletteAccentRgba,
+        paletteAccentSoftRgba,
+        undefined,
+        hostScheme,
+      ) !== null;
+    if (fillBrand || strokeBrand) {
+      let mode: BrandSvgShapeMode = 'brand-s';
+      if (fillBrand && strokeBrand) {
+        mode = 'brand-fs';
+      } else if (fillBrand) {
+        mode = 'brand-f';
+      }
+      hits.push({ el: shape, mode });
+    }
+  }
+  return hits.length > 0 && isIconSized(svg, svgStyle) ? hits : null;
+}
+
 const WHITE_RGBA: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
 const DARK_RGBA: RgbaColor = { r: 17, g: 17, b: 17, a: 1 };
 
-function buildHealerCss(palette: ThemePalette): string {
+function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string, string>): string {
+  const accentSoft = softBrandAccent(palette);
+  const rules = [
+    `[${HEAL_BG_ATTR}="canvas"] { background-color: var(--fs-reveal-canvas, ${palette.background}) !important; }`,
+    `[${HEAL_BG_ATTR}="surface"] { background-color: ${palette.surface} !important; }`,
+    `[${HEAL_BG_ATTR}="surface-alt"] { background-color: ${palette.surfaceAlt} !important; }`,
+    `[${HEAL_BG_ATTR}="accent"] { background-color: ${palette.accent} !important; }`,
+    `[${HEAL_BG_ATTR}="accent-soft"] { background-color: ${accentSoft} !important; }`,
+    `[${HEAL_BG_ATTR}="inverted"] { background-color: ${palette.text} !important; border-color: ${palette.text} !important; color: ${palette.background} !important; --fs-heal-ink: ${palette.background}; }`,
+    `[${HEAL_FG_ATTR}="text"] { color: ${palette.text} !important; --fs-heal-ink: ${palette.text}; }`,
+    `[${HEAL_FG_ATTR}="muted"] { color: ${palette.textMuted} !important; --fs-heal-ink: ${palette.textMuted}; }`,
+    `[${HEAL_FG_ATTR}="accent"] { color: ${palette.accent} !important; --fs-heal-ink: ${palette.accent}; }`,
+    `[${HEAL_FG_ATTR}="inverted"] { color: ${palette.background} !important; --fs-heal-ink: ${palette.background}; }`,
+    `[${HEAL_FG_ATTR}="contrast-light"] { color: #ffffff !important; --fs-heal-ink: #ffffff; }`,
+    `[${HEAL_FG_ATTR}="contrast-dark"] { color: #111111 !important; --fs-heal-ink: #111111; }`,
+    `svg[${HEAL_FG_ATTR}][${HEAL_SVG_ATTR}*="f"]:not([fill="none" i], [fill="transparent" i]) { fill: var(--fs-heal-ink) !important; }`,
+    `svg[${HEAL_FG_ATTR}][${HEAL_SVG_ATTR}*="f"] :is(g, ${SVG_SHAPE_SELECTOR})[fill]:not([fill="none" i], [fill="transparent" i], ${SVG_NON_RENDERED_DESCENDANT}) { fill: var(--fs-heal-ink) !important; }`,
+    `svg[${HEAL_FG_ATTR}][${HEAL_SVG_ATTR}*="f"] :is(${SVG_SHAPE_SELECTOR}):not([fill="none" i], [fill="transparent" i], [fill="none" i] *, [fill="transparent" i] *, ${SVG_NON_RENDERED_DESCENDANT}) { fill: var(--fs-heal-ink) !important; }`,
+    `svg[${HEAL_FG_ATTR}][${HEAL_SVG_ATTR}*="S"] { stroke: var(--fs-heal-ink) !important; }`,
+    `svg[${HEAL_FG_ATTR}]:is([${HEAL_SVG_ATTR}*="s"], [${HEAL_SVG_ATTR}*="S"]) :is(g, ${SVG_SHAPE_SELECTOR})[stroke]:not([stroke="none" i], [stroke="transparent" i], ${SVG_NON_RENDERED_DESCENDANT}) { stroke: var(--fs-heal-ink) !important; }`,
+    `svg[${HEAL_FG_ATTR}][${HEAL_SVG_ATTR}="S"] :is(${SVG_SHAPE_SELECTOR}):not([stroke="none" i], [stroke="transparent" i], ${SVG_NON_RENDERED_DESCENDANT}) { stroke: var(--fs-heal-ink) !important; }`,
+    `[${HEAL_SVG_ATTR}="brand-f"] { fill: ${palette.accent} !important; }`,
+    `[${HEAL_SVG_ATTR}="brand-s"] { stroke: ${palette.accent} !important; }`,
+    `[${HEAL_SVG_ATTR}="brand-fs"] { fill: ${palette.accent} !important; stroke: ${palette.accent} !important; }`,
+    `[${HEAL_BORDER_ATTR}="1"] { border-color: ${palette.border} !important; }`,
+    `[${HEAL_BORDER_ATTR}="accent"] { border-color: ${palette.accent} !important; }`,
+    `[${HEAL_BORDER_ATTR}="outline-accent"] { outline-color: ${palette.accent} !important; }`,
+    `[${HEAL_BORDER_ATTR}="accent-both"] { border-color: ${palette.accent} !important; outline-color: ${palette.accent} !important; }`,
+  ];
+  if (dynamicRings) {
+    for (const [shadow, token] of dynamicRings) {
+      if (isSafeBoxShadowValue(shadow)) {
+        rules.push(`[${HEAL_RING_ATTR}="${token}"] { box-shadow: ${shadow} !important; }`);
+      }
+    }
+  }
   // Single clean attribute selectors inside `@layer fs-healer` strictly outrank
   // `fs-finish`, `fs-reveal`, `fs-mapping`, and `fs-adaptive` without specificity hacks.
-  return withThemeLayerOrder([
-    wrapThemeLayer(
-      'fs-healer',
-      [
-        `[${HEAL_BG_ATTR}="surface"] { background-color: ${palette.surface} !important; }`,
-        `[${HEAL_BG_ATTR}="surface-alt"] { background-color: ${palette.surfaceAlt} !important; }`,
-        `[${HEAL_FG_ATTR}="text"] { color: ${palette.text} !important; }`,
-        `[${HEAL_FG_ATTR}="muted"] { color: ${palette.textMuted} !important; }`,
-        `[${HEAL_FG_ATTR}="contrast-light"] { color: #ffffff !important; }`,
-        `[${HEAL_FG_ATTR}="contrast-dark"] { color: #111111 !important; }`,
-        `[${HEAL_BORDER_ATTR}="1"] { border-color: ${palette.border} !important; }`,
-      ].join('\n'),
-    ),
-  ]);
+  return withThemeLayerOrder([wrapThemeLayer('fs-healer', rules.join('\n'))]);
 }
 
-type HealFgRole = 'muted' | 'text' | 'contrast-light' | 'contrast-dark';
+type HealBgRole = 'canvas' | 'surface' | 'surface-alt' | 'accent' | 'accent-soft' | 'inverted';
+type HealFgRole = 'muted' | 'text' | 'accent' | 'inverted' | 'contrast-light' | 'contrast-dark';
+type HealBorderRole = '1' | 'accent' | 'outline-accent' | 'accent-both';
 
 interface PlannedHeal {
   readonly el: Element;
-  readonly bgRole?: 'surface' | 'surface-alt';
+  readonly bgRole?: HealBgRole;
   readonly fgRole?: HealFgRole;
-  readonly border?: boolean;
+  readonly svgMode?: SvgPaintMode;
+  readonly brandSvgShapes?: readonly BrandSvgShapeHeal[];
+  readonly borderRole?: HealBorderRole;
+  readonly ringShadow?: string;
+  readonly clear?: boolean;
 }
 
 /**
@@ -237,21 +805,52 @@ export function createThemeHealer(
 ): ThemeHealer {
   const scope = parentScope.child();
   const healedElements = new Set<Element>();
+  // Targets that have been brand-healed remain watched while connected so
+  // interactive controls (toggle switches, tabs, meters) heal cleanly across
+  // ON -> OFF -> ON round-trip transitions without leaking detached nodes.
+  const brandWatchedElements = new Set<Element>();
+  let watchedBrandNodes = new WeakSet<Element>();
+  const watchedControlToTargets = new Map<Element, Set<Element>>();
+  const brandRecheckQueue = new Set<Element>();
   const pendingQueue = new Set<Element>();
+  const dynamicRings = new Map<string, string>();
   const mediaSelector = options.mediaPreserveSelectors?.join(', ') ?? '';
   const shellSelectors = options.transparentShellSelectors ?? [];
+  const brandOklch = parseBrandColorsOklch(options.brandColors);
 
   let activePalette: ThemePalette | null = null;
   let activeHostScheme: ThemeColorScheme | undefined;
   let backdropActive = false;
   let paletteBgRgba: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
-  let paletteSurfaceRgba: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
-  let paletteSurfaceAltRgba: RgbaColor = { r: 245, g: 245, b: 245, a: 1 };
   let paletteTextRgba: RgbaColor = { r: 0, g: 0, b: 0, a: 1 };
   let paletteMutedRgba: RgbaColor = { r: 100, g: 100, b: 100, a: 1 };
-  let removeStyle: (() => void) | undefined;
+  let bgRoleRgba: Record<HealBgRole, RgbaColor> = {
+    canvas: { r: 255, g: 255, b: 255, a: 1 },
+    surface: { r: 255, g: 255, b: 255, a: 1 },
+    'surface-alt': { r: 245, g: 245, b: 245, a: 1 },
+    accent: { r: 59, g: 130, b: 246, a: 1 },
+    'accent-soft': { r: 147, g: 197, b: 253, a: 1 },
+    inverted: { r: 0, g: 0, b: 0, a: 1 },
+  };
+  let styleScope: Scope | undefined;
+  let brandAttrObserver: MutationObserver | undefined;
+  let brandRecheckTimer: ReturnType<typeof setTimeout> | undefined;
   let scheduledHandle: { readonly kind: 'idle' | 'timeout'; readonly id: number } | undefined;
   let disposed = false;
+
+  const syncHealerStyle = (): void => {
+    styleScope?.dispose();
+    styleScope = undefined;
+    if (!activePalette || disposed) {
+      return;
+    }
+    const nextScope = scope.child();
+    styleScope = nextScope;
+    addStyleAcrossRoots(nextScope, HEALER_STYLE_ID, buildHealerCss(activePalette, dynamicRings), {
+      doc: env.doc,
+      env,
+    });
+  };
 
   const isTransparentShell = (el: Element): boolean => {
     if (!backdropActive) {
@@ -276,7 +875,11 @@ export function createThemeHealer(
   };
 
   const isSelfExcluded = (el: Element): boolean => {
-    if (el.namespaceURI === SVG_NS || HEAL_SKIP_TAGS.has(el.localName) || isOwnUiElement(el)) {
+    if (
+      (el.namespaceURI === SVG_NS && el.localName !== 'svg') ||
+      HEAL_SKIP_TAGS.has(el.localName) ||
+      isOwnUiElement(el)
+    ) {
       return true;
     }
     if (mediaSelector) {
@@ -310,16 +913,53 @@ export function createThemeHealer(
   const clearElementHeal = (el: Element): void => {
     el.removeAttribute(HEAL_BG_ATTR);
     el.removeAttribute(HEAL_FG_ATTR);
+    el.removeAttribute(HEAL_SVG_ATTR);
     el.removeAttribute(HEAL_BORDER_ATTR);
+    el.removeAttribute(HEAL_RING_ATTR);
+  };
+
+  const resetBrandObserver = (): void => {
+    brandAttrObserver?.disconnect();
+    brandAttrObserver = undefined;
+    watchedBrandNodes = new WeakSet<Element>();
+    watchedControlToTargets.clear();
+    brandRecheckQueue.clear();
+    if (brandRecheckTimer !== undefined) {
+      clearTimeout(brandRecheckTimer);
+      brandRecheckTimer = undefined;
+    }
   };
 
   const pruneHealed = (): void => {
-    if (healedElements.size < MAX_HEALED_BEFORE_PRUNE) {
+    if (
+      healedElements.size < MAX_HEALED_BEFORE_PRUNE &&
+      brandWatchedElements.size < MAX_HEALED_BEFORE_PRUNE &&
+      watchedControlToTargets.size < MAX_HEALED_BEFORE_PRUNE
+    ) {
       return;
     }
     for (const el of healedElements) {
       if (!el.isConnected) {
         healedElements.delete(el);
+      }
+    }
+    for (const el of brandWatchedElements) {
+      if (!el.isConnected) {
+        brandWatchedElements.delete(el);
+      }
+    }
+    for (const [control, targets] of watchedControlToTargets) {
+      if (!control.isConnected) {
+        watchedControlToTargets.delete(control);
+        continue;
+      }
+      for (const target of targets) {
+        if (!target.isConnected || !brandWatchedElements.has(target)) {
+          targets.delete(target);
+        }
+      }
+      if (targets.size === 0) {
+        watchedControlToTargets.delete(control);
       }
     }
   };
@@ -329,7 +969,10 @@ export function createThemeHealer(
       clearElementHeal(el);
     }
     healedElements.clear();
+    brandWatchedElements.clear();
+    dynamicRings.clear();
     pendingQueue.clear();
+    resetBrandObserver();
   };
 
   const cancelScheduled = (): void => {
@@ -342,6 +985,114 @@ export function createThemeHealer(
       clearTimeout(scheduledHandle.id);
     }
     scheduledHandle = undefined;
+  };
+
+  const pickContrastingFgRole = (
+    fg: RgbaColor,
+    effectiveBg: RgbaColor,
+    minRatio: number,
+  ): HealFgRole | undefined => {
+    const ratio = rgbaContrastRatio(fg, effectiveBg);
+    if (ratio >= minRatio) {
+      return undefined;
+    }
+    const fgOklch = rgbToOklch(fg);
+    const isNeutral = isNeutralColor(fg, 0.045, fgOklch);
+    const wasMuted = isNeutral && fgOklch.L > 0.3 && fgOklch.L < 0.72;
+    const mutedRatio = rgbaContrastRatio(paletteMutedRgba, effectiveBg);
+    const textRatio = rgbaContrastRatio(paletteTextRgba, effectiveBg);
+    if (wasMuted && mutedRatio >= minRatio) {
+      return 'muted';
+    }
+    if (textRatio >= minRatio) {
+      return 'text';
+    }
+    // When even `palette.text` fails WCAG AA against this backdrop (e.g. a
+    // high-chroma custom theme or chromatic link collision), fall back to
+    // crisp `#ffffff` or `#111111` — whichever maximizes readability.
+    const whiteRatio = rgbaContrastRatio(WHITE_RGBA, effectiveBg);
+    const darkRatio = rgbaContrastRatio(DARK_RGBA, effectiveBg);
+    const bestFallbackRole: HealFgRole =
+      whiteRatio >= darkRatio ? 'contrast-light' : 'contrast-dark';
+    const bestFallbackRatio = Math.max(whiteRatio, darkRatio);
+    if (bestFallbackRatio > ratio + 0.5) {
+      return bestFallbackRole;
+    }
+    return textRatio > ratio + 0.5 ? 'text' : undefined;
+  };
+
+  const isAlreadyActiveAccent = (col: RgbaColor): boolean =>
+    sameRgbaApprox(col, bgRoleRgba.accent, 12) ||
+    sameRgbaApprox(col, bgRoleRgba['accent-soft'], 12);
+
+  const matchBrand = (col: RgbaColor, oklch?: OklchColor) =>
+    matchUnmappedBrand(
+      col,
+      brandOklch,
+      bgRoleRgba.accent,
+      bgRoleRgba['accent-soft'],
+      oklch,
+      activeHostScheme,
+    );
+
+  const resolveBorderRole = (
+    style: CSSStyleDeclaration,
+    colorScheme: ThemeColorScheme,
+  ): HealBorderRole | undefined => {
+    let hasNeutralBorder = false;
+    let hasBrandBorder = false;
+    let lastColorStr = '';
+    for (const [widthProp, colorProp] of BORDER_SIDES) {
+      const rawWidth = style[widthProp];
+      if (!rawWidth || rawWidth === '0px' || Number.parseFloat(rawWidth) <= 0) {
+        continue;
+      }
+      const rawColor = style[colorProp];
+      if (!rawColor || rawColor === lastColorStr) {
+        continue;
+      }
+      lastColorStr = rawColor;
+      const borderCol = parseCssColor(rawColor);
+      if (!borderCol) {
+        continue;
+      }
+      const borderOklch = rgbToOklch(borderCol);
+      if (borderCol.a >= 0.35 && matchBrand(borderCol, borderOklch)) {
+        hasBrandBorder = true;
+        break;
+      }
+      if (
+        !hasNeutralBorder &&
+        !isAlreadyActiveAccent(borderCol) &&
+        isOppositePolarityNeutral(borderCol, colorScheme, borderOklch)
+      ) {
+        hasNeutralBorder = true;
+      }
+    }
+
+    let hasBrandOutline = false;
+    if (
+      brandOklch.length > 0 &&
+      style.outlineStyle !== 'none' &&
+      style.outlineWidth !== '0px' &&
+      Number.parseFloat(style.outlineWidth || '0') > 0
+    ) {
+      const outlineCol = parseCssColor(style.outlineColor);
+      if (outlineCol && outlineCol.a >= 0.35 && matchBrand(outlineCol)) {
+        hasBrandOutline = true;
+      }
+    }
+
+    if (hasBrandBorder && hasBrandOutline) {
+      return 'accent-both';
+    }
+    if (hasBrandBorder) {
+      return 'accent';
+    }
+    if (hasBrandOutline) {
+      return 'outline-accent';
+    }
+    return hasNeutralBorder ? '1' : undefined;
   };
 
   // Pure read phase: computes needed attribute writes without mutating the DOM.
@@ -363,123 +1114,424 @@ export function createThemeHealer(
       return null;
     }
 
+    // `<svg>` icons & compact brand-colored meters/spinners: never touch backgrounds/borders
+    // or disabled controls.
+    if (el.localName === 'svg') {
+      if (el.hasAttribute(HEAL_SVG_ATTR)) {
+        // Strip stale SVG heal if the enclosing control became disabled.
+        return el.closest(DISABLED_CONTROL_SELECTOR) ? { el, clear: true } : null;
+      }
+      const shapes = collectIconShapes(el);
+      if (!shapes) {
+        return null;
+      }
+      const icon = inspectMonochromeSvgIcon(el, view, style, false, shapes);
+      if (icon) {
+        const parent = parentAcrossShadows(el);
+        const effectiveBg = parent
+          ? resolveEffectiveBackground(parent, view, paletteBgRgba, bgCache)
+          : paletteBgRgba;
+        const fgRole = pickContrastingFgRole(icon.color, effectiveBg, MIN_ICON_CONTRAST);
+        if (!fgRole || el.closest(DISABLED_CONTROL_SELECTOR) || !isIconSized(el, style)) {
+          return null;
+        }
+        return { el, fgRole, svgMode: icon.mode };
+      }
+      if (brandOklch.length > 0 && !el.closest(DISABLED_CONTROL_SELECTOR)) {
+        const brandSvgShapes = inspectBrandSvgShapes(
+          el,
+          style,
+          view,
+          brandOklch,
+          bgRoleRgba.accent,
+          bgRoleRgba['accent-soft'],
+          shapes,
+          activeHostScheme,
+        );
+        if (brandSvgShapes) {
+          return { el, brandSvgShapes };
+        }
+      }
+      return null;
+    }
+
     const bg = parseCssColor(style.backgroundColor);
     const fg = parseCssColor(style.color);
 
     const existingBgRole = el.getAttribute(HEAL_BG_ATTR);
-    let bgRole: 'surface' | 'surface-alt' | undefined;
-    if (
-      bg &&
-      !isTransparentShell(el) &&
-      isOppositePolarityNeutral(bg, palette.colorScheme) &&
-      !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme)
-    ) {
-      const role = el.getAttribute('role') ?? '';
-      const desiredBgRole =
-        INPUT_TAGS.has(el.localName) || role === 'searchbox' || role === 'combobox'
-          ? 'surface-alt'
-          : 'surface';
+    let bgRole: HealBgRole | undefined;
+    if (bg && bg.a >= 0.35 && !isTransparentShell(el)) {
+      const bgOklch = rgbToOklch(bg);
+      let desiredBgRole: HealBgRole | undefined;
+      const alreadyInvertedHeal =
+        existingBgRole === 'inverted' && sameRgbaApprox(bg, bgRoleRgba.inverted, 2);
+      const alreadyMappedInvertedPill =
+        !alreadyInvertedHeal &&
+        activeHostScheme !== undefined &&
+        activeHostScheme !== palette.colorScheme &&
+        sameRgbaApprox(bg, bgRoleRgba.inverted, 2) &&
+        fg !== null &&
+        sameRgbaApprox(fg, paletteBgRgba, 2) &&
+        isIntentionalInvertedPill(el, bg, fg, undefined, undefined, view);
+      if (alreadyInvertedHeal || alreadyMappedInvertedPill) {
+        desiredBgRole = alreadyInvertedHeal ? 'inverted' : undefined;
+      } else if (
+        !isAlreadyActiveAccent(bg) &&
+        isOppositePolarityNeutral(bg, palette.colorScheme, bgOklch) &&
+        !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view)
+      ) {
+        const role = el.getAttribute('role') ?? '';
+        desiredBgRole =
+          INPUT_TAGS.has(el.localName) || role === 'searchbox' || role === 'combobox'
+            ? 'surface-alt'
+            : 'surface';
+      } else if (
+        activeHostScheme !== undefined &&
+        activeHostScheme !== palette.colorScheme &&
+        bg.a >= 0.95 &&
+        !isAlreadyActiveAccent(bg) &&
+        isNeutralColor(bg, 0.045, bgOklch) &&
+        colorSchemeOf(bg, bgOklch) !== activeHostScheme &&
+        !sameRgbaApprox(bg, bgRoleRgba.inverted, 12) &&
+        isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view)
+      ) {
+        // Skip buttons already painted in the active theme's normal surface + text tokens
+        // unless an inline style explicitly declares a raw opposite-of-host inverted fill.
+        const inlineBgRaw = el instanceof HTMLElement ? el.style.backgroundColor : '';
+        const inlineBg = inlineBgRaw ? parseCssColor(inlineBgRaw) : null;
+        const hasRawInvertedInlineBg =
+          inlineBg !== null &&
+          inlineBg.a >= 0.95 &&
+          isNeutralColor(inlineBg, 0.045) &&
+          colorSchemeOf(inlineBg) !== activeHostScheme;
+        const isAlreadyPaletteSurface =
+          (sameRgbaApprox(bg, bgRoleRgba.canvas, 6) ||
+            sameRgbaApprox(bg, bgRoleRgba.surface, 6) ||
+            sameRgbaApprox(bg, bgRoleRgba['surface-alt'], 6)) &&
+          (!fg ||
+            sameRgbaApprox(fg, paletteTextRgba, 6) ||
+            sameRgbaApprox(fg, paletteMutedRgba, 6));
+        if (hasRawInvertedInlineBg || !isAlreadyPaletteSurface) {
+          // Cross-polarity inverted CTA pills (e.g. dark-host white Follow/Post buttons under a
+          // light theme) remap to `(palette.text, palette.background)` so they never blend into canvas.
+          desiredBgRole = 'inverted';
+        }
+      } else {
+        const brandBg = matchBrand(bg, bgOklch);
+        if (brandBg) {
+          desiredBgRole = brandBg === 'soft' ? 'accent-soft' : 'accent';
+        } else if (
+          activeHostScheme !== undefined &&
+          activeHostScheme === palette.colorScheme &&
+          bg.a >= 0.95 &&
+          el.hasAttribute('style') &&
+          isNeutralColor(bg, 0.045, bgOklch) &&
+          !sameRgbaApprox(bg, bgRoleRgba.canvas, 10) &&
+          !sameRgbaApprox(bg, bgRoleRgba.surface, 10) &&
+          !sameRgbaApprox(bg, bgRoleRgba['surface-alt'], 10)
+        ) {
+          // Same-polarity inline neutral surfaces (e.g. raw `#000` / `#fff` inline styles under a
+          // tinted theme) remap via `mapHostNeutralToPalette` without touching themed elements.
+          const mapped = mapHostNeutralToPalette(
+            bg,
+            activeHostScheme,
+            'background',
+            palette,
+            bgOklch,
+          );
+          if (mapped === palette.background) {
+            desiredBgRole = 'canvas';
+          } else if (mapped === palette.surface) {
+            desiredBgRole = 'surface';
+          } else if (mapped === palette.surfaceAlt) {
+            desiredBgRole = 'surface-alt';
+          }
+        }
+      }
       // Only treat as a pending background change when not already stamped with the
       // same role; if the role is already present yet the computed background is still
       // opposite-polarity (e.g. inline `!important`), leave `plannedBg` unset so text
       // contrast resolves against the true computed backdrop.
-      if (desiredBgRole !== existingBgRole) {
+      if (desiredBgRole && desiredBgRole !== existingBgRole) {
         bgRole = desiredBgRole;
       }
     }
 
-    // Seed `bgCache` with the newly planned healed background immediately so descendant
-    // text nodes inspected in the same pre-order pass compute contrast against the
-    // post-heal surface rather than the stale pre-heal dark/light container.
-    let plannedBg: RgbaColor | undefined;
-    if (bgRole === 'surface-alt') {
-      plannedBg = paletteSurfaceAltRgba;
+    // Seed `bgCache` with the newly planned healed background (or opaque unhealed bg)
+    // immediately so descendant text and icon nodes inspected in the same pre-order
+    // pass resolve their backdrop in O(1) without re-reading `getComputedStyle(el)`.
+    const plannedBg = bgRole ? bgRoleRgba[bgRole] : undefined;
+    if (plannedBg) {
       bgCache.set(el, plannedBg);
-    } else if (bgRole === 'surface') {
-      plannedBg = paletteSurfaceRgba;
-      bgCache.set(el, plannedBg);
+    } else if (bg && bg.a >= 0.99) {
+      bgCache.set(el, bg);
     }
 
     let fgRole: HealFgRole | undefined;
     if (fg && fg.a >= 0.3 && (INPUT_TAGS.has(el.localName) || hasDirectText(el))) {
-      const effectiveBg = plannedBg ?? resolveEffectiveBackground(el, view, paletteBgRgba, bgCache);
-      const ratio = rgbaContrastRatio(fg, effectiveBg);
-      const fontSize = Number.parseFloat(style.fontSize || '14');
-      const fontWeight = Number.parseInt(style.fontWeight || '400', 10);
-      const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
-      const minRatio = isLarge ? 3.0 : 4.5;
-      if (ratio < minRatio) {
-        const fgOklch = rgbToOklch(fg);
-        const isNeutral = isNeutralColor(fg, 0.045, fgOklch);
-        const wasMuted = isNeutral && fgOklch.L > 0.3 && fgOklch.L < 0.72;
-        const mutedRatio = rgbaContrastRatio(paletteMutedRgba, effectiveBg);
-        const textRatio = rgbaContrastRatio(paletteTextRgba, effectiveBg);
-        if (wasMuted && mutedRatio >= minRatio) {
-          fgRole = 'muted';
-        } else if (textRatio >= minRatio) {
-          fgRole = 'text';
-        } else {
-          // When even `palette.text` fails WCAG AA against this backdrop (e.g. a
-          // high-chroma custom theme or chromatic link collision), fall back to
-          // crisp `#ffffff` or `#111111` — whichever maximizes readability.
-          const whiteRatio = rgbaContrastRatio(WHITE_RGBA, effectiveBg);
-          const darkRatio = rgbaContrastRatio(DARK_RGBA, effectiveBg);
-          const bestFallbackRole: HealFgRole =
-            whiteRatio >= darkRatio ? 'contrast-light' : 'contrast-dark';
-          const bestFallbackRatio = Math.max(whiteRatio, darkRatio);
-          if (bestFallbackRatio > ratio + 0.5) {
-            fgRole = bestFallbackRole;
-          } else if (textRatio > ratio + 0.5) {
-            fgRole = 'text';
-          }
-        }
+      let effectiveBg: RgbaColor;
+      if (plannedBg) {
+        effectiveBg = plannedBg;
+      } else if (bg && bg.a >= 0.99) {
+        effectiveBg = bg;
+      } else {
+        const parent = parentAcrossShadows(el);
+        const parentBg = parent
+          ? resolveEffectiveBackground(parent, view, paletteBgRgba, bgCache)
+          : paletteBgRgba;
+        effectiveBg = bg && bg.a > 0.005 ? compositeOver(bg, parentBg) : parentBg;
+        bgCache.set(el, effectiveBg);
+      }
+      if (matchBrand(fg)) {
+        fgRole =
+          rgbaContrastRatio(bgRoleRgba.accent, effectiveBg) >= 3.0
+            ? 'accent'
+            : pickContrastingFgRole(bgRoleRgba.accent, effectiveBg, minTextContrastForStyle(style));
+      } else {
+        fgRole = pickContrastingFgRole(fg, effectiveBg, minTextContrastForStyle(style));
       }
     }
 
-    let border = false;
-    for (const [widthProp, colorProp] of BORDER_SIDES) {
-      if (Number.parseFloat(style[widthProp] || '0') <= 0) {
-        continue;
-      }
-      const borderCol = parseCssColor(style[colorProp]);
-      if (borderCol && isOppositePolarityNeutral(borderCol, palette.colorScheme)) {
-        border = true;
-        break;
-      }
-    }
+    const borderRole = resolveBorderRole(style, palette.colorScheme);
+    const ringShadow =
+      brandOklch.length > 0 && style.boxShadow && style.boxShadow !== 'none'
+        ? (remapBrandBoxShadow(
+            style.boxShadow,
+            brandOklch,
+            palette,
+            bgRoleRgba.accent,
+            bgRoleRgba['accent-soft'],
+            activeHostScheme,
+          ) ?? undefined)
+        : undefined;
 
-    if (!bgRole && !fgRole && !border) {
+    if (!bgRole && !fgRole && !borderRole && !ringShadow) {
       return null;
     }
     return {
       el,
       ...(bgRole ? { bgRole } : {}),
       ...(fgRole ? { fgRole } : {}),
-      ...(border ? { border } : {}),
+      ...(borderRole ? { borderRole } : {}),
+      ...(ringShadow ? { ringShadow } : {}),
     };
+  };
+
+  // Two-pass re-check: clear all queued targets (plus any contrast-healed descendants of
+  // bg-healed containers) first so multi-shape SVGs, toggled controls, and nested labels
+  // read clean unhealed host styles in one batched pre-order pass (zero layout thrash).
+  const flushBrandRecheck = (): void => {
+    brandRecheckTimer = undefined;
+    if (!activePalette || disposed || brandRecheckQueue.size === 0) {
+      brandRecheckQueue.clear();
+      return;
+    }
+    const targets = [...brandRecheckQueue];
+    brandRecheckQueue.clear();
+    const toPlan = new Set<Element>();
+    const descendantRechecks = new Set<Element>();
+
+    for (const target of targets) {
+      healedElements.delete(target);
+      if (!target.isConnected) {
+        brandWatchedElements.delete(target);
+        continue;
+      }
+      const hadBgHeal = target.hasAttribute(HEAL_BG_ATTR);
+      clearElementHeal(target);
+      if (target.namespaceURI === SVG_NS && target.localName !== 'svg') {
+        const ownerSvg = target.closest('svg');
+        if (ownerSvg) {
+          toPlan.add(ownerSvg);
+        }
+      } else {
+        toPlan.add(target);
+        if (hadBgHeal && target.childElementCount > 0) {
+          for (const child of target.querySelectorAll(`[${HEAL_FG_ATTR}], [${HEAL_SVG_ATTR}]`)) {
+            clearElementHeal(child);
+            healedElements.delete(child);
+            descendantRechecks.add(child);
+          }
+        }
+      }
+    }
+    if (toPlan.size === 0 && descendantRechecks.size === 0) {
+      return;
+    }
+    const bgCache = new Map<Element, RgbaColor>();
+    const plans: PlannedHeal[] = [];
+    for (const node of toPlan) {
+      const plan = planElementHeal(node, bgCache, true);
+      if (plan) {
+        plans.push(plan);
+      }
+    }
+    for (const child of descendantRechecks) {
+      if (!toPlan.has(child)) {
+        const plan = planElementHeal(child, bgCache, true);
+        if (plan) {
+          plans.push(plan);
+        }
+      }
+    }
+    if (plans.length > 0) {
+      applyPlans(plans);
+    }
+  };
+
+  const scheduleBrandRecheck = (target: Element): void => {
+    if (!activePalette || disposed) {
+      return;
+    }
+    brandRecheckQueue.add(target);
+    if (brandRecheckTimer === undefined) {
+      brandRecheckTimer = setTimeout(flushBrandRecheck, 0);
+    }
+  };
+
+  const observeBrandNode = (node: Element): void => {
+    if (!brandAttrObserver || watchedBrandNodes.has(node)) {
+      return;
+    }
+    watchedBrandNodes.add(node);
+    brandAttrObserver.observe(node, { attributes: true, attributeFilter: BRAND_RECHECK_ATTRS });
+  };
+
+  const linkBrandAnchor = (anchor: Element | null, target: Element): void => {
+    if (!anchor || anchor === target) {
+      return;
+    }
+    let set = watchedControlToTargets.get(anchor);
+    if (!set) {
+      set = new Set();
+      watchedControlToTargets.set(anchor, set);
+    }
+    set.add(target);
+    observeBrandNode(anchor);
+  };
+
+  const watchBrandElement = (target: Element): void => {
+    brandWatchedElements.add(target);
+    if (typeof MutationObserver !== 'function') {
+      return;
+    }
+    if (!brandAttrObserver) {
+      brandAttrObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          if (record.target.nodeType !== Node.ELEMENT_NODE) {
+            continue;
+          }
+          const el = record.target as Element;
+          if (el.isConnected && brandWatchedElements.has(el)) {
+            scheduleBrandRecheck(el);
+          }
+          const controlled = watchedControlToTargets.get(el);
+          if (controlled) {
+            for (const dependent of controlled) {
+              if (dependent.isConnected && brandWatchedElements.has(dependent)) {
+                scheduleBrandRecheck(dependent);
+              }
+            }
+          }
+        }
+      });
+    }
+    observeBrandNode(target);
+    if (target.namespaceURI === SVG_NS && target.localName !== 'svg') {
+      linkBrandAnchor(target.closest('svg'), target);
+    }
+    linkBrandAnchor(target.closest(BRAND_CONTROL_SELECTOR), target);
+  };
+
+  const internRingToken = (
+    shadow: string,
+  ): { readonly token: string; readonly added: boolean } | null => {
+    if (!isSafeBoxShadowValue(shadow)) {
+      return null;
+    }
+    const existing = dynamicRings.get(shadow);
+    if (existing) {
+      return { token: existing, added: false };
+    }
+    if (dynamicRings.size >= MAX_DYNAMIC_RINGS) {
+      return null;
+    }
+    const token = `r${dynamicRings.size}`;
+    dynamicRings.set(shadow, token);
+    return { token, added: true };
   };
 
   // Batched write phase: applies all planned attribute updates in one sweep (zero layout thrash).
   const applyPlans = (plans: readonly PlannedHeal[]): number => {
     let applied = 0;
+    let ringSheetDirty = false;
     for (const plan of plans) {
+      if (plan.clear) {
+        clearElementHeal(plan.el);
+        healedElements.delete(plan.el);
+        continue;
+      }
+      if (plan.brandSvgShapes) {
+        for (const shapeHeal of plan.brandSvgShapes) {
+          if (shapeHeal.el.getAttribute(HEAL_SVG_ATTR) !== shapeHeal.mode) {
+            shapeHeal.el.setAttribute(HEAL_SVG_ATTR, shapeHeal.mode);
+            healedElements.add(shapeHeal.el);
+            watchBrandElement(shapeHeal.el);
+            applied++;
+          }
+        }
+        continue;
+      }
       let touched = false;
+      let isBrandHeal = false;
       if (plan.bgRole && plan.el.getAttribute(HEAL_BG_ATTR) !== plan.bgRole) {
         plan.el.setAttribute(HEAL_BG_ATTR, plan.bgRole);
         touched = true;
+        if (plan.bgRole === 'accent' || plan.bgRole === 'accent-soft') {
+          isBrandHeal = true;
+        }
       }
       if (plan.fgRole && plan.el.getAttribute(HEAL_FG_ATTR) !== plan.fgRole) {
         plan.el.setAttribute(HEAL_FG_ATTR, plan.fgRole);
         touched = true;
+        if (plan.fgRole === 'accent') {
+          isBrandHeal = true;
+        }
       }
-      if (plan.border && plan.el.getAttribute(HEAL_BORDER_ATTR) !== '1') {
-        plan.el.setAttribute(HEAL_BORDER_ATTR, '1');
+      if (plan.svgMode && plan.el.getAttribute(HEAL_SVG_ATTR) !== plan.svgMode) {
+        plan.el.setAttribute(HEAL_SVG_ATTR, plan.svgMode);
         touched = true;
+      }
+      if (plan.borderRole && plan.el.getAttribute(HEAL_BORDER_ATTR) !== plan.borderRole) {
+        plan.el.setAttribute(HEAL_BORDER_ATTR, plan.borderRole);
+        touched = true;
+        if (plan.borderRole !== '1') {
+          isBrandHeal = true;
+        }
+      }
+      if (plan.ringShadow) {
+        const interned = internRingToken(plan.ringShadow);
+        if (interned) {
+          if (interned.added) {
+            ringSheetDirty = true;
+          }
+          if (plan.el.getAttribute(HEAL_RING_ATTR) !== interned.token) {
+            plan.el.setAttribute(HEAL_RING_ATTR, interned.token);
+            touched = true;
+            isBrandHeal = true;
+          }
+        }
       }
       if (touched) {
         healedElements.add(plan.el);
+        if (isBrandHeal) {
+          watchBrandElement(plan.el);
+        }
         applied++;
       }
+    }
+    if (ringSheetDirty) {
+      syncHealerStyle();
     }
     pruneHealed();
     return applied;
@@ -518,6 +1570,9 @@ export function createThemeHealer(
           if (!pendingQueue.has(el)) {
             pendingQueue.add(el);
             added++;
+          }
+          if (el.localName === 'svg') {
+            return;
           }
           if (el.shadowRoot && !visitedShadows?.has(el.shadowRoot)) {
             visit(el.shadowRoot);
@@ -681,6 +1736,9 @@ export function createThemeHealer(
           if (plan) {
             plans.push(plan);
           }
+          if (el.localName === 'svg') {
+            return;
+          }
           if (el.shadowRoot && !visitedShadows.has(el.shadowRoot)) {
             visitedShadows.add(el.shadowRoot);
             walkAndPlan(el.shadowRoot);
@@ -708,8 +1766,8 @@ export function createThemeHealer(
   scope.add(() => {
     disposed = true;
     cancelScheduled();
-    removeStyle?.();
-    removeStyle = undefined;
+    styleScope?.dispose();
+    styleScope = undefined;
     clearAllHeals();
   });
 
@@ -751,8 +1809,8 @@ export function createThemeHealer(
         return;
       }
       cancelScheduled();
-      removeStyle?.();
-      removeStyle = undefined;
+      styleScope?.dispose();
+      styleScope = undefined;
       clearAllHeals();
       activePalette = palette;
       activeHostScheme = nextHostScheme;
@@ -762,14 +1820,17 @@ export function createThemeHealer(
       }
       setWatchersActive(true);
       paletteBgRgba = parseCssColor(palette.background) ?? paletteBgRgba;
-      paletteSurfaceRgba = parseCssColor(palette.surface) ?? paletteSurfaceRgba;
-      paletteSurfaceAltRgba = parseCssColor(palette.surfaceAlt) ?? paletteSurfaceAltRgba;
       paletteTextRgba = parseCssColor(palette.text) ?? paletteTextRgba;
       paletteMutedRgba = parseCssColor(palette.textMuted) ?? paletteMutedRgba;
-      removeStyle = addStyleAcrossRoots(scope, HEALER_STYLE_ID, buildHealerCss(palette), {
-        doc: env.doc,
-        env,
-      });
+      bgRoleRgba = {
+        canvas: paletteBgRgba,
+        surface: parseCssColor(palette.surface) ?? bgRoleRgba.surface,
+        'surface-alt': parseCssColor(palette.surfaceAlt) ?? bgRoleRgba['surface-alt'],
+        accent: parseCssColor(palette.accent) ?? bgRoleRgba.accent,
+        'accent-soft': parseCssColor(softBrandAccent(palette)) ?? bgRoleRgba['accent-soft'],
+        inverted: paletteTextRgba,
+      };
+      syncHealerStyle();
       enqueueDocumentPrioritized();
     },
     setBackdropActive(active) {

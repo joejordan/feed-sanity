@@ -6,9 +6,10 @@ import { CUSTOM_FILTERS_KEY, newCondition, newFilter, readFilters } from '../../
 import { Options } from '../../core/options';
 import { EXPERIMENTAL_SITES_KEY, SITES_STORAGE_KEY } from '../../core/site-settings';
 import { inMemoryStore } from '../../core/testing';
-import { STUDIO_VIBES } from '../../core/theme-effects';
+import { LIVE_THEMES } from '../../core/theme-effects';
+import { WORKBENCH_TEMPLATES } from '../../core/theme-engine/workbench-templates';
 import {
-  applyStudioVibe,
+  applyLiveTheme,
   applyThemeDocument,
   applyThemePreset,
   createThemeLibrary,
@@ -17,6 +18,7 @@ import {
   parseThemeDocument,
   readThemeDocument,
   readThemeLibraryState,
+  serializeThemeSpec,
   THEME_DATA_KEY,
   THEME_FILE_FORMAT,
   THEME_LIBRARY_KEY,
@@ -135,8 +137,8 @@ describe('QuickPopup', () => {
   });
 
   it('shows active Studio Vibe strip with Pause/FX off, clears Studio FX + vibe font on Quick Theme pick with full Undo', async () => {
-    const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    const matrixDoc = applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe);
+    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme);
     const store = inMemoryStore({
       'x/123/options': { x_hide_sponsored: true, x_hide_suggested: true },
       [`x/123/${THEME_DATA_KEY}`]: matrixDoc,
@@ -374,8 +376,8 @@ describe('QuickPopup', () => {
   it('switches saved My Themes with hover preview, toggles polarity, pauses motion, and applies to all sites', async () => {
     const store = inMemoryStore();
     const lib = createThemeLibrary(store);
-    const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    const matrixDoc = applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe);
+    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme);
     await lib.saveTheme(matrixDoc, { name: 'Midnight Rain' });
     lib.dispose();
 
@@ -451,8 +453,8 @@ describe('QuickPopup', () => {
   it('shows My Themes on unsupported tabs and broadcasts global theme on click', async () => {
     const store = inMemoryStore();
     const lib = createThemeLibrary(store);
-    const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    await lib.saveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe), {
+    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    await lib.saveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme), {
       name: 'Matrix Everywhere',
     });
     lib.dispose();
@@ -756,5 +758,26 @@ describe('QuickPopup', () => {
     await act(() => store.set(EXPERIMENTAL_SITES_KEY, false));
     await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Show beta' })).toBeNull());
     expect(screen.queryByText('Instagram')).toBeNull();
+  });
+
+  it('shows Studio bar and clears v2 engineSpec effects cleanly when clicking FX off', async () => {
+    const starlightSpec = WORKBENCH_TEMPLATES.find((t) => t.id === 'starlight-rain')!.spec;
+    const starlightDoc = parseThemeDocument(serializeThemeSpec(starlightSpec)).document!;
+    const store = inMemoryStore({
+      'x/123/options': { x_hide_sponsored: true },
+      [`x/123/${THEME_DATA_KEY}`]: starlightDoc,
+    });
+
+    renderXPopup(store);
+
+    await vi.waitFor(() => expect(screen.getByText('Starlight Rain · Live')).toBeTruthy());
+    await userEvent.click(screen.getByRole('button', { name: 'FX off' }));
+
+    await vi.waitFor(async () => {
+      const updated = await readSavedXTheme(store);
+      expect(updated.effects).toBeUndefined();
+      expect(updated.engineSpec).toBeUndefined();
+      expect(updated.palette).toEqual(starlightDoc.palette);
+    });
   });
 });

@@ -5,8 +5,18 @@ import type {
   ThemeColorScheme,
   ThemePalette,
 } from './types';
+import { OWN_ATTR } from '../surface';
+import { DEFAULT_THEME_EFFECTS } from '../theme-effects/model';
 import { compileBackdropRevealCss, compileSurfaceFinishCss } from '../theme-effects/surfaces';
-import { hexToRgbTriplet, hexWithAlpha } from './color';
+import { compileLayoutCss, compileMaterialCss, expandSemanticCss } from '../theme-engine/materials';
+import { splitSelectorList } from './adaptive-compiler';
+import {
+  hexToRgbTriplet,
+  hexWithAlpha,
+  normalizeHex,
+  parseCssColor,
+  sameRgbaApprox,
+} from './color';
 import {
   clampNumber,
   compileChromeUiCss,
@@ -15,6 +25,7 @@ import {
 } from './compile-ui';
 import {
   formatRootSelectors,
+  LOADER_SCOPE,
   TEXT_INPUT_SELECTOR,
   withThemeLayerOrder,
   wrapThemeLayer,
@@ -55,7 +66,18 @@ export function compileChromeHostCss(
 }
 
 function buildPaletteDeclarations(palette: ThemePalette, mapping: SiteThemeMapping): string[] {
-  const decls: string[] = [`color-scheme: ${palette.colorScheme} !important;`];
+  const decls: string[] = [
+    `color-scheme: ${palette.colorScheme} !important;`,
+    `--fs-host-bg: ${palette.background} !important;`,
+    `--fs-host-surface: ${palette.surface} !important;`,
+    `--fs-host-surface-alt: ${palette.surfaceAlt} !important;`,
+    `--fs-host-text: ${palette.text} !important;`,
+    `--fs-host-muted: ${palette.textMuted} !important;`,
+    `--fs-host-border: ${palette.border} !important;`,
+    `--fs-host-accent: ${palette.accent} !important;`,
+    `--fs-host-accent-text: ${palette.accentText} !important;`,
+    `--fs-host-danger: ${palette.danger} !important;`,
+  ];
   if (mapping.colorVars) {
     for (const [name, resolve] of Object.entries(mapping.colorVars)) {
       decls.push(`${name}: ${resolve(palette)} !important;`);
@@ -202,10 +224,159 @@ function formatUserCustomCss(customCss: string): string {
   return parts.join('\n\n');
 }
 
+/**
+ * Compiles canonical cross-site host & Shadow DOM chrome rules (canvas/scrollbar,
+ * text selection, WAI-ARIA loading throbbers, and base `searchContainers` / `primaryCtas`)
+ * so every site gets a consistent baseline without copy-pasting generic CSS.
+ */
+function compileBaseChromeCss(
+  palette: ThemePalette,
+  mapping: SiteThemeMapping,
+  target: 'host' | 'shadow',
+): string {
+  const selectionRule = `::selection {\n  background-color: ${hexWithAlpha(palette.accent, 0.28)} !important;\n}`;
+  if (target === 'shadow') {
+    return [
+      `:host {\n  color: ${palette.text};\n  scrollbar-color: ${palette.border} ${palette.background};\n}`,
+      `:where(${TEXT_INPUT_SELECTOR}, textarea, select, [contenteditable="true"]) {\n  background-color: ${palette.surfaceAlt} !important;\n  border-color: ${palette.border} !important;\n  color: ${palette.text} !important;\n}`,
+      `:where([role="separator"], hr) {\n  border-color: ${palette.border} !important;\n  background-color: ${palette.border} !important;\n}`,
+      selectionRule,
+    ].join('\n');
+  }
+
+  const parts: string[] = [
+    `html, body {\n  background-color: ${palette.background} !important;\n  color: ${palette.text} !important;\n  scrollbar-color: ${palette.border} ${palette.background} !important;\n}`,
+    selectionRule,
+    `${LOADER_SCOPE} {\n  color: ${palette.accent} !important;\n}`,
+    `${LOADER_SCOPE} circle:first-of-type:not(:only-of-type):not([stroke="none"]) {\n  stroke: ${hexWithAlpha(palette.textMuted, 0.25)} !important;\n}`,
+    `${LOADER_SCOPE} :is(circle:last-of-type, path:is([stroke], [stroke-width], [stroke-dasharray], [fill="none"])):not([stroke="none"]) {\n  stroke: ${palette.accent} !important;\n}`,
+    `${LOADER_SCOPE} :is(circle:last-of-type, path)[fill]:not([fill="none"]) {\n  fill: ${palette.accent} !important;\n}`,
+    `${LOADER_SCOPE} stop {\n  stop-color: ${palette.accent} !important;\n}`,
+  ];
+
+  const searchContainers = mapping.surfaces?.searchContainers?.flatMap(splitSelectorList);
+  if (searchContainers && searchContainers.length > 0) {
+    parts.push(
+      `${searchContainers.join(',\n')} {\n  background-color: ${palette.surfaceAlt} !important;\n  border-color: ${palette.border} !important;\n  color: ${palette.text} !important;\n}`,
+      `${searchContainers.map((sel) => `${sel}:focus-within`).join(',\n')} {\n  border-color: ${palette.accent} !important;\n  outline: none !important;\n}`,
+      `${searchContainers.map((sel) => `${sel} ${TEXT_INPUT_SELECTOR}`).join(',\n')} {\n  background-color: transparent !important;\n  border-color: transparent !important;\n  box-shadow: none !important;\n  outline: none !important;\n  color: ${palette.text} !important;\n}`,
+      `${searchContainers.map((sel) => `${sel} ${TEXT_INPUT_SELECTOR}::placeholder`).join(',\n')} {\n  color: ${palette.textMuted} !important;\n}`,
+    );
+  }
+
+  return parts.join('\n');
+}
+
+/**
+ * Compiles explicit `surfaces.primaryCtas` into `@layer fs-brand` so broad neutral
+ * or inverted-button rules in a site's `extraCss` (`@layer fs-mapping`) never
+ * clobber declared accent CTAs while Studio finishes (`@layer fs-finish`) can still layer on top.
+ */
+function compilePrimaryCtaCss(palette: ThemePalette, mapping: SiteThemeMapping): string {
+  const primaryCtas = mapping.surfaces?.primaryCtas?.flatMap(splitSelectorList);
+  if (!primaryCtas || primaryCtas.length === 0) {
+    return '';
+  }
+  return [
+    `${primaryCtas.join(',\n')} {\n  background-color: ${palette.accent} !important;\n  border-color: ${palette.accent} !important;\n  color: ${palette.accentText} !important;\n}`,
+    `${primaryCtas.map((sel) => `${sel} :is(div, span, svg)`).join(',\n')} {\n  color: ${palette.accentText} !important;\n}`,
+  ].join('\n');
+}
+
+/**
+ * Compiles zero-flash, site-agnostic CSS attribute overrides for a site's declared
+ * `brandColors` when painted via inline `style="..."` declarations or SVG `stroke` /
+ * `fill` / `stop-color` presentation attributes (e.g. progress meters, loading throbbers,
+ * active tab indicators, inline brand links/buttons). Emitted into `@layer fs-brand` so
+ * broad neutral text rules in `@layer fs-mapping` never erase brand accents.
+ */
+function compileBrandAttributeCss(palette: ThemePalette, mapping: SiteThemeMapping): string {
+  const brandColors = mapping.adaptive?.brandColors;
+  if (!brandColors || brandColors.length === 0) {
+    return '';
+  }
+  const accentRgba = parseCssColor(palette.accent);
+  const excludeItems = [
+    `[${OWN_ATTR}]`,
+    `[${OWN_ATTR}] *`,
+    ...(mapping.adaptive?.mediaPreserveSelectors ?? []),
+  ];
+  const excl = `:not(:where(${excludeItems.join(', ')}))`;
+
+  const buckets: ReadonlyArray<{ readonly prop: string; readonly sels: string[] }> = [
+    { prop: 'stroke', sels: [] },
+    { prop: 'fill', sels: [] },
+    { prop: 'stop-color', sels: [] },
+    { prop: 'background-color', sels: [] },
+    { prop: 'color', sels: [] },
+    { prop: 'border-color', sels: [] },
+    { prop: 'outline-color', sels: [] },
+  ];
+  const [strokeB, fillB, stopB, bgB, colorB, borderB, outlineB] = buckets as [
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+    { readonly prop: string; readonly sels: string[] },
+  ];
+
+  const pushInlineStyleSels = (target: string[], prop: string, rgb: string, hex: string): void => {
+    target.push(
+      `[style*="${prop}: ${rgb}" i]${excl}`,
+      `[style*="${prop}: ${hex}" i]${excl}`,
+      `[style*="${prop}:${hex}" i]${excl}`,
+    );
+  };
+
+  const seen = new Set<string>();
+  for (const raw of brandColors) {
+    const hex = normalizeHex(raw);
+    if (!hex || seen.has(hex)) {
+      continue;
+    }
+    seen.add(hex);
+    const parsed = parseCssColor(hex);
+    if (!parsed || (accentRgba && sameRgbaApprox(parsed, accentRgba, 6))) {
+      continue;
+    }
+    const rgb = `rgb(${parsed.r}, ${parsed.g}, ${parsed.b})`;
+
+    strokeB.sels.push(`[stroke="${hex}" i]${excl}`, `[stroke="${rgb}" i]${excl}`);
+    pushInlineStyleSels(strokeB.sels, 'stroke', rgb, hex);
+    fillB.sels.push(`[fill="${hex}" i]${excl}`, `[fill="${rgb}" i]${excl}`);
+    pushInlineStyleSels(fillB.sels, 'fill', rgb, hex);
+    stopB.sels.push(`[stop-color="${hex}" i]${excl}`, `[stop-color="${rgb}" i]${excl}`);
+    pushInlineStyleSels(stopB.sels, 'stop-color', rgb, hex);
+    pushInlineStyleSels(bgB.sels, 'background-color', rgb, hex);
+    // Anchor inline `color:` to start-of-attribute or `;` so it never matches
+    // `background-color:`, `border-color:`, or `outline-color:`.
+    colorB.sels.push(
+      `[style^="color: ${rgb}" i]${excl}`,
+      `[style*="; color: ${rgb}" i]${excl}`,
+      `[style*=";color: ${rgb}" i]${excl}`,
+      `[style^="color: ${hex}" i]${excl}`,
+      `[style*="; color: ${hex}" i]${excl}`,
+      `[style*=";color: ${hex}" i]${excl}`,
+    );
+    pushInlineStyleSels(borderB.sels, 'border-color', rgb, hex);
+    pushInlineStyleSels(outlineB.sels, 'outline-color', rgb, hex);
+  }
+
+  if (strokeB.sels.length === 0) {
+    return '';
+  }
+  return buckets
+    .map(({ prop, sels }) => `${sels.join(',\n')} {\n  ${prop}: ${palette.accent} !important;\n}`)
+    .join('\n');
+}
+
 function buildMappingParts(
   theme: ResolvedTheme,
   mapping: SiteThemeMapping,
   target: 'host' | 'shadow',
+  hostScheme: ThemeColorScheme,
 ): string[] {
   const parts: string[] = [];
   if (theme.palette) {
@@ -215,16 +386,40 @@ function buildMappingParts(
       target === 'shadow' ? { shadow: true } : undefined,
     );
     parts.push(`${selectors} {\n  ${decls.join('\n  ')}\n}`);
+    parts.push(compileBaseChromeCss(theme.palette, mapping, target));
   }
   if (theme.fontFamily) {
     parts.push(compileFontOverrideCss(theme.fontFamily, target));
   }
-  const extraFn = target === 'shadow' ? mapping.shadowExtraCss : mapping.extraCss;
-  const extra = theme.palette ? extraFn?.(theme.palette).trim() : undefined;
-  if (extra) {
-    parts.push(extra);
+  if (theme.palette) {
+    const extraFn = target === 'shadow' ? mapping.shadowExtraCss : mapping.extraCss;
+    const extra = extraFn?.(theme.palette, { hostScheme }).trim();
+    if (extra) {
+      parts.push(extra);
+    }
   }
   return parts;
+}
+
+/** True when `theme` activates either a v1 backdrop effect or a v2 engine backdrop. */
+export function hasActiveBackdrop(theme: ResolvedTheme | null | undefined): boolean {
+  return Boolean(
+    (theme?.effects && theme.effects.backdrop !== 'none') ||
+      theme?.engineTheme?.capabilities.hasBackdrop,
+  );
+}
+
+function compileCombinedUserCss(theme: ResolvedTheme, mapping: SiteThemeMapping): string {
+  const parts: string[] = [];
+  const baseCss = theme.customCss ?? theme.engineTheme?.css?.global;
+  if (baseCss) {
+    parts.push(expandSemanticCss(baseCss, mapping));
+  }
+  const siteCss = mapping.siteId ? theme.engineTheme?.css?.sites?.[mapping.siteId] : undefined;
+  if (siteCss) {
+    parts.push(expandSemanticCss(siteCss, mapping));
+  }
+  return parts.length > 0 ? formatUserCustomCss(parts.join('\n\n')) : '';
 }
 
 /** Compiles `theme` + `mapping` into layered host-document CSS. */
@@ -233,22 +428,69 @@ export function compileHostThemeCss(
   mapping: SiteThemeMapping,
   hostScheme: ThemeColorScheme = theme.palette?.colorScheme ?? 'dark',
 ): string {
-  const mappingParts = buildMappingParts(theme, mapping, 'host');
-  const hasLiveBackdrop = Boolean(theme.effects && theme.effects.backdrop !== 'none');
+  const mappingParts = buildMappingParts(theme, mapping, 'host', hostScheme);
+  const hasLiveBackdrop = hasActiveBackdrop(theme);
   const chromeCss = compileChromeHostCss(theme.chrome, hasLiveBackdrop);
   if (chromeCss) {
     mappingParts.push(chromeCss);
+  }
+  const layoutCss = compileLayoutCss(
+    theme.layout ?? theme.engineTheme?.layout,
+    theme.palette,
+    mapping.surfaces,
+    hostScheme,
+  );
+  if (layoutCss) {
+    mappingParts.push(layoutCss);
+  }
+  const engineTypo = theme.engineTheme?.typography;
+  if (engineTypo?.scale !== undefined || engineTypo?.lineHeight !== undefined) {
+    const vars: string[] = [];
+    if (engineTypo.scale !== undefined) {
+      vars.push(`  --fs-type-scale: ${engineTypo.scale};`);
+    }
+    if (engineTypo.lineHeight !== undefined) {
+      vars.push(`  --fs-type-line-height: ${engineTypo.lineHeight};`);
+    }
+    mappingParts.push(`:root {\n${vars.join('\n')}\n}`);
   }
 
   const layers: string[] = [];
   if (mappingParts.length > 0) {
     layers.push(wrapThemeLayer('fs-mapping', mappingParts.join('\n\n')));
   }
-  if (theme.effects) {
+  if (theme.palette) {
+    const brandBlocks = [
+      compileBrandAttributeCss(theme.palette, mapping),
+      compilePrimaryCtaCss(theme.palette, mapping),
+    ].filter((block) => block.length > 0);
+    if (brandBlocks.length > 0) {
+      layers.push(wrapThemeLayer('fs-brand', brandBlocks.join('\n\n')));
+    }
+  }
+
+  // Resolve backdrop reveal and surface finish independently so v1 effects (e.g. Click FX)
+  // can coexist cleanly with an active v2 `engineTheme` backdrop and material.
+  const hasV1Backdrop = Boolean(theme.effects && theme.effects.backdrop !== 'none');
+  if (hasV1Backdrop && theme.effects) {
     const revealCss = compileBackdropRevealCss(theme.palette, hostScheme, theme.effects, mapping);
     if (revealCss) {
       layers.push(revealCss);
     }
+  } else if (theme.engineTheme?.capabilities.hasBackdrop) {
+    const revealCss = compileBackdropRevealCss(
+      theme.palette,
+      hostScheme,
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'custom-scene', glassStrength: 0.24 },
+      mapping,
+    );
+    if (revealCss) {
+      layers.push(revealCss);
+    }
+  }
+
+  const hasV1Surface = Boolean(theme.effects && theme.effects.surface !== 'default');
+  if (hasV1Surface && theme.effects) {
     const finishCss = compileSurfaceFinishCss(
       theme.palette,
       hostScheme,
@@ -258,9 +500,22 @@ export function compileHostThemeCss(
     if (finishCss) {
       layers.push(wrapThemeLayer('fs-finish', finishCss));
     }
+  } else if (theme.engineTheme?.material) {
+    const finishCss = compileMaterialCss(
+      theme.engineTheme.material,
+      theme.palette,
+      hostScheme,
+      mapping.surfaces,
+      theme.engineTheme.resolvedParams,
+    );
+    if (finishCss) {
+      layers.push(wrapThemeLayer('fs-finish', finishCss));
+    }
   }
-  if (theme.customCss) {
-    layers.push(formatUserCustomCss(theme.customCss));
+
+  const userCss = compileCombinedUserCss(theme, mapping);
+  if (userCss) {
+    layers.push(userCss);
   }
   return withThemeLayerOrder(layers);
 }
@@ -270,14 +525,25 @@ export function compileHostThemeCss(
  * Maps document-level `:root` / `html, body` selectors to `:host` because
  * `:root` never matches inside a Shadow Tree per CSS Scoping Level 1.
  */
-export function compileShadowThemeCss(theme: ResolvedTheme, mapping: SiteThemeMapping): string {
-  const mappingParts = buildMappingParts(theme, mapping, 'shadow');
+export function compileShadowThemeCss(
+  theme: ResolvedTheme,
+  mapping: SiteThemeMapping,
+  hostScheme: ThemeColorScheme = theme.palette?.colorScheme ?? 'dark',
+): string {
+  const mappingParts = buildMappingParts(theme, mapping, 'shadow', hostScheme);
   const layers: string[] = [];
   if (mappingParts.length > 0) {
     layers.push(wrapThemeLayer('fs-mapping', mappingParts.join('\n\n')));
   }
-  if (theme.customCss) {
-    layers.push(formatUserCustomCss(theme.customCss));
+  if (theme.palette) {
+    const brandAttrCss = compileBrandAttributeCss(theme.palette, mapping);
+    if (brandAttrCss) {
+      layers.push(wrapThemeLayer('fs-brand', brandAttrCss));
+    }
+  }
+  const userCss = compileCombinedUserCss(theme, mapping);
+  if (userCss) {
+    layers.push(userCss);
   }
   return withThemeLayerOrder(layers);
 }

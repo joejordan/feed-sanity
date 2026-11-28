@@ -23,8 +23,15 @@ const X_OVERLAY_ROOT = ':is([role="dialog"], [data-testid="HoverCard"])';
 const X_SEARCH_INPUT_MATCH =
   ':is([data-testid="SearchBox_Search_Input"], [data-testid="gifSearchSearchInput"], [type="search"], [role="searchbox"], [aria-label*="Search" i], [placeholder*="Search" i])';
 const X_SEARCH_INPUT_EL = `:is(input${X_SEARCH_INPUT_MATCH}, [role="searchbox"])`;
-const X_DIALOG_SEARCH_PILL_SELECTOR = `${X_OVERLAY_ROOT} :is(div, label):has(> ${X_SEARCH_INPUT_EL}, > div > ${X_SEARCH_INPUT_EL}, > div > div > ${X_SEARCH_INPUT_EL}):has(> svg, > div > svg)`;
-const X_DIALOG_SEARCH_PILL_SELECTORS = [X_DIALOG_SEARCH_PILL_SELECTOR] as const;
+// Express direct-icon and sibling-div-icon pill structures without nested `:has()`
+// (CSS Selectors Level 4 forbids nested `:has()` and drops the entire rule), so
+// an outer wrapper and inner pill row never both match at once.
+const X_DIALOG_SEARCH_PILL_SELECTORS = [
+  `${X_OVERLAY_ROOT} :is(div, label):has(> svg):has(> ${X_SEARCH_INPUT_EL}, > div > ${X_SEARCH_INPUT_EL})`,
+  `${X_OVERLAY_ROOT} :is(div, label):has(> div > svg):has(> div:nth-child(n+2) > ${X_SEARCH_INPUT_EL}, > div:nth-child(n+2) > div > ${X_SEARCH_INPUT_EL})`,
+] as const;
+const INLINE_COLOR_SEL = (rgb: string, suffix = ''): string =>
+  `[style^="color: ${rgb}"]${suffix}, [style*="; color: ${rgb}"]${suffix}`;
 const X_ALL_SEARCH_PILL_SELECTORS = [
   X_SEARCH_PILL_SELECTOR,
   ...X_DIALOG_SEARCH_PILL_SELECTORS,
@@ -48,15 +55,6 @@ const NEUTRAL_STEPS = [
 
 function buildXDesignSystemVars(): Record<string, (p: ThemePalette) => string> {
   const vars: Record<string, (p: ThemePalette) => string> = {
-    // Feed Sanity host tokens
-    '--fs-host-bg': (p) => p.background,
-    '--fs-host-surface': (p) => p.surface,
-    '--fs-host-surface-alt': (p) => p.surfaceAlt,
-    '--fs-host-text': (p) => p.text,
-    '--fs-host-muted': (p) => p.textMuted,
-    '--fs-host-border': (p) => p.border,
-    '--fs-host-accent': (p) => p.accent,
-
     // X modern design system (`--x-*`) used by Chat (Shadow DOM), Calls (Shadow DOM),
     // Grok, Premium, Money, and `.x-commerce` dialogs/sheets.
     '--x-bg-primary': (p) => p.background,
@@ -159,6 +157,14 @@ function buildXDesignSystemVars(): Record<string, (p: ThemePalette) => string> {
   return vars;
 }
 
+const X_SIDEBAR_CARD_SELECTORS = [
+  '[data-testid="sidebarColumn"] section',
+  '[data-testid="sidebarColumn"] aside[role="complementary"]',
+  '[data-testid="sidebarColumn"] [data-testid="news_sidebar"]',
+  '[data-testid="sidebarColumn"] .r-1867qdf.r-1kqtdi0',
+  '[data-testid="sidebarColumn"] .r-1867qdf.r-1phboty',
+] as const;
+
 /**
  * Maps Feed Sanity's semantic `ThemePalette` onto all three layers of X.com's UI:
  * 1. Modern `--x-*` / Tailwind CSS variables (used across Chat & Calls Shadow DOM,
@@ -170,6 +176,7 @@ function buildXDesignSystemVars(): Record<string, (p: ThemePalette) => string> {
  *    verified icons, toggles, and accent CTAs crisp).
  */
 export const xThemeMapping: SiteThemeMapping = {
+  siteId: 'x',
   rootSelectors: [':root', '[data-theme="dark"]', '[data-theme="light"]', '[data-theme="dim"]'],
   adaptive: {
     enabled: true,
@@ -191,7 +198,7 @@ export const xThemeMapping: SiteThemeMapping = {
 
     return `
 /* === 1. Document canvas, scrollbars, and left navigation rail === */
-html, body, #react-root, header[role="banner"], main[role="main"] {
+#react-root, header[role="banner"], main[role="main"] {
   background-color: ${p.background} !important;
   color: ${p.text} !important;
   scrollbar-color: ${p.border} ${p.background} !important;
@@ -245,7 +252,7 @@ div[style*="background-color: rgb(21, 32, 43)"]:not(:where(${IN_VIDEO}, [data-te
 [role="separator"] {
   background-color: ${p.border} !important;
 }
-/* Inline host border colors (stylesheet borders are compiled automatically by Layer 1) */
+/* Inline host border colors (stylesheet borders, hairline shadows, and brand colors are compiled automatically by Layer 0/1) */
 [style*="border-color: rgb(47, 51, 54)"],
 [style*="border-color: rgb(51, 54, 57)"],
 [style*="border-color: rgb(62, 65, 68)"],
@@ -253,27 +260,11 @@ div[style*="background-color: rgb(21, 32, 43)"]:not(:where(${IN_VIDEO}, [data-te
 [style*="border-color: rgb(207, 217, 222)"] {
   border-color: ${p.border} !important;
 }
-[style*="border-color: rgb(29, 155, 240)"] {
-  border-color: ${p.accent} !important;
-}
-/* Elevation shadows (non-paint box-shadow replaces dark-mode white glow on popovers/menus) */
-.r-qo02w8,
-.r-15ce4ve,
-.r-1upvrn0,
-.r-1jyoszn {
-  box-shadow: ${popupShadow} !important;
-}
-.r-1cejsyx {
-  box-shadow: ${p.border} 0px 0px 0px 1px inset !important;
-}
-.r-q6j2rf {
-  box-shadow: ${p.border} 0px -1px 0px !important;
-}
 
 /* === 4. Text & SVG foreground contrast (dark-mode & light-mode X accounts) === */
-[style*="color: rgb(231, 233, 234)"]${NOT_IN_VIDEO},
-[style*="color: rgb(239, 243, 244)"]${NOT_IN_VIDEO},
-[style*="color: rgb(247, 249, 249)"]${NOT_IN_VIDEO},
+${INLINE_COLOR_SEL('rgb(231, 233, 234)', NOT_IN_VIDEO)},
+${INLINE_COLOR_SEL('rgb(239, 243, 244)', NOT_IN_VIDEO)},
+${INLINE_COLOR_SEL('rgb(247, 249, 249)', NOT_IN_VIDEO)},
 article[data-testid="tweet"],
 [data-testid="tweetText"],
 [data-testid="tweetTextarea_0"],
@@ -287,11 +278,12 @@ article[data-testid="tweet"],
   color: ${p.text} !important;
 }
 /* Light-mode host inline text overrides (scoped with :where so CTA pills still outrank them) */
-:where(html[style*="color-scheme: light"]) [style*="color: rgb(15, 20, 25)"] {
+:where(html[style*="color-scheme: light"]) [style^="color: rgb(15, 20, 25)"],
+:where(html[style*="color-scheme: light"]) [style*="; color: rgb(15, 20, 25)"] {
   color: ${p.text} !important;
 }
-[style*="color: rgb(113, 118, 123)"],
-[style*="color: rgb(83, 100, 113)"],
+${INLINE_COLOR_SEL('rgb(113, 118, 123)')},
+${INLINE_COLOR_SEL('rgb(83, 100, 113)')},
 [data-testid="User-Name"] a[tabindex="-1"] span,
 [data-testid="UserJoinDate"] {
   color: ${p.textMuted} !important;
@@ -316,9 +308,6 @@ button[aria-label="Manage timelines"] svg,
 [data-testid="primaryColumn"] [role="tab"][aria-selected="false"] svg {
   color: ${p.textMuted} !important;
 }
-[data-testid="primaryColumn"] [role="tab"][aria-selected="true"] [style*="background-color: rgb(29, 155, 240)"] {
-  background-color: ${p.accent} !important;
-}
 /* Category & toolbar scroll arrow buttons (For You / Following strip + composer toolbar) */
 /* Use box-shadow instead of border to avoid changing button box dimensions. */
 [data-testid="ScrollSnap-prevButtonWrapper"] button,
@@ -341,11 +330,7 @@ button[aria-label="Manage timelines"] svg,
   color: ${p.text} !important;
 }
 /* Individual right-sidebar module cards (Today's News, Live on X, NFL/NBA/NHL, Trends, Who to follow) */
-[data-testid="sidebarColumn"] section,
-[data-testid="sidebarColumn"] aside[role="complementary"],
-[data-testid="sidebarColumn"] [data-testid="news_sidebar"],
-[data-testid="sidebarColumn"] .r-1867qdf.r-1kqtdi0,
-[data-testid="sidebarColumn"] .r-1867qdf.r-1phboty {
+${X_SIDEBAR_CARD_SELECTORS.join(',\n')} {
   background-color: ${p.surface} !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
@@ -353,17 +338,12 @@ button[aria-label="Manage timelines"] svg,
 [data-testid="sidebarColumn"] [data-testid="pill-contents-container"] > div {
   background-color: ${p.surfaceAlt} !important;
 }
-/* Search pills (sidebar, Explore, GIF search modal, Emoji picker): keep 9999px rounding,
- * clip inner flex children cleanly, and theme focus border to the active palette accent. */
+/* Search pills (sidebar, Explore, GIF search modal, Emoji picker): keep 9999px rounding
+ * and clip inner flex children cleanly (base colors/focus border compiled centrally from
+ * surfaces.searchContainers). */
 ${X_ALL_SEARCH_PILL_SELECTORS.join(',\n')} {
-  background-color: ${p.surfaceAlt} !important;
-  border-color: ${p.border} !important;
   border-radius: 9999px !important;
   overflow: hidden !important;
-  color: ${p.text} !important;
-}
-${X_ALL_SEARCH_PILL_SELECTORS.map((sel) => `${sel}:focus-within`).join(',\n')} {
-  border-color: ${p.accent} !important;
 }
 ${X_DIALOG_SEARCH_PILL_SELECTORS.map((sel) => `${sel} svg`).join(',\n')},
 form[role="search"] svg,
@@ -441,10 +421,10 @@ ${X_OVERLAY_ROOT} ${TEXT_INPUT_SELECTOR}${X_SEARCH_INPUT_MATCH}::placeholder {
  * the generic dialog input rule above, without ever matching the pill container itself or
  * stripping fill/border from standalone non-pill dialog search inputs. */
 form[role="search"] ${TEXT_INPUT_SELECTOR},
-${X_DIALOG_SEARCH_PILL_SELECTOR} ${TEXT_INPUT_SELECTOR},
+${X_DIALOG_SEARCH_PILL_SELECTORS.map((sel) => `${sel} ${TEXT_INPUT_SELECTOR}`).join(',\n')},
 ${X_ALL_SEARCH_PILL_SELECTORS.map((sel) => `${sel} [role="combobox"] > div`).join(',\n')},
-${X_DIALOG_SEARCH_PILL_SELECTOR} > div,
-${X_OVERLAY_ROOT} :is([data-testid="SearchBox_Search_Input"], [data-testid="gifSearchSearchInput"]),
+${X_DIALOG_SEARCH_PILL_SELECTORS.map((sel) => `${sel} > div`).join(',\n')},
+${X_OVERLAY_ROOT} ${TEXT_INPUT_SELECTOR}:is([data-testid="SearchBox_Search_Input"], [data-testid="gifSearchSearchInput"]),
 [data-testid="SearchBox_Search_Input"],
 [data-testid="gifSearchSearchInput"] {
   background-color: transparent !important;
@@ -482,22 +462,15 @@ ${X_OVERLAY_ROOT} :is([data-testid="SearchBox_Search_Input"], [data-testid="gifS
 :where(button, a)[style*="background-color: rgb(255, 255, 255)"] :is(div, span, svg) {
   color: ${p.background} !important;
 }
-:is(a, button)[data-testid="SideNav_NewTweet_Button"],
-:is(a, button)[data-testid="tweetButtonInline"],
-:is(a, button)[data-testid="tweetButton"],
 [role="status"] button.r-l5o3uw {
   background-color: ${p.accent} !important;
   border-color: ${p.accent} !important;
   color: ${p.accentText} !important;
 }
-:is(a, button)[data-testid="SideNav_NewTweet_Button"] :is(div, span, svg),
-:is(a, button)[data-testid="tweetButtonInline"] :is(div, span, svg),
-:is(a, button)[data-testid="tweetButton"] :is(div, span, svg),
 [role="status"] button.r-l5o3uw :is(div, span, svg) {
   color: ${p.accentText} !important;
 }
 a[href^="/hashtag/"],
-a[role="link"][style*="rgb(29, 155, 240)"],
 button[aria-label="Everyone can reply"],
 button[aria-label="Everyone can reply"] :is(div, span, svg),
 button[aria-label="Choose audience"] :is(div, span, svg),
@@ -508,41 +481,14 @@ button[aria-label="Choose audience"] :is(div, span, svg),
 svg[data-testid="icon-verified"] {
   color: ${p.accent} !important;
 }
-::selection {
-  background-color: ${hexWithAlpha(p.accent, 0.28)} !important;
-}
 `.trim();
   },
-  shadowExtraCss: (p) =>
-    `
-:host {
-  color: ${p.text};
-  scrollbar-color: ${p.border} ${p.background};
-}
-:where(${TEXT_INPUT_SELECTOR}, textarea, select, [contenteditable="true"]) {
-  background-color: ${p.surfaceAlt} !important;
-  border-color: ${p.border} !important;
-  color: ${p.text} !important;
-}
-:where([role="separator"], hr) {
-  border-color: ${p.border} !important;
-  background-color: ${p.border} !important;
-}
-::selection {
-  background-color: ${hexWithAlpha(p.accent, 0.28)} !important;
-}
-`.trim(),
   surfaces: {
     transparentShell: ['header[role="banner"]'],
     shellAnchors: ['header[role="banner"] nav'],
     columns: ['[data-testid="primaryColumn"]'],
-    leafCards: [
-      '[data-testid="sidebarColumn"] section',
-      '[data-testid="sidebarColumn"] aside[role="complementary"]',
-      '[data-testid="sidebarColumn"] [data-testid="news_sidebar"]',
-      '[data-testid="sidebarColumn"] .r-1867qdf.r-1kqtdi0',
-      '[data-testid="sidebarColumn"] .r-1867qdf.r-1phboty',
-    ],
+    leafCards: X_SIDEBAR_CARD_SELECTORS,
+    overlayScopes: ['#layers', 'form[role="search"]'],
     popups: [
       `[role="dialog"]${X_CANVAS_CLASS}`,
       `[role="dialog"] ${X_CANVAS_CLASS}.r-1867qdf`,
@@ -561,17 +507,12 @@ svg[data-testid="icon-verified"] {
     ],
     feedCards: ['article[data-testid="tweet"]'],
     searchContainers: [...X_ALL_SEARCH_PILL_SELECTORS],
-    extraRevealCss: (p, { popupAlpha, hostScheme, surfaceBg }) => {
+    extraRevealCss: (p, { hostScheme }) => {
       const hoverTint = hexWithAlpha(
         p?.text ?? (hostScheme === 'light' ? '#0f1419' : '#ffffff'),
         0.06,
       );
-      const popBg = hexWithAlpha(p?.surface ?? surfaceBg, popupAlpha);
       return `
-#layers,
-form[role="search"] {
-  --fs-reveal-canvas: ${popBg};
-}
 ${RNW_CANVAS_SELECTORS.join(',\n')} {
   background-color: var(--fs-reveal-canvas, transparent) !important;
 }

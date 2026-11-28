@@ -4,7 +4,11 @@
 
 import type { SurfaceSelectors } from './types';
 import { isOwnUiElement, SHELL_ATTR } from '../surface';
-import { DEFAULT_POPUPS, DEFAULT_SHELL_LANDMARKS } from '../theme-effects/surfaces';
+import {
+  DEFAULT_POPUPS,
+  DEFAULT_SHELL_LANDMARKS,
+  resolveOverlayScopes,
+} from '../theme-effects/surfaces';
 
 const SHELL_SYNC_DEBOUNCE_MS = 180;
 
@@ -83,9 +87,13 @@ export function createBackdropShellManager(
   doc: Document,
   surfaces: SurfaceSelectors | undefined,
 ): BackdropShellManager {
-  // Always keep semantic dialog/menu/listbox wrappers as hard traversal boundaries even when
-  // a site narrows `surfaces.popups` to inner card surfaces (e.g. X's transparent modal frame).
-  const popupBoundaries = [...DEFAULT_POPUPS, ...(surfaces?.popups ?? [])];
+  // Always keep semantic overlay/dialog scopes and popup cards as hard traversal boundaries
+  // so modal centering frames and floating menus are never marked `data-fs-shell`.
+  const popupBoundaries = [
+    ...resolveOverlayScopes(surfaces),
+    ...DEFAULT_POPUPS,
+    ...(surfaces?.popups ?? []),
+  ];
   const contentSurfaces = [
     ...new Set([
       ...(surfaces?.columns ?? []),

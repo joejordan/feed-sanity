@@ -1,6 +1,8 @@
 import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
 import type { ThemeEffectsConfig } from '../theme-effects/model';
+import type { CompiledTheme, LayoutTokens } from '../theme-engine/types';
+import type { CompiledGlslError } from '../theme-engine/webgl2';
 import type { RootCssomSnapshot } from './adaptive-compiler';
 import type { ThemeAuditReport } from './audit';
 import type { ThemeHealer } from './healer';
@@ -25,7 +27,12 @@ import {
 import { auditThemeCoverage, captureLayoutSnapshot } from './audit';
 import { createBackdropShellManager } from './backdrop-shells';
 import { samePalette } from './color';
-import { compileHostThemeCss, compileShadowThemeCss, compileUiThemeCss } from './compile';
+import {
+  compileHostThemeCss,
+  compileShadowThemeCss,
+  compileUiThemeCss,
+  hasActiveBackdrop,
+} from './compile';
 import { createCssomWatcher, isConnectedRoot } from './cssom-watcher';
 import { THEME_STYLE_ID } from './early-cache';
 import { createThemeHealer, HEALER_STYLE_ID } from './healer';
@@ -39,10 +46,21 @@ const SCHEME_ATTR_FILTER = ['class', 'style', ...HOST_SCHEME_ATTRS];
 const isOwnShadowRoot = (shadow: ShadowRoot): boolean => isOwnUiElement(shadow.host);
 
 const hasAdaptiveTarget = (theme: ResolvedTheme | null): boolean =>
-  Boolean(theme?.palette || theme?.fontFamily);
+  Boolean(theme?.palette || theme?.fontFamily || hasActiveBackdrop(theme));
 
-const hasActiveBackdrop = (theme: ResolvedTheme | null): boolean =>
-  Boolean(theme?.effects && theme.effects.backdrop !== 'none');
+function sameLayoutTokens(a: LayoutTokens | undefined, b: LayoutTokens | undefined): boolean {
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.density === b.density &&
+      a.cardRadius === b.cardRadius &&
+      a.avatarShape === b.avatarShape &&
+      a.feedWidth === b.feedWidth &&
+      a.headerStyle === b.headerStyle &&
+      a.borderWidth === b.borderWidth)
+  );
+}
 
 function sameRibbon(a: ThemeRibbonSpec | undefined, b: ThemeRibbonSpec | undefined): boolean {
   if (a === b) {
@@ -97,17 +115,28 @@ function sameShadowRelevantTheme(prev: ResolvedTheme | null, next: ResolvedTheme
     prev === next ||
     (samePalette(prev?.palette ?? null, next?.palette ?? null) &&
       (prev?.fontFamily ?? '') === (next?.fontFamily ?? '') &&
-      (prev?.customCss ?? '') === (next?.customCss ?? ''))
+      (prev?.customCss ?? '') === (next?.customCss ?? '') &&
+      (prev?.engineTheme?.css?.global ?? '') === (next?.engineTheme?.css?.global ?? '') &&
+      sameJsonStruct(prev?.engineTheme?.css?.sites, next?.engineTheme?.css?.sites))
   );
 }
 
 function sameCssRelevantTheme(prev: ResolvedTheme | null, next: ResolvedTheme | null): boolean {
-  if (!sameShadowRelevantTheme(prev, next) || !sameChrome(prev?.chrome, next?.chrome)) {
+  if (
+    !sameShadowRelevantTheme(prev, next) ||
+    !sameChrome(prev?.chrome, next?.chrome) ||
+    !sameLayoutTokens(prev?.layout, next?.layout)
+  ) {
     return false;
   }
   const prevBackdrop = hasActiveBackdrop(prev);
   const nextBackdrop = hasActiveBackdrop(next);
-  if (prevBackdrop !== nextBackdrop) {
+  const prevHasV1Backdrop = Boolean(prev?.effects && prev.effects.backdrop !== 'none');
+  const nextHasV1Backdrop = Boolean(next?.effects && next.effects.backdrop !== 'none');
+  if (
+    prevBackdrop !== nextBackdrop ||
+    (Boolean(prev?.engineTheme || next?.engineTheme) && prevHasV1Backdrop !== nextHasV1Backdrop)
+  ) {
     return false;
   }
   const prevSurface = prev?.effects?.surface ?? 'default';
@@ -124,6 +153,12 @@ function sameCssRelevantTheme(prev: ResolvedTheme | null, next: ResolvedTheme | 
   if (
     (nextBackdrop || nextSurface === 'glass') &&
     (prev?.effects?.glassStrength ?? 0) !== (next?.effects?.glassStrength ?? 0)
+  ) {
+    return false;
+  }
+  if (
+    prev?.engineTheme?.capabilities.cssFingerprint !==
+    next?.engineTheme?.capabilities.cssFingerprint
   ) {
     return false;
   }
@@ -190,6 +225,8 @@ export interface ThemeController {
   audit?: () => ThemeAuditReport | null;
   /** Triggers an immediate self-healing pass across visible light DOM + open Shadow Roots. */
   healNow?: () => number;
+  /** Subscribes to runtime WebGL shader compile/link errors (for Workbench live diagnostics). */
+  onGlslError?: (listener: (err: CompiledGlslError) => void) => () => void;
   dispose: () => void;
 }
 
@@ -214,6 +251,10 @@ export function createThemeController(
   const mediaOpt = adaptiveConfig?.mediaPreserveSelectors
     ? { mediaPreserveSelectors: adaptiveConfig.mediaPreserveSelectors }
     : {};
+  const sharedAdaptiveOpts = {
+    ...mediaOpt,
+    ...(adaptiveConfig?.brandColors ? { brandColors: adaptiveConfig.brandColors } : {}),
+  };
   let detectedHostScheme: ThemeColorScheme | undefined;
   let lastSchemeAttrKey = '';
   let lastSchemeCssom: RootCssomSnapshot | undefined;
@@ -234,7 +275,7 @@ export function createThemeController(
   const cleanups: Array<() => void> = [];
   const healer: ThemeHealer | undefined = adaptiveConfig
     ? createThemeHealer(env, env.scope, {
-        ...mediaOpt,
+        ...sharedAdaptiveOpts,
         ...(mapping.surfaces?.transparentShell
           ? { transparentShellSelectors: mapping.surfaces.transparentShell }
           : {}),
@@ -290,7 +331,7 @@ export function createThemeController(
   const detectNativeHostScheme = (): ThemeColorScheme | null => {
     const restore = disableThemeSheetsForMeasure(false);
     try {
-      return detectConfirmedHostColorScheme(env.doc);
+      return detectConfirmedHostColorScheme(env.doc, mapping.rootSelectors);
     } finally {
       restore();
     }
@@ -355,7 +396,7 @@ export function createThemeController(
   const getShadowCss = (): string => {
     if (shadowCss === undefined) {
       const effective = effectiveTheme();
-      shadowCss = effective ? compileShadowThemeCss(effective, mapping) : '';
+      shadowCss = effective ? compileShadowThemeCss(effective, mapping, getHostScheme()) : '';
     }
     return shadowCss;
   };
@@ -436,6 +477,14 @@ export function createThemeController(
   let lastEffectsConfig: ThemeEffectsConfig | undefined;
   let lastEffectsPalette: ThemePalette | null = null;
   let lastEffectsScheme: ThemeColorScheme | undefined;
+  let lastEngineFingerprint: string | undefined;
+  let lastEngineBackdropFingerprint: string | undefined;
+  const glslErrorListeners = new Set<(err: CompiledGlslError) => void>();
+  effectsLayer.setGlslErrorListener((err) => {
+    for (const listener of glslErrorListeners) {
+      listener(err);
+    }
+  });
 
   const compileAdaptiveForRoot = (
     root: Document | ShadowRoot,
@@ -459,11 +508,10 @@ export function createThemeController(
       rootSelectors: mapping.rootSelectors,
       backdropActive,
       ...(fontFamily ? { fontFamily } : {}),
-      ...(adaptiveConfig.brandColors ? { brandColors: adaptiveConfig.brandColors } : {}),
       onCssomSnapshot: (snapshot) => {
         cssomWatcher?.recordSnapshot(root, snapshot);
       },
-      ...mediaOpt,
+      ...sharedAdaptiveOpts,
     });
   };
 
@@ -565,20 +613,24 @@ export function createThemeController(
     effects: ThemeEffectsConfig | undefined,
     palette: ThemePalette | null,
     scheme: ThemeColorScheme,
+    engineTheme?: CompiledTheme,
   ): void => {
     hasSyncedEffects = true;
     lastEffectsConfig = effects;
     lastEffectsPalette = palette;
     lastEffectsScheme = scheme;
+    lastEngineFingerprint = engineTheme?.capabilities.fingerprint;
+    lastEngineBackdropFingerprint = engineTheme?.capabilities.backdropFingerprint;
   };
 
   const syncEffectsNow = (
     effects: ThemeEffectsConfig | undefined,
     palette: ThemePalette | null,
     scheme: ThemeColorScheme,
+    engineTheme?: CompiledTheme,
   ): void => {
-    recordEffectsState(effects, palette, scheme);
-    effectsLayer.sync(effects, palette, scheme);
+    recordEffectsState(effects, palette, scheme, engineTheme);
+    effectsLayer.sync(effects, palette, scheme, engineTheme ? { engineTheme } : undefined);
   };
 
   const backdropShells = createBackdropShellManager(env.doc, mapping.surfaces);
@@ -603,8 +655,8 @@ export function createThemeController(
       added: (el) => {
         if (
           !backdropShells.isSyncScheduled() &&
-          !backdropShells.isInsideContainedSurface(el) &&
-          (el.childElementCount > 0 || backdropShells.matchesAnchor(el))
+          (el.childElementCount > 0 || backdropShells.matchesAnchor(el)) &&
+          !backdropShells.isInsideContainedSurface(el)
         ) {
           backdropShells.scheduleSync(isBackdropActive);
         }
@@ -639,7 +691,12 @@ export function createThemeController(
           if (!hasActiveBackdrop(latest)) {
             return;
           }
-          syncEffectsNow(latest?.effects, latest?.palette ?? null, getHostScheme());
+          syncEffectsNow(
+            latest?.effects,
+            latest?.palette ?? null,
+            getHostScheme(),
+            latest?.engineTheme,
+          );
         });
       },
     });
@@ -823,17 +880,23 @@ export function createThemeController(
       nextFont !== lastCssTheme?.fontFamily ||
       backdropStateChanged ||
       (adaptiveTarget && currentScheme !== lastAdaptiveScheme);
-    const shadowChanged = adaptiveChanged || !sameShadowRelevantTheme(lastCssTheme, effective);
+    const shadowChanged =
+      adaptiveChanged ||
+      currentScheme !== lastCssScheme ||
+      !sameShadowRelevantTheme(lastCssTheme, effective);
     const cssChanged =
       adaptiveChanged ||
       currentScheme !== lastCssScheme ||
       !sameCssRelevantTheme(lastCssTheme, effective);
 
+    const nextEngineTheme = effective?.engineTheme;
+    const nextEngineFingerprint = nextEngineTheme?.capabilities.fingerprint;
     const effectsUnchanged =
       hasSyncedEffects &&
       sameEffectsConfig(lastEffectsConfig, effective?.effects) &&
       samePalette(lastEffectsPalette, nextPalette) &&
       lastEffectsScheme === currentScheme &&
+      lastEngineFingerprint === nextEngineFingerprint &&
       (!backdropActive || effectsLayer.isBackdropConnected() || themeTransition.hasPendingApply());
 
     if (!cssChanged && effectsUnchanged) {
@@ -852,9 +915,13 @@ export function createThemeController(
 
     const prevBackdropId = hasSyncedEffects ? (lastEffectsConfig?.backdrop ?? 'none') : 'none';
     const nextBackdropId = effective?.effects?.backdrop ?? 'none';
+    const nextEngineBackdropFingerprint = nextEngineTheme?.capabilities.backdropFingerprint;
     const shouldAnimate =
       hasRenderedCss &&
-      (paletteChanged || backdropStateChanged || prevBackdropId !== nextBackdropId);
+      (paletteChanged ||
+        backdropStateChanged ||
+        prevBackdropId !== nextBackdropId ||
+        lastEngineBackdropFingerprint !== nextEngineBackdropFingerprint);
 
     if (adaptiveChanged) {
       cancelAdaptiveRecompile();
@@ -895,7 +962,7 @@ export function createThemeController(
     const nextShadowCss = shadowChanged && hasNonDocRoot ? getShadowCss() : '';
     const nextEffects = effective?.effects;
     if (!effectsUnchanged) {
-      recordEffectsState(nextEffects, nextPalette, currentScheme);
+      recordEffectsState(nextEffects, nextPalette, currentScheme, nextEngineTheme);
     }
 
     const isLiveHostRoot = (root: Document | ShadowRoot): boolean =>
@@ -941,12 +1008,14 @@ export function createThemeController(
         }
       }
       if (!effectsUnchanged) {
-        effectsLayer.sync(
-          nextEffects,
-          nextPalette,
-          currentScheme,
-          mode === 'css' ? { transition: true } : undefined,
-        );
+        const syncOpts =
+          mode === 'css' || nextEngineTheme
+            ? {
+                ...(mode === 'css' ? { transition: true } : {}),
+                ...(nextEngineTheme ? { engineTheme: nextEngineTheme } : {}),
+              }
+            : undefined;
+        effectsLayer.sync(nextEffects, nextPalette, currentScheme, syncOpts);
       }
       if (backdropActive) {
         setBackdropWatcherActive(true, false);
@@ -954,7 +1023,7 @@ export function createThemeController(
     };
 
     const runDeferredHealer = (): void => {
-      if (disposed || (!adaptiveChanged && !healerDeferred)) {
+      if (disposed || !healerDeferred) {
         return;
       }
       healerDeferred = false;
@@ -1076,11 +1145,11 @@ export function createThemeController(
             (hasAdaptiveTarget(effective) && scheme !== lastAdaptiveScheme)
           ) {
             render();
-          } else if (effective.effects) {
+          } else if (effective.effects || effective.engineTheme) {
             if (hasActiveBackdrop(effective) && !backdropShells.isSyncedForBody()) {
               backdropShells.sync();
             }
-            syncEffectsNow(effective.effects, effective.palette, scheme);
+            syncEffectsNow(effective.effects, effective.palette, scheme, effective.engineTheme);
           }
         }
       },
@@ -1157,11 +1226,18 @@ export function createThemeController(
           },
         }
       : {}),
+    onGlslError(listener) {
+      glslErrorListeners.add(listener);
+      return () => {
+        glslErrorListeners.delete(listener);
+      };
+    },
     dispose() {
       if (disposed) {
         return;
       }
       disposed = true;
+      glslErrorListeners.clear();
       healerDeferred = false;
       hostCss = '';
       shadowCss = undefined;
@@ -1173,6 +1249,8 @@ export function createThemeController(
       lastEffectsConfig = undefined;
       lastEffectsPalette = null;
       lastEffectsScheme = undefined;
+      lastEngineFingerprint = undefined;
+      lastEngineBackdropFingerprint = undefined;
       cancelAdaptiveRecompile();
       linkLoadAbort.abort();
       for (const stop of iframeCleanups) {

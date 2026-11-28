@@ -99,7 +99,7 @@ function parseHexRgb(hex: string, fallback = '#000000'): [number, number, number
   ];
 }
 
-function rgbToHex(r: number, g: number, b: number): string {
+export function rgbToHex(r: number, g: number, b: number): string {
   const toHex = (channel: number): string => clamp255(channel).toString(16).padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
@@ -180,22 +180,33 @@ export function mixHex(a: string, b: string, weight: number): string {
   return rgbToHex(ra + (rb - ra) * w, ga + (gb - ga) * w, ba + (bb - ba) * w);
 }
 
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const STRICT_PERCENT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)%$/;
+const STRICT_HSL_ANGLE_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|grad|rad|turn)?$/;
+const STRICT_HEX_BODY_RE = /^[0-9a-f]{3,4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/;
+
 function parseAlpha(token: string | undefined): number | null {
   if (token === undefined || token === '') {
     return 1;
   }
-  if (token.endsWith('%')) {
+  if (STRICT_PERCENT_RE.test(token)) {
     const pct = Number.parseFloat(token.slice(0, -1));
     return Number.isFinite(pct) ? clamp01(pct / 100) : null;
+  }
+  if (!STRICT_NUMBER_RE.test(token)) {
+    return null;
   }
   const num = Number.parseFloat(token);
   return Number.isFinite(num) ? clamp01(num) : null;
 }
 
 function parseRgbChannel(token: string): number | null {
-  if (token.endsWith('%')) {
+  if (STRICT_PERCENT_RE.test(token)) {
     const pct = Number.parseFloat(token.slice(0, -1));
     return Number.isFinite(pct) ? clamp255((pct / 100) * 255) : null;
+  }
+  if (!STRICT_NUMBER_RE.test(token)) {
+    return null;
   }
   const num = Number.parseFloat(token);
   return Number.isFinite(num) ? clamp255(num) : null;
@@ -203,19 +214,16 @@ function parseRgbChannel(token: string): number | null {
 
 function parseHexColor(raw: string): RgbaColor | null {
   let hex = raw.slice(1);
+  if (!STRICT_HEX_BODY_RE.test(hex)) {
+    return null;
+  }
   if (hex.length === 3 || hex.length === 4) {
     hex = [...hex].map((ch) => ch + ch).join('');
-  }
-  if (hex.length !== 6 && hex.length !== 8) {
-    return null;
   }
   const r = Number.parseInt(hex.slice(0, 2), 16);
   const g = Number.parseInt(hex.slice(2, 4), 16);
   const b = Number.parseInt(hex.slice(4, 6), 16);
   const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1;
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) || Number.isNaN(a)) {
-    return null;
-  }
   return { r, g, b, a };
 }
 
@@ -245,8 +253,11 @@ function parseColorUncached(input: string): RgbaColor | null {
     .trim()
     .split(/[\s,]+/)
     .filter(Boolean);
-  const alphaToken = slashParts[1]?.trim() ?? mainParts[3];
-  if (mainParts.length < 3 || mainParts.length > 4) {
+  const hasSlash = slashParts.length === 2;
+  const alphaToken = hasSlash ? slashParts[1]?.trim() : mainParts[3];
+  if (
+    hasSlash ? mainParts.length !== 3 || !alphaToken : mainParts.length < 3 || mainParts.length > 4
+  ) {
     return null;
   }
   const a = parseAlpha(alphaToken);
@@ -263,6 +274,15 @@ function parseColorUncached(input: string): RgbaColor | null {
     return { r, g, b, a };
   }
   const hRaw = mainParts[0] ?? '';
+  const sRaw = mainParts[1] ?? '';
+  const lRaw = mainParts[2] ?? '';
+  if (
+    !STRICT_HSL_ANGLE_RE.test(hRaw) ||
+    !STRICT_PERCENT_RE.test(sRaw) ||
+    !STRICT_PERCENT_RE.test(lRaw)
+  ) {
+    return null;
+  }
   let h = Number.parseFloat(hRaw);
   if (hRaw.endsWith('turn')) {
     h *= 360;
@@ -271,8 +291,8 @@ function parseColorUncached(input: string): RgbaColor | null {
   } else if (hRaw.endsWith('grad')) {
     h *= 0.9;
   }
-  const s = Number.parseFloat((mainParts[1] ?? '').replace('%', '')) / 100;
-  const l = Number.parseFloat((mainParts[2] ?? '').replace('%', '')) / 100;
+  const s = Number.parseFloat(sRaw.slice(0, -1)) / 100;
+  const l = Number.parseFloat(lRaw.slice(0, -1)) / 100;
   if (!Number.isFinite(h) || !Number.isFinite(s) || !Number.isFinite(l)) {
     return null;
   }
@@ -307,7 +327,16 @@ export function hexWithAlpha(hex: string, alpha: number): string {
   return `rgb(${r} ${g} ${b} / ${pct}%)`;
 }
 
+const SRGB_LINEAR_LUT: readonly number[] = Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255;
+  return c <= 0.040_45 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+
 function srgbChannelToLinear(channel: number): number {
+  const rounded = Math.round(channel);
+  if (rounded === channel && rounded >= 0 && rounded <= 255) {
+    return SRGB_LINEAR_LUT[rounded] ?? 0;
+  }
   const c = channel / 255;
   return c <= 0.040_45 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
@@ -384,8 +413,32 @@ export function pickAccessibleText(background: string, surface: string): string 
   return whiteMin > darkMin ? '#ffffff' : '#111111';
 }
 
+const OKLCH_CACHE_MAX = 512;
+const oklchCache = new Map<number, OklchColor>();
+
 /** Converts sRGB (`0..255`) into perceptual OKLCH (`L: 0..1`, `C >= 0`, `H: 0..360`). */
 export function rgbToOklch(color: RgbaColor): OklchColor {
+  const ri = Math.round(color.r);
+  const gi = Math.round(color.g);
+  const bi = Math.round(color.b);
+  const cacheable =
+    ri === color.r &&
+    gi === color.g &&
+    bi === color.b &&
+    ri >= 0 &&
+    ri <= 255 &&
+    gi >= 0 &&
+    gi <= 255 &&
+    bi >= 0 &&
+    bi <= 255;
+  const cacheKey = cacheable ? (ri << 16) | (gi << 8) | bi : -1;
+  if (cacheable) {
+    const cached = oklchCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
   const r = srgbChannelToLinear(color.r);
   const g = srgbChannelToLinear(color.g);
   const b = srgbChannelToLinear(color.b);
@@ -400,7 +453,14 @@ export function rgbToOklch(color: RgbaColor): OklchColor {
 
   const C = Math.hypot(a, bLab);
   const H = C < 1e-5 ? 0 : ((Math.atan2(bLab, a) * 180) / Math.PI + 360) % 360;
-  return { L: clamp01(L), C, H };
+  const result: OklchColor = { L: clamp01(L), C, H };
+  if (cacheable) {
+    if (oklchCache.size >= OKLCH_CACHE_MAX) {
+      oklchCache.clear();
+    }
+    oklchCache.set(cacheKey, result);
+  }
+  return result;
 }
 
 /**
@@ -441,6 +501,42 @@ function hueDistance(a: number, b: number): number {
   return diff > 180 ? 360 - diff : diff;
 }
 
+export type BrandMatchKind = 'solid' | 'soft';
+
+/**
+ * Classifies whether a chromatic `color` matches one of a site's declared
+ * primary brand accent colors in OKLCH space: `'solid'` for primary brand fills,
+ * text, borders, and rings, or `'soft'` for noticeably lighter/softer brand tints
+ * (such as an active toggle switch track behind a solid brand thumb).
+ */
+export function classifyBrandMatch(
+  color: RgbaColor,
+  brandOklch: readonly OklchColor[],
+  oklch?: OklchColor,
+  hostScheme?: ThemeColorScheme,
+): BrandMatchKind | null {
+  if (brandOklch.length === 0 || color.a <= 0.005) {
+    return null;
+  }
+  const lch = oklch ?? rgbToOklch(color);
+  if (lch.C < 0.07) {
+    return null;
+  }
+  let matchedSoft = false;
+  for (const brand of brandOklch) {
+    if (hueDistance(lch.H, brand.H) <= 22 && Math.abs(lch.L - brand.L) <= 0.22) {
+      const lighterTint = lch.L > brand.L + 0.08;
+      const darkerTint = hostScheme === 'dark' && lch.L < brand.L - 0.1;
+      if ((lighterTint || darkerTint) && lch.C < brand.C * 0.85) {
+        matchedSoft = true;
+      } else {
+        return 'solid';
+      }
+    }
+  }
+  return matchedSoft ? 'soft' : null;
+}
+
 /**
  * True when a chromatic `color` closely matches one of a site's declared
  * primary brand accent colors (in OKLCH hue + chroma).
@@ -449,17 +545,289 @@ export function matchesBrandHue(
   color: RgbaColor,
   brandOklch: readonly OklchColor[],
   oklch?: OklchColor,
+  hostScheme?: ThemeColorScheme,
 ): boolean {
-  if (brandOklch.length === 0) {
+  return classifyBrandMatch(color, brandOklch, oklch, hostScheme) !== null;
+}
+
+/** Soft brand accent tint derived from `palette` (keeps active switch tracks distinct from solid thumbs). */
+export function softBrandAccent(palette: ThemePalette): string {
+  return mixHex(palette.accent, palette.surface, 0.5);
+}
+
+/** Parses site-declared brand hex strings into OKLCH colors for brand-hue matching. */
+export function parseBrandColorsOklch(brandColors: readonly string[] | undefined): OklchColor[] {
+  if (!brandColors || brandColors.length === 0) {
+    return [];
+  }
+  const result: OklchColor[] = [];
+  for (const hex of brandColors) {
+    const parsed = parseCssColor(hex);
+    if (parsed) {
+      result.push(rgbToOklch(parsed));
+    }
+  }
+  return result;
+}
+
+/**
+ * Classifies `color` against `brandOklch` and returns the match kind only when
+ * `color` is not already close to either the active solid or soft palette accent
+ * (`accentRgba` / `softAccentRgba`).
+ */
+export function matchUnmappedBrand(
+  color: RgbaColor,
+  brandOklch: readonly OklchColor[],
+  accentRgba?: RgbaColor,
+  softAccentRgba?: RgbaColor,
+  oklch?: OklchColor,
+  hostScheme?: ThemeColorScheme,
+): BrandMatchKind | null {
+  if (brandOklch.length === 0 || color.a <= 0.005) {
+    return null;
+  }
+  if (
+    (accentRgba && sameRgbaApprox(color, accentRgba, 12)) ||
+    (softAccentRgba && sameRgbaApprox(color, softAccentRgba, 12))
+  ) {
+    return null;
+  }
+  return classifyBrandMatch(color, brandOklch, oklch, hostScheme);
+}
+
+/**
+ * Maps a brand-matched color onto `palette.accent` (preserving translucency and
+ * keeping `'soft'` brand tints visibly distinct from solid `'solid'` accents).
+ */
+export function mapBrandColorToPalette(
+  color: RgbaColor,
+  match: BrandMatchKind,
+  palette: ThemePalette,
+): string {
+  const base = match === 'soft' ? softBrandAccent(palette) : palette.accent;
+  return color.a < 0.99 ? hexWithAlpha(base, color.a) : base;
+}
+
+const SHADOW_COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)/gi;
+const SAFE_BOX_SHADOW_RE = /^[a-z0-9\t ,.()%#/+_-]+$/i;
+const UNSAFE_BOX_SHADOW_RE = /\b(?:var|url|expression)\s*\(|\/\*|\*\//i;
+
+/** Strict CSS-injection safety gate for `box-shadow` values before emitting into `<style>` rules. */
+export function isSafeBoxShadowValue(rawShadow: string): boolean {
+  if (!rawShadow || rawShadow === 'none') {
     return false;
   }
-  const lch = oklch ?? rgbToOklch(color);
-  if (lch.C < 0.07) {
-    return false;
-  }
-  return brandOklch.some(
-    (brand) => hueDistance(lch.H, brand.H) <= 22 && Math.abs(lch.L - brand.L) <= 0.22,
+  const trimmed = rawShadow.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed !== 'none' &&
+    SAFE_BOX_SHADOW_RE.test(trimmed) &&
+    !UNSAFE_BOX_SHADOW_RE.test(trimmed)
   );
+}
+
+/** Fast pre-filter returning true when a safe `box-shadow` string contains any chromatic color token. */
+export function hasChromaticShadowColor(rawShadow: string): boolean {
+  if (!isSafeBoxShadowValue(rawShadow)) {
+    return false;
+  }
+  for (const match of rawShadow.matchAll(SHADOW_COLOR_TOKEN_RE)) {
+    const parsed = parseCssColor(match[0]);
+    if (parsed && parsed.a > 0.005 && !isNeutralColor(parsed, 0.065)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface RemappedBoxShadow {
+  readonly css: string;
+  readonly hasBrand: boolean;
+}
+
+const SHADOW_LENGTH_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/i;
+
+function splitTopLevelCommas(raw: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      parts.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) {
+    parts.push(tail);
+  }
+  return parts;
+}
+
+function classifyNeutralShadowLayer(
+  layerWithoutColor: string,
+  color: RgbaColor,
+  oklch: OklchColor,
+  hostScheme: ThemeColorScheme,
+  palette: ThemePalette,
+): string | null {
+  const tokens = layerWithoutColor.trim().split(/\s+/).filter(Boolean);
+  const lengths: number[] = [];
+  for (const tok of tokens) {
+    if (tok.toLowerCase() === 'inset') {
+      continue;
+    }
+    if (!SHADOW_LENGTH_RE.test(tok)) {
+      return null;
+    }
+    lengths.push(Number.parseFloat(tok));
+  }
+  if (lengths.length < 2) {
+    return null;
+  }
+  const x = lengths[0] ?? 0;
+  const y = lengths[1] ?? 0;
+  const blur = lengths[2] ?? 0;
+  const spread = lengths[3] ?? 0;
+
+  // Zero-blur 1–2px hairline shadow borders (e.g. `rgb(47, 51, 54) 0px 0px 0px 1px inset`,
+  // `rgb(47, 51, 54) 0px -1px 0px`) remap via `mapHostNeutralToPalette(..., 'border')` so pure
+  // canvas cutout rings stay matched to `palette.background` while divider hairlines map to `palette.border`.
+  if (blur === 0 && Math.abs(x) <= 2 && Math.abs(y) <= 2 && Math.abs(spread) <= 2) {
+    if (x === 0 && y === 0 && spread === 0) {
+      return null;
+    }
+    return mapHostNeutralToPalette(color, hostScheme, 'border', palette, oklch);
+  }
+
+  // Opposite-polarity blurred white popover glow (e.g. dark-mode X `rgba(255, 255, 255, 0.2) 0 0 15px`
+  // under a light theme) remaps to soft dark elevation ink so popovers stay crisp in light mode.
+  if (hostScheme === 'dark' && palette.colorScheme === 'light' && oklch.L > 0.75 && blur >= 4) {
+    return hexWithAlpha('#000000', Math.min(0.24, Math.max(0.08, color.a * 0.7)));
+  }
+  return null;
+}
+
+/**
+ * Rewrites brand-accent tokens AND neutral 1–2px hairline / opposite-polarity
+ * popover glow shadows in a validated `box-shadow` value while preserving all
+ * geometry and standard neutral drop shadows.
+ */
+export function remapBoxShadow(
+  rawShadow: string,
+  hostScheme: ThemeColorScheme,
+  brandOklch: readonly OklchColor[],
+  palette: ThemePalette,
+): RemappedBoxShadow | null {
+  if (!isSafeBoxShadowValue(rawShadow)) {
+    return null;
+  }
+  const layers = splitTopLevelCommas(rawShadow);
+  let changed = false;
+  let hasBrand = false;
+  const outLayers: string[] = [];
+
+  for (const layer of layers) {
+    let layerChanged = false;
+    let stripped: string | undefined;
+    const rewritten = layer.replace(SHADOW_COLOR_TOKEN_RE, (token) => {
+      const parsed = parseCssColor(token);
+      if (!parsed || parsed.a <= 0.005) {
+        return token;
+      }
+      const oklch = rgbToOklch(parsed);
+      const brandMatch = classifyBrandMatch(parsed, brandOklch, oklch, hostScheme);
+      if (brandMatch) {
+        layerChanged = true;
+        hasBrand = true;
+        return mapBrandColorToPalette(parsed, brandMatch, palette);
+      }
+      if (isNeutralColor(parsed, 0.045, oklch)) {
+        stripped ??= layer.replace(SHADOW_COLOR_TOKEN_RE, '').trim();
+        const neutralMapped = classifyNeutralShadowLayer(
+          stripped,
+          parsed,
+          oklch,
+          hostScheme,
+          palette,
+        );
+        if (neutralMapped) {
+          layerChanged = true;
+          return neutralMapped;
+        }
+      }
+      return token;
+    });
+    if (layerChanged) {
+      changed = true;
+    }
+    outLayers.push(rewritten);
+  }
+  return changed ? { css: outLayers.join(', '), hasBrand } : null;
+}
+
+/**
+ * Rewrites any brand-accent color tokens inside a validated `box-shadow` value to
+ * the active palette's accent while preserving all shadow geometry, inset keywords,
+ * and neutral shadow layers. Returns `null` when unsafe or when no token needs remapping.
+ */
+export function remapBrandBoxShadow(
+  rawShadow: string,
+  brandOklch: readonly OklchColor[],
+  palette: ThemePalette,
+  accentRgba?: RgbaColor,
+  softAccentRgba?: RgbaColor,
+  hostScheme?: ThemeColorScheme,
+): string | null {
+  if (brandOklch.length === 0 || !isSafeBoxShadowValue(rawShadow)) {
+    return null;
+  }
+  const resolvedSoftRgba =
+    softAccentRgba ??
+    (accentRgba ? (parseCssColor(softBrandAccent(palette)) ?? accentRgba) : undefined);
+  let changed = false;
+  const remapped = rawShadow.replace(SHADOW_COLOR_TOKEN_RE, (token) => {
+    const parsed = parseCssColor(token);
+    if (!parsed || parsed.a <= 0.005) {
+      return token;
+    }
+    const brandMatch = matchUnmappedBrand(
+      parsed,
+      brandOklch,
+      accentRgba,
+      resolvedSoftRgba,
+      undefined,
+      hostScheme,
+    );
+    if (!brandMatch) {
+      return token;
+    }
+    changed = true;
+    return mapBrandColorToPalette(parsed, brandMatch, palette);
+  });
+  return changed ? remapped : null;
+}
+
+const CANVAS_BG_CUTOFF_DARK = 0.2;
+const CANVAS_BG_CUTOFF_LIGHT = 0.015;
+
+/** True when an opaque neutral matches the host's base page-canvas tier. */
+export function isCanvasTierNeutral(
+  color: RgbaColor,
+  oklch: OklchColor,
+  hostScheme: ThemeColorScheme,
+): boolean {
+  if (color.a < 0.99 || !isNeutralColor(color, 0.045, oklch)) {
+    return false;
+  }
+  const t = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
+  const bgCutoff = hostScheme === 'dark' ? CANVAS_BG_CUTOFF_DARK : CANVAS_BG_CUTOFF_LIGHT;
+  return t <= bgCutoff;
 }
 
 /**
@@ -486,7 +854,7 @@ export function mapHostNeutralToPalette(
       baseHex = t > 0.5 ? palette.text : palette.background;
       return hexWithAlpha(baseHex, color.a);
     }
-    const bgCutoff = hostScheme === 'dark' ? 0.2 : 0.015;
+    const bgCutoff = hostScheme === 'dark' ? CANVAS_BG_CUTOFF_DARK : CANVAS_BG_CUTOFF_LIGHT;
     const surfaceCutoff = hostScheme === 'dark' ? 0.32 : 0.07;
     const surfaceAltCutoff = hostScheme === 'dark' ? 0.55 : 0.25;
     if (t <= bgCutoff) {
@@ -520,6 +888,23 @@ export function colorSchemeOf(
   oklch: OklchColor = rgbToOklch(color),
 ): ThemeColorScheme {
   return oklch.L < 0.5 ? 'dark' : 'light';
+}
+
+/** True when two RGBA colors match within per-channel RGB (and optional alpha) tolerance. */
+export function sameRgbaApprox(
+  a: RgbaColor,
+  b: RgbaColor,
+  rgbTolerance = 2,
+  alphaTolerance?: number,
+): boolean {
+  if (
+    Math.abs(a.r - b.r) > rgbTolerance ||
+    Math.abs(a.g - b.g) > rgbTolerance ||
+    Math.abs(a.b - b.b) > rgbTolerance
+  ) {
+    return false;
+  }
+  return alphaTolerance === undefined || Math.abs(a.a - b.a) <= alphaTolerance;
 }
 
 /** Shallow value equality for two optional `ThemePalette` objects. */

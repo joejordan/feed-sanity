@@ -1,5 +1,5 @@
 // Core Theme & Effects Studio configuration types, defaults, validation,
-// option metadata, and shader-free Studio Vibe descriptors.
+// option metadata, and shader-free Live Theme descriptors.
 
 import type {
   BackdropEffectId,
@@ -411,9 +411,9 @@ export function getClickEffectLabel(id: ClickEffectId): string | undefined {
   return CLICK_EFFECT_LABEL_BY_ID.get(id);
 }
 
-declare const STUDIO_VIBE_META_BRAND: unique symbol;
+declare const LIVE_THEME_META_BRAND: unique symbol;
 
-interface StudioVibeMetaData {
+interface LiveThemeMetaData {
   readonly id: string;
   readonly name: string;
   readonly tagline: string;
@@ -424,16 +424,16 @@ interface StudioVibeMetaData {
 }
 
 /**
- * Shader-free Studio Vibe descriptor used for matching, naming, and clearing vibes
- * without bundling GLSL shaders. Nominally distinct from `StudioVibe` so a
- * shader-less descriptor cannot be passed to `applyStudioVibe` / `vibeToThemeDocument`.
+ * Shader-free Live Theme descriptor used for matching, naming, and clearing Live Themes
+ * without bundling GLSL shaders. Nominally distinct from `LiveTheme` so a
+ * shader-less descriptor cannot be passed to `applyLiveTheme` / `liveThemeToDocument`.
  */
-export interface StudioVibeMeta extends StudioVibeMetaData {
-  readonly [STUDIO_VIBE_META_BRAND]: true;
+export interface LiveThemeMeta extends LiveThemeMetaData {
+  readonly [LIVE_THEME_META_BRAND]: true;
 }
 
-export interface StudioVibe {
-  readonly [STUDIO_VIBE_META_BRAND]?: never;
+export interface LiveTheme {
+  readonly [LIVE_THEME_META_BRAND]?: never;
   readonly id: string;
   readonly name: string;
   readonly tagline: string;
@@ -443,7 +443,7 @@ export interface StudioVibe {
   readonly effects: Partial<ThemeEffectsConfig>;
 }
 
-const RAW_STUDIO_VIBE_METAS: readonly StudioVibeMetaData[] = [
+const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
   {
     id: 'luminous-tide',
     name: 'Luminous Tide',
@@ -653,10 +653,10 @@ const RAW_STUDIO_VIBE_METAS: readonly StudioVibeMetaData[] = [
 ];
 
 /**
- * Shader-free Studio Vibe metadata for matching, naming, and clearing vibes
+ * Shader-free Live Theme metadata for matching, naming, and clearing Live Themes
  * without pulling flagship WebGL GLSL shader sources into lightweight bundles
- * (such as `popup.html`). Full `STUDIO_VIBES` with `customShader` attached live
- * in `./vibes.ts`.
+ * (such as `popup.html`). Full `LIVE_THEMES` with `customShader` attached live
+ * in `./live-themes.ts`.
  */
-export const STUDIO_VIBE_METAS: readonly StudioVibeMeta[] =
-  RAW_STUDIO_VIBE_METAS as readonly StudioVibeMeta[];
+export const LIVE_THEME_METAS: readonly LiveThemeMeta[] =
+  RAW_LIVE_THEME_METAS as readonly LiveThemeMeta[];

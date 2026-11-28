@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyBrandMatch,
   compositeOver,
+  hasChromaticShadowColor,
   isNeutralColor,
   isOppositePolarityNeutral,
+  mapBrandColorToPalette,
   mapHostNeutralToPalette,
   matchesBrandHue,
+  matchUnmappedBrand,
+  mixHex,
   parseCssColor,
+  remapBoxShadow,
+  remapBrandBoxShadow,
   rgbaContrastRatio,
   rgbToOklch,
+  softBrandAccent,
 } from './color';
 import { detectConfirmedHostColorScheme, detectHostColorScheme } from './host-scheme';
 import { findThemePreset } from './presets';
@@ -180,5 +188,96 @@ describe('core/theming/color', () => {
     // X Dim (#38444d) and dark chrome (#3e4144) are flagged as opposite-polarity on Light themes.
     expect(isOppositePolarityNeutral(parseCssColor('#38444d')!, 'light')).toBe(true);
     expect(isOppositePolarityNeutral(parseCssColor('#3e4144')!, 'light')).toBe(true);
+  });
+
+  it('classifies solid vs soft brand tints and remaps brand box-shadow rings cleanly', () => {
+    const xBlue = [rgbToOklch(parseCssColor('#1d9bf0')!)];
+    const solidBlue = parseCssColor('#1d9bf0')!;
+    const softBlue = parseCssColor('#8ecdf8')!;
+    const warningYellow = parseCssColor('#ffd400')!;
+
+    expect(classifyBrandMatch(solidBlue, xBlue)).toBe('solid');
+    expect(classifyBrandMatch(softBlue, xBlue)).toBe('soft');
+    expect(classifyBrandMatch(warningYellow, xBlue)).toBeNull();
+
+    expect(mapBrandColorToPalette(solidBlue, 'solid', mocha)).toBe(mocha.accent);
+    expect(mapBrandColorToPalette(softBlue, 'soft', mocha)).toBe(
+      mixHex(mocha.accent, mocha.surface, 0.5),
+    );
+
+    expect(hasChromaticShadowColor('0px 2px 8px rgba(0, 0, 0, 0.4)')).toBe(false);
+    expect(hasChromaticShadowColor('rgb(29, 155, 240) 0px 0px 0px 2px inset')).toBe(true);
+
+    // Multi-layer skin-tone selection ring: preserves neutral inner gap, remaps brand outer ring.
+    const remapped = remapBrandBoxShadow(
+      'rgb(15, 20, 25) 0px 0px 0px 2px, rgb(29, 155, 240) 0px 0px 0px 4px',
+      xBlue,
+      mocha,
+    );
+    expect(remapped).toBe(`rgb(15, 20, 25) 0px 0px 0px 2px, ${mocha.accent} 0px 0px 0px 4px`);
+
+    // Soft brand shadow remaps to softBrandAccent and translucent shadow preserves alpha.
+    expect(remapBrandBoxShadow('rgb(142, 205, 248) 0px 0px 0px 2px', xBlue, mocha)).toBe(
+      `${softBrandAccent(mocha)} 0px 0px 0px 2px`,
+    );
+    expect(remapBrandBoxShadow('rgba(29, 155, 240, 0.5) 0px 0px 6px', xBlue, mocha)).toContain(
+      '/ 50%) 0px 0px 6px',
+    );
+
+    // Zero-alpha brand colors never match.
+    expect(classifyBrandMatch({ r: 29, g: 155, b: 240, a: 0 }, xBlue)).toBeNull();
+
+    // Dark blue-accent preset (`midnight`) softBrandAccent is recognized as already mapped and never clobbered.
+    const midnight = findThemePreset('midnight')!.palette;
+    const fbBlue = [rgbToOklch(parseCssColor('#0866ff')!)];
+    const midnightAccentRgba = parseCssColor(midnight.accent)!;
+    const midnightSoftRgba = parseCssColor(softBrandAccent(midnight))!;
+    expect(
+      matchUnmappedBrand(midnightSoftRgba, fbBlue, midnightAccentRgba, midnightSoftRgba),
+    ).toBeNull();
+    expect(
+      remapBrandBoxShadow(
+        `${softBrandAccent(midnight)} 0px 0px 0px 2px`,
+        fbBlue,
+        midnight,
+        midnightAccentRgba,
+      ),
+    ).toBeNull();
+
+    // Strict CSS color parsing & box-shadow injection defense: reject trailing garbage, malformed slash-alpha, and CSS breakout payloads.
+    expect(parseCssColor('rgb(29, 155, 240 / 1 ")')).toBeNull();
+    expect(parseCssColor('rgb(29, 155, 240")')).toBeNull();
+    expect(parseCssColor('rgb(0 0 0 };*{background:red / 1)')).toBeNull();
+    expect(parseCssColor('rgb(0 0 0 / )')).toBeNull();
+    const maliciousShadow =
+      'var(--a, rgb(29, 155, 240 / 1 "));}}body{background:red!important}/*"))';
+    expect(hasChromaticShadowColor(maliciousShadow)).toBe(false);
+    expect(remapBrandBoxShadow(maliciousShadow, xBlue, mocha)).toBeNull();
+    expect(
+      remapBrandBoxShadow('rgb(29, 155, 240) 0 0 0 2px; } body { color: red }', xBlue, mocha),
+    ).toBeNull();
+
+    // Dark-host darker low-chroma brand chip (e.g. Gmail dark `#004a77`) classifies as soft on dark host.
+    const gmailBlue = [rgbToOklch(parseCssColor('#1a73e8')!)];
+    expect(classifyBrandMatch(parseCssColor('#004a77')!, gmailBlue, undefined, 'dark')).toBe(
+      'soft',
+    );
+
+    // remapBoxShadow handles hairline border shadows & dark-to-light white popover glows while preserving drop shadows.
+    expect(
+      remapBoxShadow('rgb(47, 51, 54) 0px 0px 0px 1px inset', 'dark', xBlue, warmPaper),
+    ).toEqual({
+      css: `${warmPaper.border} 0px 0px 0px 1px inset`,
+      hasBrand: false,
+    });
+    expect(
+      remapBoxShadow('rgba(255, 255, 255, 0.2) 0px 0px 15px', 'dark', xBlue, warmPaper)?.css,
+    ).toContain('rgb(0 0 0 /');
+    expect(remapBoxShadow('rgba(0, 0, 0, 0.35) 0px 4px 12px', 'dark', xBlue, warmPaper)).toBeNull();
+
+    // Host-scheme detection recognizes `dim` classes and site-declared root selectors like `shreddit-app`.
+    document.body.innerHTML = '<shreddit-app class="theme-dim"></shreddit-app>';
+    expect(detectConfirmedHostColorScheme(document, [':root', 'shreddit-app'])).toBe('dark');
+    document.body.innerHTML = '';
   });
 });

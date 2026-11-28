@@ -9,8 +9,8 @@ function schemeFromBackground(raw: string): ThemeColorScheme | null {
   return bg && bg.a >= 0.5 ? colorSchemeOf(bg) : null;
 }
 
-const DARK_CLASS_RE = /(?:^|[\s_-])dark(?:mode)?(?:$|[\s_-])/i;
-const LIGHT_CLASS_RE = /(?:^|[\s_-])light(?:mode)?(?:$|[\s_-])/i;
+const DARK_CLASS_RE = /(?:^|[\s_-])(?:dark|dim)(?:mode|theme)?(?:$|[\s_-])/i;
+const LIGHT_CLASS_RE = /(?:^|[\s_-])light(?:mode|theme)?(?:$|[\s_-])/i;
 const THEME_VALUE_ATTRS = [
   'data-theme',
   'data-color-mode',
@@ -70,7 +70,10 @@ function schemeFromRootAttributes(el: Element): ThemeColorScheme | null {
  * (e.g. `document_start` before host stylesheets load) so callers never lock an
  * unconfirmed `'light'` fallback.
  */
-export function detectConfirmedHostColorScheme(doc: Document): ThemeColorScheme | null {
+export function detectConfirmedHostColorScheme(
+  doc: Document,
+  extraRootSelectors?: readonly string[],
+): ThemeColorScheme | null {
   const view = doc.defaultView ?? globalThis;
   const roots = [doc.body, doc.documentElement].filter((el): el is HTMLElement => el !== null);
   for (const el of roots) {
@@ -100,10 +103,24 @@ export function detectConfirmedHostColorScheme(doc: Document): ThemeColorScheme 
       return attrScheme;
     }
   }
-  // Fallback probe for SPAs (e.g. X, React/Next/Vue apps) that leave `body`
-  // transparent and paint the canvas on an app mount container or main landmark.
-  for (const selector of SPA_CANVAS_SELECTORS) {
-    const container = doc.querySelector(selector);
+  // Fallback probe for SPAs (e.g. X, Reddit `shreddit-app`, React/Next/Vue apps)
+  // that leave `body` transparent and paint the canvas on an app mount container.
+  const probeSelectors: string[] = [...SPA_CANVAS_SELECTORS];
+  if (extraRootSelectors) {
+    for (const sel of extraRootSelectors) {
+      const trimmed = sel.trim();
+      if (trimmed && trimmed !== ':root' && !probeSelectors.includes(trimmed)) {
+        probeSelectors.push(trimmed);
+      }
+    }
+  }
+  for (const selector of probeSelectors) {
+    let container: Element | null = null;
+    try {
+      container = doc.querySelector(selector);
+    } catch {
+      continue;
+    }
     if (!container) {
       continue;
     }
@@ -111,6 +128,10 @@ export function detectConfirmedHostColorScheme(doc: Document): ThemeColorScheme 
       const bgScheme = schemeFromBackground(view.getComputedStyle(container).backgroundColor);
       if (bgScheme) {
         return bgScheme;
+      }
+      const attrScheme = schemeFromRootAttributes(container);
+      if (attrScheme) {
+        return attrScheme;
       }
     } catch {
       // Ignore detached/non-styled containers.
@@ -124,6 +145,9 @@ export function detectConfirmedHostColorScheme(doc: Document): ThemeColorScheme 
  * computed `body` / `documentElement` styles before our theme styles run,
  * defaulting to `'light'` when no explicit signal is present yet.
  */
-export function detectHostColorScheme(doc: Document): ThemeColorScheme {
-  return detectConfirmedHostColorScheme(doc) ?? 'light';
+export function detectHostColorScheme(
+  doc: Document,
+  extraRootSelectors?: readonly string[],
+): ThemeColorScheme {
+  return detectConfirmedHostColorScheme(doc, extraRootSelectors) ?? 'light';
 }

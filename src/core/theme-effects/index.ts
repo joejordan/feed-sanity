@@ -6,8 +6,8 @@ export type { DigitalRainInstance, MountDigitalRainOptions } from './digital-rai
 export type { DigitalRainOptions, RainIntro, RainLookName } from './digital-rain/settings';
 export type {
   BackdropOptionMeta,
-  StudioVibe,
-  StudioVibeMeta,
+  LiveTheme,
+  LiveThemeMeta,
   ThemeEffectsConfig,
 } from './model';
 export type {
@@ -45,6 +45,7 @@ export { createEffectsLayerController } from './controller';
 export { RAIN_CHARSETS } from './digital-rain/charsets';
 export { mountDigitalRain } from './digital-rain/mount';
 export { RAIN_PRESETS } from './digital-rain/settings';
+export { LIVE_THEMES } from './live-themes';
 export {
   BACKDROP_OPTIONS,
   CLICK_EFFECT_OPTIONS,
@@ -54,9 +55,9 @@ export {
   getClickEffectLabel,
   getSurfaceFinishLabel,
   hasActiveEffects,
+  LIVE_THEME_METAS,
   mergeEffectsPatch,
   readThemeEffectsConfig,
-  STUDIO_VIBE_METAS,
   SURFACE_FINISH_OPTIONS,
 } from './model';
 export {
@@ -105,4 +106,3 @@ export {
   PRISM_ANGLE_VAR,
   resolveGlassMetrics,
 } from './surfaces';
-export { STUDIO_VIBES } from './vibes';

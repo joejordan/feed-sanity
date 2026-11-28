@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { SavedValue } from '../../core/saved';
-import type { StudioVibe, ThemeEffectsConfig } from '../../core/theme-effects/model';
+import type { LiveTheme, ThemeEffectsConfig } from '../../core/theme-effects/model';
 import type {
   SavedThemeEntry,
   SaveLibraryThemeOptions,
@@ -15,26 +15,28 @@ import type {
 } from '../../core/theming';
 import type { OptionsPanel, PanelProps, PanelSearchItem } from '../options-dialog/panel';
 import type { AuditState } from './health-disclosure';
+import { LIVE_THEMES } from '../../core/theme-effects/live-themes';
 import { DEFAULT_THEME_EFFECTS } from '../../core/theme-effects/model';
-import { STUDIO_VIBES } from '../../core/theme-effects/vibes';
 import {
   analyzeThemeDocument,
-  applyStudioVibe,
+  applyLiveTheme,
   applyThemeDocument,
   applyThemePreset,
   BUILTIN_THEMES,
   clearThemeEffects,
   DEFAULT_THEME_DOCUMENT,
   documentEffectsToConfig,
-  findActiveStudioVibe,
+  findActiveLiveTheme,
   findActiveThemePreset,
   getPaletteSwatches,
+  hasEngineEffects,
   isThemeFontId,
   resolveTheme,
   sanitizeFontStack,
   updateThemeCustomCss,
   updateThemeCustomFontStack,
   updateThemeEffects,
+  updateThemeEngineParams,
   updateThemeTypography,
 } from '../../core/theming';
 import { CUSTOM_STYLESHEET_URL_KEY } from '../../features/custom-stylesheet/model';
@@ -51,10 +53,12 @@ import { useThemePreview } from '../use-theme-preview';
 import css from './appearance-panel.css?inline';
 import { CustomCssDisclosure } from './custom-css-disclosure';
 import { ThemeHealthDisclosure } from './health-disclosure';
+import { LayoutCustomizationDisclosure } from './layout-section';
 import { PaletteCustomizationDisclosure } from './palette-section';
-import { CreativeStudioCard, StudioVibesCard } from './studio-section';
+import { CreativeStudioCard, LiveThemesCard } from './studio-section';
 import { handleInlineFormKeyDown, ThemeLibraryCard } from './theme-library-card';
 import { ThemeSwatches, ThemeTransferDisclosure } from './theme-transfer';
+import { ThemeWorkbenchDisclosure } from './theme-workbench';
 
 export { readThemeDocument, THEME_DATA_KEY } from '../../core/theming';
 
@@ -105,7 +109,7 @@ function formatScanTime(date: Date): string {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 }
 
-type AppearanceDisclosureId = 'transfer' | 'health' | 'css';
+type AppearanceDisclosureId = 'transfer' | 'health' | 'css' | 'layout' | 'workbench';
 
 function AppearancePanelView({
   value,
@@ -188,23 +192,26 @@ function AppearancePanelView({
   const [initialDisclosure] = useState<AppearanceDisclosureId | null>(() =>
     consumePendingDisclosure(),
   );
-  const [transferOpen, setTransferOpen] = useState(() => initialDisclosure === 'transfer');
-  const [cssOpen, setCssOpen] = useState(
-    () =>
-      Boolean((value.customCss ?? '').trim() || savedStylesheetUrl.trim()) ||
-      initialDisclosure === 'css',
+  const [openDisclosures, setOpenDisclosures] = useState<Record<AppearanceDisclosureId, boolean>>(
+    () => ({
+      transfer: initialDisclosure === 'transfer',
+      css:
+        Boolean((value.customCss ?? '').trim() || savedStylesheetUrl.trim()) ||
+        initialDisclosure === 'css',
+      health: initialDisclosure === 'health',
+      layout:
+        Boolean(value.layout && Object.keys(value.layout).length > 0) ||
+        initialDisclosure === 'layout',
+      workbench: initialDisclosure === 'workbench',
+    }),
   );
-  const [healthOpen, setHealthOpen] = useState(() => initialDisclosure === 'health');
+  const toggleDisclosure = (id: AppearanceDisclosureId): void => {
+    setOpenDisclosures((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   useEffect(() => {
     const openTarget = (id: AppearanceDisclosureId): void => {
-      if (id === 'transfer') {
-        setTransferOpen(true);
-      } else if (id === 'health') {
-        setHealthOpen(true);
-      } else if (id === 'css') {
-        setCssOpen(true);
-      }
+      setOpenDisclosures((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     };
     registerDisclosureOpener(openTarget);
     return () => registerDisclosureOpener(undefined);
@@ -259,6 +266,26 @@ function AppearancePanelView({
     [controller],
   );
   const hoverPreview = useThemePreview(value, handlePreview, hoverPreviewEnabled);
+
+  const runLibraryAction = <R,>(
+    run: (client: ThemeLibraryClient) => Promise<R>,
+    onSuccess: ((result: R) => void) | undefined,
+    fallbackError: string,
+  ): Promise<boolean> => {
+    if (!library) {
+      return Promise.resolve(false);
+    }
+    return run(library).then(
+      (result) => {
+        onSuccess?.(result);
+        return true;
+      },
+      (error: unknown) => {
+        notify?.(error instanceof Error ? error.message : fallbackError);
+        return false;
+      },
+    );
+  };
 
   const updateLibraryPreference = <T,>(
     next: T,
@@ -316,22 +343,38 @@ function AppearancePanelView({
 
   const activeEffects = useMemo(() => documentEffectsToConfig(value.effects), [value.effects]);
   const effects: ThemeEffectsConfig = activeEffects ?? DEFAULT_THEME_EFFECTS;
-  const effectsActive = Boolean(activeEffects);
+  const effectsActive = Boolean(activeEffects) || hasEngineEffects(value.engineSpec);
 
   const previewEffects = (patch: Partial<ThemeEffectsConfig>): void => {
-    controller.preview(resolveTheme(updateThemeEffects(value, patch)));
+    handlePreview(updateThemeEffects(value, patch));
   };
 
   const updateEffects = (patch: Partial<ThemeEffectsConfig>, toastLabel?: string): void => {
     applyEdit(updateThemeEffects(value, patch), toastLabel);
   };
 
-  const applyVibe = (vibe: StudioVibe): void => {
+  const selectLiveTheme = (liveTheme: LiveTheme): void => {
     clearColorDrafts();
-    applyEdit(applyStudioVibe(value, vibe), `${vibe.name} theme applied`);
+    applyEdit(applyLiveTheme(value, liveTheme), `${liveTheme.name} theme applied`);
   };
 
-  const activeVibe = useMemo(() => findActiveStudioVibe(value), [value]);
+  const activeLiveTheme = useMemo(() => findActiveLiveTheme(value), [value]);
+
+  const engineSpecs = value.engineSpec?.params;
+  const engineParams =
+    engineSpecs && engineSpecs.length > 0
+      ? {
+          themeName: value.engineSpec?.meta.name ?? value.meta.name,
+          specs: engineSpecs,
+          values: value.engineSpec?.paramValues,
+          onPreview: (patch: Readonly<Record<string, string | number | boolean>>) =>
+            handlePreview(updateThemeEngineParams(value, patch)),
+          onCommit: (
+            patch: Readonly<Record<string, string | number | boolean>>,
+            toastLabel?: string,
+          ) => applyEdit(updateThemeEngineParams(value, patch), toastLabel),
+        }
+      : undefined;
 
   const selectColorTheme = (presetId: string, label: string): void => {
     clearColorDrafts();
@@ -349,26 +392,6 @@ function AppearancePanelView({
   ): void => {
     clearColorDrafts();
     applyEdit(applyThemeDocument(doc, options), `Imported theme "${doc.meta.name}"`);
-  };
-
-  const runLibraryAction = <R,>(
-    run: (client: ThemeLibraryClient) => Promise<R>,
-    onSuccess: ((result: R) => void) | undefined,
-    fallbackError: string,
-  ): Promise<boolean> => {
-    if (!library) {
-      return Promise.resolve(false);
-    }
-    return run(library).then(
-      (result) => {
-        onSuccess?.(result);
-        return true;
-      },
-      (error: unknown) => {
-        notify?.(error instanceof Error ? error.message : fallbackError);
-        return false;
-      },
-    );
   };
 
   const handleSaveToLibrary = (
@@ -421,7 +444,7 @@ function AppearancePanelView({
     lastAction: 'audit' | 'heal',
     extra?: { readonly healedCount: number; readonly beforeScore?: number },
   ): void => {
-    setHealthOpen(true);
+    setOpenDisclosures((prev) => (prev.health ? prev : { ...prev, health: true }));
     const report = controller.audit?.() ?? null;
     if (!report) {
       setAuditState(null);
@@ -536,13 +559,15 @@ function AppearancePanelView({
         />
       )}
 
-      <StudioVibesCard
-        activeVibe={activeVibe}
+      <LiveThemesCard
+        activeLiveTheme={activeLiveTheme}
         hoverPreviewEnabled={hoverPreviewEnabled}
-        onApplyVibe={applyVibe}
-        onPreviewVibe={(vibe) => {
-          if (vibe) {
-            hoverPreview.preview(`vibe:${vibe.id}`, () => applyStudioVibe(value, vibe));
+        onApplyLiveTheme={selectLiveTheme}
+        onPreviewLiveTheme={(liveTheme) => {
+          if (liveTheme) {
+            hoverPreview.preview(`live-theme:${liveTheme.id}`, () =>
+              applyLiveTheme(value, liveTheme),
+            );
           } else {
             hoverPreview.clear();
           }
@@ -633,7 +658,7 @@ function AppearancePanelView({
           value={value}
           activePreset={activePreset}
           draftResetKey={draftResetKey}
-          onPreviewEdit={(next) => controller.preview(resolveTheme(next))}
+          onPreviewEdit={handlePreview}
           onApplyEdit={applyEdit}
         />
       </SettingCard>
@@ -641,7 +666,8 @@ function AppearancePanelView({
       <CreativeStudioCard
         effects={effects}
         effectsActive={effectsActive}
-        activeVibe={activeVibe}
+        activeLiveTheme={activeLiveTheme}
+        engineParams={engineParams}
         jumpId="creative-studio"
         onPreviewEffects={previewEffects}
         onUpdateEffects={updateEffects}
@@ -716,10 +742,20 @@ function AppearancePanelView({
         </SettingRow>
       </SettingCard>
 
+      <SettingCard jumpId="layout-density">
+        <LayoutCustomizationDisclosure
+          open={openDisclosures.layout}
+          onToggle={() => toggleDisclosure('layout')}
+          value={value}
+          onPreviewEdit={handlePreview}
+          onApplyEdit={applyEdit}
+        />
+      </SettingCard>
+
       <SettingCard title="Theme Import & Export" jumpId="import-export-theme">
         <ThemeTransferDisclosure
-          open={transferOpen}
-          onToggle={() => setTransferOpen((open) => !open)}
+          open={openDisclosures.transfer}
+          onToggle={() => toggleDisclosure('transfer')}
           document={value}
           onImport={handleImportDocument}
           {...(library ? { onSaveToLibrary: handleSaveToLibrary } : {})}
@@ -731,8 +767,8 @@ function AppearancePanelView({
       <SettingCard title="Advanced">
         {effective && controller.audit && (
           <ThemeHealthDisclosure
-            open={healthOpen}
-            onToggle={() => setHealthOpen((open) => !open)}
+            open={openDisclosures.health}
+            onToggle={() => toggleDisclosure('health')}
             jumpId="theme-health"
             auditState={auditState}
             hasHeal={Boolean(controller.healNow)}
@@ -742,8 +778,8 @@ function AppearancePanelView({
         )}
 
         <CustomCssDisclosure
-          open={cssOpen}
-          onToggle={() => setCssOpen((open) => !open)}
+          open={openDisclosures.css}
+          onToggle={() => toggleDisclosure('css')}
           jumpId="custom-css"
           customCss={value.customCss ?? ''}
           onCustomCssChange={(nextCss) => applyEdit(updateThemeCustomCss(value, nextCss))}
@@ -752,6 +788,21 @@ function AppearancePanelView({
           stylesheetDraft={stylesheetDraft}
           onStylesheetDraftChange={setStylesheetDraft}
           onCommitStylesheetUrl={commitStylesheetUrl}
+        />
+
+        <ThemeWorkbenchDisclosure
+          open={openDisclosures.workbench}
+          onToggle={() => toggleDisclosure('workbench')}
+          jumpId="theme-workbench"
+          activeDocument={value}
+          onPreviewDocument={handlePreview}
+          onApplyDocument={(next, label) => {
+            clearColorDrafts();
+            applyEdit(next, label);
+          }}
+          {...(controller.onGlslError ? { onGlslError: controller.onGlslError } : {})}
+          {...(library ? { onSaveToLibrary: handleSaveToLibrary } : {})}
+          {...(notify ? { notify } : {})}
         />
       </SettingCard>
     </section>
@@ -846,6 +897,21 @@ export function appearancePanel(
         keywords: ['font', 'serif', 'mono', 'rounded', 'sans'],
       },
       {
+        id: 'layout-density',
+        title: 'Layout & Density',
+        description: 'Customize card corners, density, avatar shape, feed width, and banner style.',
+        keywords: ['layout', 'density', 'compact', 'radius', 'avatar', 'width', 'header'],
+        onSelect: () => requestDisclosure('layout'),
+      },
+      {
+        id: 'theme-workbench',
+        title: 'Live Theme Workbench (ThemeSpec v2)',
+        description:
+          'Author, validate, live-preview, and export ThemeSpec v2 themes & WebGL 2 shaders.',
+        keywords: ['workbench', 'themespec', 'v2', 'webgl2', 'glsl', 'shader', 'editor', 'studio'],
+        onSelect: () => requestDisclosure('workbench'),
+      },
+      {
         id: 'hover-preview',
         title: 'Live hover preview',
         description: 'Preview color and live themes when hovering or focusing cards.',
@@ -931,20 +997,20 @@ export function appearancePanel(
           'click',
         ],
       },
-      ...STUDIO_VIBES.map((vibe) => ({
-        id: `vibe:${vibe.id}`,
-        title: `Live Theme: ${vibe.name}`,
-        description: vibe.tagline,
+      ...LIVE_THEMES.map((liveTheme) => ({
+        id: `live-theme:${liveTheme.id}`,
+        title: `Live Theme: ${liveTheme.name}`,
+        description: liveTheme.tagline,
         keywords: [
           'live',
           'vibe',
           'studio',
           'effect',
-          vibe.id,
-          vibe.preset,
-          vibe.effects.backdrop ?? '',
+          liveTheme.id,
+          liveTheme.preset,
+          liveTheme.effects.backdrop ?? '',
         ],
-        onSelect: () => selectDocument(applyStudioVibe(saved.get(), vibe)),
+        onSelect: () => selectDocument(applyLiveTheme(saved.get(), liveTheme)),
       })),
       ...BUILTIN_THEMES.map((preset) => ({
         id: `preset:${preset.id}`,

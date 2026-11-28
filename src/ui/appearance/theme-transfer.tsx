@@ -18,8 +18,9 @@ import {
   getPaletteSwatches,
   MAX_THEME_FILE_BYTES,
   parseThemeDocument,
-  serializeThemeDocument,
+  serializeThemeSpec,
   THEME_FILE_EXTENSION,
+  themeDocumentToSpec,
   themeParseFailure,
   validateThemeImportUrl,
 } from '../../core/theming';
@@ -34,6 +35,15 @@ const DEFAULT_IMPORT_OPTIONS: ThemeImportOptions = {
 
 function isContrastWarning(warning: string): boolean {
   return warning.toLowerCase().includes('contrast');
+}
+
+function countCustomCssChars(doc: ThemeDocumentV1): number {
+  const baseChars = doc.customCss?.length ?? doc.engineSpec?.css?.global?.length ?? 0;
+  const siteChars = Object.values(doc.engineSpec?.css?.sites ?? {}).reduce(
+    (sum, s) => sum + s.length,
+    0,
+  );
+  return baseChars + siteChars;
 }
 
 export interface ThemeTransferDisclosureProps {
@@ -68,10 +78,10 @@ export function ThemeSwatches({ swatches }: { readonly swatches: readonly string
   );
 }
 
-/** Triggers a browser download of `doc` as a standalone `.fstheme.json` file. */
+/** Triggers a browser download of `doc` as a standalone unified v2 `.fstheme.json` file. */
 export function downloadThemeDocumentFile(doc: ThemeDocumentV1): string {
   const filename = `${doc.id}${THEME_FILE_EXTENSION}`;
-  downloadJsonFile(filename, serializeThemeDocument(doc));
+  downloadJsonFile(filename, serializeThemeSpec(themeDocumentToSpec(doc)));
   return filename;
 }
 
@@ -163,6 +173,7 @@ function ThemeImportPreview({
     parsed.hadCustomShader && doc.effects?.backdrop?.id === 'custom-shader'
       ? doc.effects.backdrop.shader
       : undefined;
+  const hasEngineShader = parsed.hadCustomShader && Boolean(doc.engineSpec) && !customShader;
 
   return (
     <div className="theme-transfer-preview" role="region" aria-label="Theme import preview">
@@ -213,7 +224,7 @@ function ThemeImportPreview({
         </div>
       )}
 
-      {parsed.hadCustomCss && doc.customCss && (
+      {parsed.hadCustomCss && (
         <label className="theme-transfer-css-optin">
           <input
             type="checkbox"
@@ -223,12 +234,12 @@ function ThemeImportPreview({
             }
           />
           <span>
-            Include custom CSS ({doc.customCss.length} chars; external imports/URLs stripped)
+            Include custom CSS ({countCustomCssChars(doc)} chars; external imports/URLs stripped)
           </span>
         </label>
       )}
 
-      {customShader && (
+      {(customShader || hasEngineShader) && (
         <label className="theme-transfer-css-optin">
           <input
             type="checkbox"
@@ -238,8 +249,9 @@ function ThemeImportPreview({
             }
           />
           <span>
-            Include custom GPU shader ({customShader.fragment.length} chars; WebGL sandbox with
-            slow-frame fallback)
+            {customShader
+              ? `Include custom GPU shader (${customShader.fragment.length} chars; WebGL sandbox with slow-frame fallback)`
+              : 'Include custom WebGL 2 GPU shader pipeline (sandboxed with automatic fallback)'}
           </span>
         </label>
       )}
@@ -334,7 +346,7 @@ export function ThemeTransferDisclosure({
   };
 
   const handleCopyJson = (): void => {
-    const json = serializeThemeDocument(activeDoc);
+    const json = serializeThemeSpec(themeDocumentToSpec(activeDoc));
     const clipboard = globalThis.navigator?.clipboard;
     if (!clipboard?.writeText) {
       setStatusMessage('Clipboard unavailable — use Export file instead.');
@@ -389,7 +401,7 @@ export function ThemeTransferDisclosure({
     dataTransfer: DataTransfer | null;
   }): void => {
     const types = event.dataTransfer?.types;
-    if (!types || !Array.from(types).includes('Files')) {
+    if (!types?.includes('Files')) {
       return;
     }
     event.preventDefault();
@@ -626,7 +638,7 @@ export function ThemeTransferDisclosure({
                 className="field theme-transfer-textarea"
                 rows={4}
                 aria-label="Paste theme JSON"
-                placeholder='{"format": "feed-sanity-theme", "schemaVersion": 1, ...}'
+                placeholder='{"format": "feed-sanity-theme", "schemaVersion": 2, ...}'
                 spellCheck={false}
                 value={pasteDraft}
                 onChange={(event) => {

@@ -7,8 +7,9 @@ import { instagramThemeMapping } from '../../sites/instagram/theme-mapping';
 import { redditThemeMapping } from '../../sites/reddit/theme-mapping';
 import { xThemeMapping } from '../../sites/x/theme-mapping';
 import { createDomEnvironment } from '../dom-env';
+import { resolvePopups } from '../theme-engine/materials';
 import {
-  applyStudioVibe,
+  applyLiveTheme,
   BUILTIN_THEMES,
   compileHostThemeCss,
   compileUiThemeCss,
@@ -38,6 +39,8 @@ import {
   getClickEffectLabel,
   getSurfaceFinishLabel,
   hasActiveEffects,
+  LIVE_THEME_METAS,
+  LIVE_THEMES,
   mergeEffectsPatch,
   mountClickEffects,
   parseCustomShader,
@@ -49,8 +52,6 @@ import {
   readThemeEffectsConfig,
   resolveEffectParams,
   resolveGlassMetrics,
-  STUDIO_VIBE_METAS,
-  STUDIO_VIBES,
   SURFACE_FINISH_IDS,
   sameEffectParams,
   validateEffectParams,
@@ -384,11 +385,11 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(RAIN_INTRO_NAMES).toEqual(RAIN_INTROS);
     expect(RAIN_LOOK_NAMES).toEqual(['theme', ...Object.keys(RAIN_PRESETS)]);
 
-    expect(STUDIO_VIBES.map((vibe) => vibe.id)).toEqual(STUDIO_VIBE_METAS.map((meta) => meta.id));
-    for (const meta of STUDIO_VIBE_METAS) {
+    expect(LIVE_THEMES.map((vibe) => vibe.id)).toEqual(LIVE_THEME_METAS.map((meta) => meta.id));
+    for (const meta of LIVE_THEME_METAS) {
       expect('customShader' in meta.effects).toBe(false);
     }
-    for (const vibe of STUDIO_VIBES) {
+    for (const vibe of LIVE_THEMES) {
       expect(BUILTIN_THEMES.some((theme) => theme.id === vibe.preset)).toBe(true);
       expect(BACKDROP_EFFECT_IDS).toContain(vibe.effects.backdrop ?? 'none');
       if (vibe.effects.backdrop === 'custom-shader') {
@@ -402,12 +403,12 @@ describe('Creative Theme & Effects Studio engine', () => {
       expect(metrics.columnAlpha).toBeGreaterThanOrEqual(0.8);
     }
 
-    const velvet = STUDIO_VIBES.find((v) => v.id === 'velvet-silk');
+    const velvet = LIVE_THEMES.find((v) => v.id === 'velvet-silk');
     expect(velvet).toMatchObject({
       preset: 'crimson-velvet',
       effects: { backdrop: 'silk', surface: 'glass', click: 'ripple' },
     });
-    const resolved = resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, velvet!));
+    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, velvet!));
     expect(resolved?.effects?.backdrop).toBe('silk');
     expect(compileHostThemeCss(resolved!, xThemeMapping, 'dark')).toContain(
       `[data-feed-sanity="${BACKDROP_OWN_VALUE}"]`,
@@ -415,12 +416,12 @@ describe('Creative Theme & Effects Studio engine', () => {
   });
 
   it('resolves Studio Vibes (Enter the Matrix & Vice City VI) and compiles backdrop reveal + surface finishes', () => {
-    const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    const viceVibe = STUDIO_VIBES.find((v) => v.id === 'vice-city-vi')!;
+    const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
     expect(matrixVibe).toBeDefined();
     expect(viceVibe).toBeDefined();
 
-    const matrixDoc = applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe);
+    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixVibe);
     expect(readThemeDocument(matrixDoc).effects?.backdrop?.id).toBe('digital-rain');
     expect(readThemeDocument(matrixDoc).effects?.click?.id).toBe('matrix-burst');
 
@@ -431,7 +432,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(hostCss).toContain('[data-fs-shell]');
     expect(hostCss).toContain('backdrop-filter: blur(');
 
-    const viceDoc = applyStudioVibe(DEFAULT_THEME_DOCUMENT, viceVibe);
+    const viceDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, viceVibe);
     const resolvedVice = resolveTheme(viceDoc)!;
     const viceCss = compileHostThemeCss(resolvedVice, xThemeMapping, 'dark');
     expect(viceCss).toContain('linear-gradient(145deg');
@@ -985,8 +986,8 @@ describe('Creative Theme & Effects Studio engine', () => {
     const controller = createThemeController(env, xThemeMapping, () => undefined);
     cleanups.push(() => controller.dispose());
 
-    const viceVibe = STUDIO_VIBES.find((v) => v.id === 'vice-city-vi')!;
-    const resolved = resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, viceVibe));
+    const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
+    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, viceVibe));
     controller.apply(resolved);
 
     expect(backdropHost()).not.toBeNull();
@@ -996,8 +997,8 @@ describe('Creative Theme & Effects Studio engine', () => {
   });
 
   it('layers backdrop at z-index -1 without body stacking traps and keeps popups opaque without ancestor backdrop-filter', () => {
-    const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
-    const resolved = resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, matrixVibe))!;
+    const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixVibe))!;
 
     const xCss = compileHostThemeCss(resolved, xThemeMapping, 'dark');
     expect(xCss).toContain('z-index: -1;');
@@ -1199,8 +1200,8 @@ describe('Creative Theme & Effects Studio engine', () => {
         }
       }
 
-      for (const vibe of STUDIO_VIBES) {
-        const resolved = resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, vibe))!;
+      for (const vibe of LIVE_THEMES) {
+        const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, vibe))!;
         const css = compileHostThemeCss(resolved, mapping, 'dark');
 
         // Invariant 1: Never inject a body-child stacking/position trap.
@@ -1221,8 +1222,8 @@ describe('Creative Theme & Effects Studio engine', () => {
           }
         }
 
-        // Invariant 3: Every declared popup selector receives a high-opacity (>= 0.95) background fill.
-        const declaredPopups = new Set(mapping.surfaces?.popups ?? []);
+        // Invariant 3: Every resolved popup selector receives a high-opacity (>= 0.95) background fill.
+        const declaredPopups = new Set(resolvePopups(mapping.surfaces));
         const popupRules = rules.filter((r) =>
           r.selector.split(/,\s*(?![^(]*\))/).some((sel) => declaredPopups.has(sel.trim())),
         );

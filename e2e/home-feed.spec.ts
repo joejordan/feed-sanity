@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
-import { STUDIO_VIBES } from '../src/core/theme-effects/vibes';
-import { vibeToThemeDocument } from '../src/core/theming/config';
+import { LIVE_THEMES } from '../src/core/theme-effects/live-themes';
+import { liveThemeToDocument } from '../src/core/theming/config';
 import { expect, OPTIONS_KEY, ORIGIN, THEME_KEY, test } from './extension';
 
 const HOME = `${ORIGIN}/`;
@@ -381,9 +381,9 @@ test('keeps the Home caret menu clickable and visible while a Studio theme backd
   store,
   stored,
 }) => {
-  const matrixVibe = STUDIO_VIBES.find((v) => v.id === 'enter-the-matrix')!;
+  const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
   await store({
-    [THEME_KEY]: vibeToThemeDocument(matrixVibe),
+    [THEME_KEY]: liveThemeToDocument(matrixTheme),
   });
 
   await page.goto(GROUPS);

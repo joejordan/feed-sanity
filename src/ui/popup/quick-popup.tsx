@@ -25,6 +25,7 @@ import {
   applyThemePreset,
   clearThemeEffects,
   flipThemeColorScheme,
+  hasEngineEffects,
   readThemeDocument,
   updateThemeEffects,
 } from '../../core/theming/config';
@@ -494,7 +495,9 @@ function ActiveTabView({
   const applyQuickTheme = (presetId: string): void => {
     const label =
       presetId === 'default' ? 'Site Default' : (findThemePreset(presetId)?.name ?? presetId);
-    const suffix = documentEffectsToConfig(theme.effects) ? ' (FX cleared)' : '';
+    const hasFx =
+      Boolean(documentEffectsToConfig(theme.effects)) || hasEngineEffects(theme.engineSpec);
+    const suffix = hasFx ? ' (FX cleared)' : '';
     updateThemeDocument(
       (current) => applyThemePreset(current, presetId),
       `Theme: ${label}${suffix}`,
@@ -537,7 +540,7 @@ function ActiveTabView({
   };
 
   const clearStudioEffects = (): void => {
-    if (!documentEffectsToConfig(theme.effects)) {
+    if (!documentEffectsToConfig(theme.effects) && !hasEngineEffects(theme.engineSpec)) {
       return;
     }
     updateThemeDocument((current) => clearThemeEffects(current), 'Studio effects off');

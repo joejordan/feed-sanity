@@ -13,6 +13,7 @@ import type {
   ThemeEffectsConfig,
 } from '../theme-effects/model';
 import type { CustomSceneSpec, CustomShaderSpec } from '../theme-effects/scene-schema';
+import type { CompiledTheme, LayoutTokens, ThemeSpec } from '../theme-engine/types';
 import type { SanitizedCssResult } from './css-sanitizer';
 import type {
   ThemeAmbientGlowSpot,
@@ -43,6 +44,12 @@ import {
   parseCustomShader,
   readClampedNumber,
 } from '../theme-effects/scene-schema';
+import {
+  normalizeLayoutTokens,
+  parseThemeSpec,
+  resolveCompiledEngineSpec,
+} from '../theme-engine/compiler';
+import { THEME_SPEC_VERSION } from '../theme-engine/types';
 import {
   contrastRatio,
   hydratePalette,
@@ -127,9 +134,13 @@ export interface ThemeDocumentV1 {
   /** `null` keeps the host site's native palette (orthogonal typography/effects/customCss). */
   readonly palette: ThemePalette | null;
   readonly typography?: ThemeDocumentTypography;
+  /** Optional cross-site declarative spatial layout tokens (`density`, `cardRadius`, `feedWidth`, etc.). */
+  readonly layout?: LayoutTokens;
   readonly chrome?: ThemeChromeConfig;
   readonly effects?: ThemeDocumentEffects;
   readonly customCss?: string;
+  /** Optional validated `ThemeSpec` v2 payload for multi-pass WebGL 2, procedural resources, signals, and declarative materials/interactions. */
+  readonly engineSpec?: ThemeSpec;
 }
 
 export type ThemeTrustTier = 'data-only' | 'custom-css' | 'custom-shader' | 'custom-css-and-shader';
@@ -349,11 +360,13 @@ export function configEffectsToDocument(
           id: normalized.click,
           ...(normalized.clickParams ? { params: normalized.clickParams } : {}),
         };
-  return {
+  const result: ThemeDocumentEffects = {
     ...(backdrop ? { backdrop } : {}),
     ...(surface ? { surface } : {}),
     ...(click ? { click } : {}),
   };
+  DOCUMENT_EFFECTS_CONFIG_CACHE.set(result, normalized);
+  return result;
 }
 
 function warnUnsupportedEffect(
@@ -511,6 +524,19 @@ const OPTIONAL_HEX_KEYS = [
   'danger',
 ] as const;
 
+function pushPaletteContrastWarnings(palette: ThemePalette, warnings: string[]): void {
+  const textContrast = minTextContrast(palette.text, palette.background, palette.surface);
+  if (textContrast < WCAG_AA_TEXT_CONTRAST) {
+    warnings.push(`Low text contrast (${textContrast.toFixed(1)}:1 — WCAG AA recommends 4.5:1+).`);
+  }
+  const accentContrast = contrastRatio(palette.accentText, palette.accent);
+  if (accentContrast < WCAG_AA_ACCENT_CONTRAST) {
+    warnings.push(
+      `Low accent button contrast (${accentContrast.toFixed(1)}:1 — recommends 3.0:1+).`,
+    );
+  }
+}
+
 function parseDocumentPalette(
   rawPalette: unknown,
   errors: string[],
@@ -574,16 +600,7 @@ function parseDocumentPalette(
     ...parsedOptional,
   });
 
-  const textContrast = minTextContrast(palette.text, palette.background, palette.surface);
-  if (textContrast < WCAG_AA_TEXT_CONTRAST) {
-    warnings.push(`Low text contrast (${textContrast.toFixed(1)}:1 — WCAG AA recommends 4.5:1+).`);
-  }
-  const accentContrast = contrastRatio(palette.accentText, palette.accent);
-  if (accentContrast < WCAG_AA_ACCENT_CONTRAST) {
-    warnings.push(
-      `Low accent button contrast (${accentContrast.toFixed(1)}:1 — recommends 3.0:1+).`,
-    );
-  }
+  pushPaletteContrastWarnings(palette, warnings);
   return palette;
 }
 
@@ -655,9 +672,86 @@ function exceedsMaxBytes(input: string): boolean {
   return TEXT_ENCODER.encode(input).byteLength > MAX_THEME_FILE_BYTES;
 }
 
+/** Converts an already-compiled v2 `CompiledTheme` into a `ThemeDocumentV1` without re-parsing. */
+export function compiledThemeToDocument(compiled: CompiledTheme): ThemeDocumentV1 {
+  const spec = compiled.spec;
+  const rawMeta = isRecord(spec.meta) ? spec.meta : null;
+  const cleanName = cleanDocumentText(spec.meta.name, 64) ?? 'Custom Theme';
+  const meta = parseDocumentMeta(rawMeta, cleanName);
+  const id = slugifyThemeId(spec.id || cleanName);
+  const rawPreset = spec.typography?.preset;
+  const presetFont = isThemeFontId(rawPreset) && rawPreset !== 'default' ? rawPreset : undefined;
+  const customStack = spec.typography?.stack ? sanitizeFontStack(spec.typography.stack) : undefined;
+  const typography: ThemeDocumentTypography | undefined =
+    presetFont || customStack
+      ? {
+          ...(presetFont ? { preset: presetFont } : {}),
+          ...(customStack ? { customStack } : {}),
+        }
+      : undefined;
+  const customCss = compiled.css?.global;
+
+  return {
+    format: THEME_FILE_FORMAT,
+    schemaVersion: THEME_SCHEMA_VERSION,
+    id,
+    meta,
+    palette: compiled.palette,
+    ...(typography ? { typography } : {}),
+    ...(compiled.layout ? { layout: compiled.layout } : {}),
+    ...(compiled.chrome ? { chrome: compiled.chrome } : {}),
+    ...(customCss ? { customCss } : {}),
+    engineSpec: spec,
+  };
+}
+
+function parseV2ThemeSpecDocument(raw: Record<string, unknown>): ThemeParseResult {
+  const result = parseThemeSpec(raw);
+  const errors = result.diagnostics
+    .filter((d) => d.severity === 'error')
+    .map((d) => `${d.path}: ${d.message}`);
+  const warnings = result.diagnostics
+    .filter((d) => d.severity === 'warning')
+    .map((d) => `${d.path}: ${d.message}`);
+
+  if (!result.ok || !result.compiled) {
+    return {
+      ok: false,
+      errors: errors.length > 0 ? errors : ['Invalid v2 ThemeSpec document.'],
+      warnings,
+      hadCustomCss: false,
+      hadCustomShader: false,
+      strippedCssRules: result.strippedCssRules,
+    };
+  }
+
+  const compiled = result.compiled;
+  if (compiled.palette) {
+    pushPaletteContrastWarnings(compiled.palette, warnings);
+  }
+  if (result.strippedCssRules > 0) {
+    warnings.push(
+      `Stripped ${result.strippedCssRules} external/unsafe CSS directive(s) (@import/url).`,
+    );
+  }
+  const document = compiledThemeToDocument(compiled);
+
+  return {
+    ok: true,
+    document,
+    capabilities: analyzeThemeDocument(document),
+    errors: [],
+    warnings,
+    hadCustomCss: compiled.capabilities.hasCustomCss,
+    hadCustomShader: compiled.capabilities.usesWebgl,
+    strippedCssRules: result.strippedCssRules,
+  };
+}
+
 /**
  * Strictly parses, validates, clamps, hydrates, and sanitizes a `.fstheme.json`
- * string or plain object into a safe `ThemeDocumentV1`.
+ * string or plain object into a safe `ThemeDocumentV1` (accepting both schema v1
+ * and unified `ThemeSpec` v2).
  */
 export function parseThemeDocument(input: unknown): ThemeParseResult {
   let raw: unknown = input;
@@ -676,6 +770,10 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
     return themeParseFailure('Theme document must be a JSON object.');
   }
 
+  if (raw.format === THEME_FILE_FORMAT && raw.schemaVersion === THEME_SPEC_VERSION) {
+    return parseV2ThemeSpecDocument(raw);
+  }
+
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -684,9 +782,9 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
   }
   if (typeof raw.schemaVersion !== 'number' || !Number.isInteger(raw.schemaVersion)) {
     errors.push(`Expected integer "schemaVersion": ${THEME_SCHEMA_VERSION}.`);
-  } else if (raw.schemaVersion > THEME_SCHEMA_VERSION) {
+  } else if (raw.schemaVersion > THEME_SPEC_VERSION) {
     errors.push(
-      `Unsupported schemaVersion ${raw.schemaVersion} (this version of Feed Sanity supports up to v${THEME_SCHEMA_VERSION}).`,
+      `Unsupported schemaVersion ${raw.schemaVersion} (this version of Feed Sanity supports up to v${THEME_SPEC_VERSION}).`,
     );
   } else if (raw.schemaVersion < 1) {
     errors.push(`Invalid schemaVersion ${raw.schemaVersion}.`);
@@ -700,16 +798,38 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
 
   const palette = parseDocumentPalette(raw.palette, errors, warnings);
   const typography = parseDocumentTypography(raw.typography, warnings);
+  const layout = normalizeLayoutTokens(raw.layout);
   const chrome = parseChrome(raw.chrome);
   const { effects, hadCustomShader } = parseEffects(raw.effects, errors, warnings);
 
+  let engineSpec: ThemeSpec | undefined;
+  let engineHadCss = false;
+  let engineHadShader = false;
+  let engineStrippedCss = 0;
+  if (isRecord(raw.engineSpec)) {
+    const compiled = parseThemeSpec(raw.engineSpec);
+    if (compiled.ok && compiled.compiled) {
+      engineSpec = compiled.compiled.spec;
+      engineHadCss = compiled.compiled.capabilities.hasCustomCss;
+      engineHadShader = compiled.compiled.capabilities.usesWebgl;
+      engineStrippedCss = compiled.strippedCssRules;
+      if (engineStrippedCss > 0) {
+        warnings.push(
+          `Stripped ${engineStrippedCss} external/unsafe CSS directive(s) (@import/url).`,
+        );
+      }
+    } else {
+      warnings.push('Ignored invalid embedded engineSpec payload.');
+    }
+  }
+
   let customCss: string | undefined;
-  let hadCustomCss = false;
-  let strippedCssRules = 0;
+  let hadCustomCss = engineHadCss;
+  let strippedCssRules = engineStrippedCss;
   if (typeof raw.customCss === 'string' && raw.customCss.trim().length > 0) {
     hadCustomCss = true;
     const sanitized = sanitizeCustomCss(raw.customCss);
-    strippedCssRules = sanitized.strippedCount;
+    strippedCssRules += sanitized.strippedCount;
     if (sanitized.strippedCount > 0) {
       warnings.push(
         `Stripped ${sanitized.strippedCount} external/unsafe CSS directive(s) (@import/url).`,
@@ -724,7 +844,14 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
   }
 
   if (errors.length > 0 || !name) {
-    return { ok: false, errors, warnings, hadCustomCss, hadCustomShader, strippedCssRules };
+    return {
+      ok: false,
+      errors,
+      warnings,
+      hadCustomCss,
+      hadCustomShader: hadCustomShader || engineHadShader,
+      strippedCssRules,
+    };
   }
 
   const meta = parseDocumentMeta(rawMeta, name);
@@ -736,9 +863,11 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
     meta,
     palette,
     ...(typography ? { typography } : {}),
+    ...(layout ? { layout } : {}),
     ...(chrome ? { chrome } : {}),
     ...(effects ? { effects } : {}),
     ...(customCss ? { customCss } : {}),
+    ...(engineSpec ? { engineSpec } : {}),
   };
 
   return {
@@ -748,12 +877,12 @@ export function parseThemeDocument(input: unknown): ThemeParseResult {
     errors: [],
     warnings,
     hadCustomCss,
-    hadCustomShader,
+    hadCustomShader: hadCustomShader || engineHadShader,
     strippedCssRules,
   };
 }
 
-function stableHashHex(text: string): string {
+export function stableHashHex(text: string): string {
   // Dual independent 32-bit FNV-1a accumulators -> 16-char deterministic hex fingerprint.
   let h1 = 0x81_1c_9d_c5;
   let h2 = 0x9e_37_79_b9;
@@ -795,15 +924,49 @@ export function analyzeThemeDocument(doc: ThemeDocumentV1): ThemeCapabilities {
   if (cached) {
     return cached;
   }
-  const hasCustomCss = Boolean(doc.customCss && doc.customCss.trim().length > 0);
-  const backdropId = doc.effects?.backdrop?.id;
-  const sceneLayerCount =
-    backdropId === 'custom-scene' ? (doc.effects?.backdrop?.scene?.layers.length ?? 0) : 0;
+  const engineCompiled = resolveCompiledEngineSpec(doc.engineSpec);
+  const engineCaps = engineCompiled?.capabilities;
+  const hasCustomCss = Boolean(
+    (doc.customCss && doc.customCss.trim().length > 0) || engineCaps?.hasCustomCss,
+  );
+  const rawBackdropId = doc.effects?.backdrop?.id;
+  const engineUseId = engineCompiled?.backdrop?.use;
+  let backdropId: BackdropEffectId | undefined;
+  if (rawBackdropId && rawBackdropId !== 'none') {
+    backdropId = rawBackdropId;
+  } else if (engineUseId && isOneOf(engineUseId, BACKDROP_EFFECT_IDS) && engineUseId !== 'none') {
+    backdropId = engineUseId;
+  }
+  let sceneLayerCount = 0;
+  if (rawBackdropId === 'custom-scene') {
+    sceneLayerCount = doc.effects?.backdrop?.scene?.layers.length ?? 0;
+  } else if (engineCaps && !engineCaps.usesWebgl) {
+    sceneLayerCount = engineCaps.backdropLayerCount;
+  }
   const hasCustomScene = sceneLayerCount > 0;
   const hasCustomShader =
-    backdropId === 'custom-shader' && Boolean(doc.effects?.backdrop?.shader?.fragment);
-  const surfaceFinish = doc.effects?.surface?.finish;
-  const clickId = doc.effects?.click?.id;
+    (rawBackdropId === 'custom-shader' && Boolean(doc.effects?.backdrop?.shader?.fragment)) ||
+    Boolean(engineCaps?.usesWebgl);
+  const rawMaterialPreset =
+    typeof doc.engineSpec?.material === 'string'
+      ? doc.engineSpec.material
+      : doc.engineSpec?.material?.extends;
+  let surfaceFinish: SurfaceFinishId | undefined;
+  if (doc.effects?.surface?.finish && doc.effects.surface.finish !== 'default') {
+    surfaceFinish = doc.effects.surface.finish;
+  } else if (rawMaterialPreset && isOneOf(rawMaterialPreset, SURFACE_FINISH_IDS)) {
+    surfaceFinish = rawMaterialPreset;
+  }
+  const rawInteractionPreset =
+    typeof doc.engineSpec?.interactions === 'string'
+      ? doc.engineSpec.interactions
+      : doc.engineSpec?.interactions?.extends;
+  let clickId: ClickEffectId | undefined;
+  if (doc.effects?.click?.id && doc.effects.click.id !== 'none') {
+    clickId = doc.effects.click.id;
+  } else if (rawInteractionPreset && isOneOf(rawInteractionPreset, CLICK_EFFECT_IDS)) {
+    clickId = rawInteractionPreset;
+  }
   const hasTypography = Boolean(
     (doc.typography?.preset && doc.typography.preset !== 'default') || doc.typography?.customStack,
   );
@@ -826,9 +989,11 @@ export function analyzeThemeDocument(doc: ThemeDocumentV1): ThemeCapabilities {
       canonicalJsonValue({
         palette: doc.palette,
         typography: doc.typography,
+        layout: doc.layout,
         chrome: doc.chrome,
         effects: doc.effects,
         customCss: doc.customCss,
+        engineSpec: doc.engineSpec,
       }),
     ),
   );
@@ -869,13 +1034,15 @@ export function autoFixDocumentContrast(doc: ThemeDocumentV1): ThemeDocumentV1 {
   if (nextText === p.text && nextAccentText === p.accentText) {
     return doc;
   }
+  const nextPalette: ThemePalette = {
+    ...p,
+    text: nextText,
+    accentText: nextAccentText,
+  };
   return {
     ...doc,
-    palette: {
-      ...p,
-      text: nextText,
-      accentText: nextAccentText,
-    },
+    palette: nextPalette,
+    ...(doc.engineSpec ? { engineSpec: { ...doc.engineSpec, palette: nextPalette } } : {}),
   };
 }
 

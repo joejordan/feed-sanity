@@ -134,4 +134,38 @@ describe('core/theming/audit', () => {
     expect(onLightHost.summary.polarityLeak).toBe(0);
     expect(onLightHost.score).toBe(100);
   });
+
+  it('exempts nested inverted SVG icon buttons on dark hosts while still flagging badges inside large card links', () => {
+    const midnight = findThemePreset('midnight')!.palette;
+    document.body.style.backgroundColor = midnight.background;
+    document.body.innerHTML = `
+      <div id="nav-btn" role="button" aria-label="Next photo" style="color: rgb(228, 230, 235);">
+        <div id="nav-circle" style="background-color: rgb(255, 255, 255); color: rgb(228, 230, 235);">
+          <svg width="24" height="24" fill="currentColor" style="color: rgb(8, 8, 9);">
+            <path d="M9 5l7 7-7 7"></path>
+          </svg>
+        </div>
+      </div>
+      <a id="card-link" href="/post/1">
+        <div id="card-badge" style="background-color: rgb(255, 255, 255); color: rgb(8, 8, 9);">Badge</div>
+      </a>
+    `;
+    const navBtn = document.querySelector('#nav-btn') as HTMLElement;
+    const navCircle = document.querySelector('#nav-circle') as HTMLElement;
+    const cardLink = document.querySelector('#card-link') as HTMLElement;
+    const cardBadge = document.querySelector('#card-badge') as HTMLElement;
+    navBtn.getBoundingClientRect = () => new DOMRect(0, 0, 80, 600);
+    navCircle.getBoundingClientRect = () => new DOMRect(16, 276, 48, 48);
+    cardLink.getBoundingClientRect = () => new DOMRect(100, 0, 500, 300);
+    cardBadge.getBoundingClientRect = () => new DOMRect(112, 12, 80, 24);
+
+    // On a dark host under a Dark theme: nested white SVG circle is exempt (0 leaks),
+    // while the white badge inside the large card-wrapping `<a>` IS flagged (1 leak).
+    const onDarkHost = auditThemeCoverage(document, midnight, { hostScheme: 'dark' });
+    expect(onDarkHost.summary.polarityLeak).toBe(1);
+
+    // On a light host under a Dark theme: BOTH white surfaces are flagged (2 leaks).
+    const onLightHost = auditThemeCoverage(document, midnight, { hostScheme: 'light' });
+    expect(onLightHost.summary.polarityLeak).toBe(2);
+  });
 });

@@ -1,7 +1,8 @@
 // Canonical ThemeDocumentV1 state model, built-in catalog materializers,
 // and immutable document editors.
 
-import type { StudioVibe, StudioVibeMeta, ThemeEffectsConfig } from '../theme-effects/model';
+import type { LiveTheme, LiveThemeMeta, ThemeEffectsConfig } from '../theme-effects/model';
+import type { LayoutTokens, ThemeSpec } from '../theme-engine/types';
 import type { PaletteMood } from './color';
 import type { ThemeDocumentV1 } from './document';
 import type {
@@ -15,11 +16,12 @@ import type {
 import { isRecord } from '../storage';
 import {
   DEFAULT_THEME_EFFECTS,
+  LIVE_THEME_METAS,
   mergeEffectsPatch,
   readThemeEffectsConfig,
-  STUDIO_VIBE_METAS,
 } from '../theme-effects/model';
 import { readClampedNumber } from '../theme-effects/scene-schema';
+import { normalizeLayoutTokens, resolveCompiledEngineSpec } from '../theme-engine/compiler';
 import {
   contrastingText,
   flipPaletteScheme,
@@ -50,8 +52,8 @@ export const DEFAULT_THEME_DOCUMENT: ThemeDocumentV1 = {
   palette: null,
 };
 
-const STUDIO_VIBE_BY_ID: ReadonlyMap<string, StudioVibeMeta> = new Map(
-  STUDIO_VIBE_METAS.map((vibe) => [vibe.id, vibe]),
+const LIVE_THEME_BY_ID: ReadonlyMap<string, LiveThemeMeta> = new Map(
+  LIVE_THEME_METAS.map((liveTheme) => [liveTheme.id, liveTheme]),
 );
 
 function optionalSwatches(
@@ -63,16 +65,13 @@ function optionalSwatches(
   return swatches.length >= 2 ? { swatches } : {};
 }
 
-function matchStudioVibe(
-  presetId: string,
-  effects: ThemeEffectsConfig,
-): StudioVibeMeta | undefined {
-  return STUDIO_VIBE_METAS.find(
-    (vibe) =>
-      presetId === vibe.preset &&
-      effects.backdrop === (vibe.effects.backdrop ?? 'none') &&
-      effects.surface === (vibe.effects.surface ?? 'default') &&
-      effects.click === (vibe.effects.click ?? 'none'),
+function matchLiveTheme(presetId: string, effects: ThemeEffectsConfig): LiveThemeMeta | undefined {
+  return LIVE_THEME_METAS.find(
+    (liveTheme) =>
+      presetId === liveTheme.preset &&
+      effects.backdrop === (liveTheme.effects.backdrop ?? 'none') &&
+      effects.surface === (liveTheme.effects.surface ?? 'default') &&
+      effects.click === (liveTheme.effects.click ?? 'none'),
   );
 }
 
@@ -92,20 +91,22 @@ export function presetToThemeDocument(preset: ThemePreset): ThemeDocumentV1 {
   };
 }
 
-/** Materializes a curated `StudioVibe` as a canonical `ThemeDocumentV1`. */
-export function vibeToThemeDocument(vibe: StudioVibe): ThemeDocumentV1 {
-  const basePreset = findThemePreset(vibe.preset);
-  const fullEffects = readThemeEffectsConfig({ ...DEFAULT_THEME_EFFECTS, ...vibe.effects });
+/** Materializes a curated `LiveTheme` as a canonical `ThemeDocumentV1`. */
+export function liveThemeToDocument(liveTheme: LiveTheme): ThemeDocumentV1 {
+  const basePreset = findThemePreset(liveTheme.preset);
+  const fullEffects = readThemeEffectsConfig({ ...DEFAULT_THEME_EFFECTS, ...liveTheme.effects });
   const docEffects = configEffectsToDocument(fullEffects);
   const fontPreset =
-    vibe.font && isThemeFontId(vibe.font) && vibe.font !== 'default' ? vibe.font : undefined;
+    liveTheme.font && isThemeFontId(liveTheme.font) && liveTheme.font !== 'default'
+      ? liveTheme.font
+      : undefined;
   return {
     format: THEME_FILE_FORMAT,
     schemaVersion: THEME_SCHEMA_VERSION,
-    id: vibe.id,
+    id: liveTheme.id,
     meta: {
-      name: vibe.name,
-      description: vibe.tagline,
+      name: liveTheme.name,
+      description: liveTheme.tagline,
       ...optionalSwatches(basePreset?.palette ?? null, basePreset?.swatches),
     },
     palette: basePreset?.palette ?? null,
@@ -117,8 +118,8 @@ export function vibeToThemeDocument(vibe: StudioVibe): ThemeDocumentV1 {
 
 /**
  * Resolves a canonical `ThemeDocumentV1` into an active `ResolvedTheme` (or
- * `null` when representing Site Default with no color, typography, chrome,
- * effects, or custom CSS overrides).
+ * `null` when representing Site Default with no color, typography, layout,
+ * chrome, effects, engineSpec, or custom CSS overrides).
  */
 export function resolveTheme(doc: ThemeDocumentV1): ResolvedTheme | null {
   const palette = doc.palette;
@@ -129,8 +130,18 @@ export function resolveTheme(doc: ThemeDocumentV1): ResolvedTheme | null {
   const customCss = doc.customCss?.trim() ?? '';
   const activeEffects = documentEffectsToConfig(doc.effects);
   const chrome = doc.chrome;
+  const layout = doc.layout;
+  const engineTheme = resolveCompiledEngineSpec(doc.engineSpec);
 
-  if (!palette && !fontFamily && !customCss && !activeEffects && !chrome) {
+  if (
+    !palette &&
+    !fontFamily &&
+    !customCss &&
+    !activeEffects &&
+    !chrome &&
+    !layout &&
+    !engineTheme
+  ) {
     return null;
   }
 
@@ -138,8 +149,10 @@ export function resolveTheme(doc: ThemeDocumentV1): ResolvedTheme | null {
     palette,
     ...(fontFamily ? { fontFamily } : {}),
     ...(customCss ? { customCss } : {}),
+    ...(layout ? { layout } : {}),
     ...(chrome ? { chrome } : {}),
     ...(activeEffects ? { effects: activeEffects } : {}),
+    ...(engineTheme ? { engineTheme } : {}),
   };
 }
 
@@ -152,7 +165,13 @@ function isEmptyThemeDocument(
     (fontPreset && fontPreset !== 'default') || doc.typography?.customStack,
   );
   return (
-    !doc.palette && !hasTypography && !doc.chrome && !(doc.customCss?.trim() ?? '') && !effects
+    !doc.palette &&
+    !hasTypography &&
+    !doc.layout &&
+    !doc.chrome &&
+    !(doc.customCss?.trim() ?? '') &&
+    !effects &&
+    !doc.engineSpec
   );
 }
 
@@ -161,32 +180,32 @@ export function isSiteDefaultDocument(doc: ThemeDocumentV1): boolean {
   return isEmptyThemeDocument(doc, documentEffectsToConfig(doc.effects));
 }
 
-/** Returns the built-in `ThemePreset` underlying `doc`, if any (including Studio Vibes). */
+/** Returns the built-in `ThemePreset` underlying `doc`, if any (including Live Themes). */
 export function findActiveThemePreset(doc: ThemeDocumentV1): ThemePreset | undefined {
   const direct = findThemePreset(doc.id);
   if (direct) {
     return direct;
   }
-  const vibe = STUDIO_VIBE_BY_ID.get(doc.id);
-  return vibe ? findThemePreset(vibe.preset) : undefined;
+  const liveTheme = LIVE_THEME_BY_ID.get(doc.id);
+  return liveTheme ? findThemePreset(liveTheme.preset) : undefined;
 }
 
-/** Returns the matching curated Studio Vibe metadata when `doc`'s active effects and base preset match it. */
-export function findActiveStudioVibe(doc: ThemeDocumentV1): StudioVibeMeta | undefined {
+/** Returns the matching curated Live Theme metadata when `doc`'s active effects and base preset match it. */
+export function findActiveLiveTheme(doc: ThemeDocumentV1): LiveThemeMeta | undefined {
   const effects = documentEffectsToConfig(doc.effects);
   if (!effects) {
     return undefined;
   }
   const basePreset = findActiveThemePreset(doc);
-  return basePreset ? matchStudioVibe(basePreset.id, effects) : undefined;
+  return basePreset ? matchLiveTheme(basePreset.id, effects) : undefined;
 }
 
-/** True when `doc` is an imported or external custom `.fstheme.json` document rather than a built-in preset/vibe. */
+/** True when `doc` is an imported or external custom `.fstheme.json` document rather than a built-in preset or Live Theme. */
 export function isCustomImportedDocument(doc: ThemeDocumentV1): boolean {
   if (doc.id === 'default' || doc.id === 'custom') {
     return false;
   }
-  return !findThemePreset(doc.id) && !STUDIO_VIBE_BY_ID.has(doc.id);
+  return !findThemePreset(doc.id) && !LIVE_THEME_BY_ID.has(doc.id);
 }
 
 /** True when `doc.palette` has been customized away from its base built-in preset (or built from Site Default). */
@@ -217,9 +236,9 @@ export function describeThemeDocument(doc: ThemeDocumentV1): ThemeSummary {
   }
   const preset = findActiveThemePreset(doc);
   if (preset && effects) {
-    const vibe = matchStudioVibe(preset.id, effects);
-    if (vibe) {
-      return { overriding: true, label: vibe.name };
+    const liveTheme = matchLiveTheme(preset.id, effects);
+    if (liveTheme) {
+      return { overriding: true, label: liveTheme.name };
     }
   }
   if (preset) {
@@ -323,15 +342,43 @@ export function readThemeDocument(raw: unknown): ThemeDocumentV1 {
   return parsed.ok && parsed.document ? parsed.document : { ...DEFAULT_THEME_DOCUMENT };
 }
 
-/** Removes active Studio effects (and any vibe-owned font) while preserving the active palette & CSS. */
-export function clearThemeEffects(doc: ThemeDocumentV1): ThemeDocumentV1 {
-  const activeVibe = findActiveStudioVibe(doc) ?? STUDIO_VIBE_BY_ID.get(doc.id);
-  const { effects: _removed, ...rest } = doc;
-  let next: ThemeDocumentV1 = rest;
+function stripEngineSpecEffects(spec: ThemeSpec | undefined): ThemeSpec | undefined {
+  if (!spec) {
+    return undefined;
+  }
+  const {
+    backdrop: _b,
+    material: _m,
+    interactions: _i,
+    resources: _r,
+    signals: _s,
+    params: _p,
+    paramValues: _pv,
+    ...remaining
+  } = spec;
+  const hasNonEffectEngineFeatures = Boolean(
+    (remaining.css?.sites && Object.keys(remaining.css.sites).length > 0) ||
+      remaining.typography?.scale !== undefined ||
+      remaining.typography?.lineHeight !== undefined ||
+      (isRecord(remaining.palette) &&
+        'variants' in remaining.palette &&
+        remaining.palette.variants),
+  );
+  return hasNonEffectEngineFeatures ? remaining : undefined;
+}
 
-  // If the document was a curated Studio Vibe, revert identity cleanly to its underlying preset.
-  if (activeVibe && doc.id === activeVibe.id) {
-    const basePreset = findThemePreset(activeVibe.preset);
+/** Removes active Live Theme effects (and any Live Theme-owned font) while preserving the active palette, layout, typography scale, & CSS. */
+export function clearThemeEffects(doc: ThemeDocumentV1): ThemeDocumentV1 {
+  const activeLiveTheme = findActiveLiveTheme(doc) ?? LIVE_THEME_BY_ID.get(doc.id);
+  const { effects: _removed, engineSpec: prevEngineSpec, ...rest } = doc;
+  const preservedEngineSpec = stripEngineSpecEffects(prevEngineSpec);
+  let next: ThemeDocumentV1 = preservedEngineSpec
+    ? { ...rest, engineSpec: preservedEngineSpec }
+    : rest;
+
+  // If the document was a curated Live Theme, revert identity cleanly to its underlying preset.
+  if (activeLiveTheme && doc.id === activeLiveTheme.id) {
+    const basePreset = findThemePreset(activeLiveTheme.preset);
     if (basePreset) {
       const inheritedSwatches = hasPaletteOverrides(doc) ? undefined : basePreset.swatches;
       next = {
@@ -346,7 +393,7 @@ export function clearThemeEffects(doc: ThemeDocumentV1): ThemeDocumentV1 {
     }
   }
 
-  if (activeVibe?.font && next.typography?.preset === activeVibe.font) {
+  if (activeLiveTheme?.font && next.typography?.preset === activeLiveTheme.font) {
     const { typography: _oldTypo, ...withoutTypo } = next;
     next = withoutTypo;
   }
@@ -373,13 +420,13 @@ export function applyThemePreset(doc: ThemeDocumentV1, presetId: string): ThemeD
   };
 }
 
-/** Applies a curated Studio Vibe while preserving orthogonal user custom CSS. */
-export function applyStudioVibe(doc: ThemeDocumentV1, vibe: StudioVibe): ThemeDocumentV1 {
+/** Applies a curated Live Theme while preserving orthogonal user custom CSS. */
+export function applyLiveTheme(doc: ThemeDocumentV1, liveTheme: LiveTheme): ThemeDocumentV1 {
   const wasImported = isCustomImportedDocument(doc);
   const keepCustomCss = !wasImported && doc.customCss ? doc.customCss : undefined;
-  const vibeDoc = vibeToThemeDocument(vibe);
+  const liveThemeDoc = liveThemeToDocument(liveTheme);
   return {
-    ...vibeDoc,
+    ...liveThemeDoc,
     ...(keepCustomCss ? { customCss: keepCustomCss } : {}),
   };
 }
@@ -391,7 +438,7 @@ export interface ThemeDocumentFilterOptions {
   readonly includeCustomShader?: boolean;
 }
 
-/** Applies a validated imported `ThemeDocumentV1`, optionally stripping its `customCss` and/or `custom-shader`. */
+/** Applies a validated imported `ThemeDocumentV1`, optionally stripping its `customCss` and/or `custom-shader` / WebGL passes. */
 export function applyThemeDocument(
   doc: ThemeDocumentV1,
   options: ThemeDocumentFilterOptions = {},
@@ -408,6 +455,35 @@ export function applyThemeDocument(
     const cleanedEffects = configEffectsToDocument(documentEffectsToConfig(remainingEffects));
     const { effects: _oldEffects, ...rest } = next;
     next = cleanedEffects ? { ...rest, effects: cleanedEffects } : rest;
+  }
+  if (next.engineSpec && (!includeCustomCss || !includeCustomShader)) {
+    let spec: ThemeSpec = next.engineSpec;
+    if (!includeCustomCss && spec.css) {
+      const { css: _droppedCss, ...specRest } = spec;
+      spec = specRest;
+    }
+    if (
+      !includeCustomShader &&
+      spec.backdrop &&
+      typeof spec.backdrop === 'object' &&
+      (spec.backdrop.buffers !== undefined ||
+        (Array.isArray(spec.backdrop.layers) &&
+          spec.backdrop.layers.some((layer) => isRecord(layer) && layer.kind === 'shader')))
+    ) {
+      const safeLayers = Array.isArray(spec.backdrop.layers)
+        ? spec.backdrop.layers.filter((layer) => isRecord(layer) && layer.kind !== 'shader')
+        : [];
+      const { buffers: _droppedBuffers, layers: _oldLayers, ...backdropRest } = spec.backdrop;
+      const nextBackdrop =
+        safeLayers.length > 0 || backdropRest.use
+          ? { ...backdropRest, ...(safeLayers.length > 0 ? { layers: safeLayers } : {}) }
+          : undefined;
+      const { backdrop: _oldBackdrop, ...specRest } = spec;
+      spec = nextBackdrop ? { ...specRest, backdrop: nextBackdrop } : specRest;
+    }
+    if (spec !== next.engineSpec) {
+      next = { ...next, engineSpec: spec };
+    }
   }
   return next;
 }
@@ -451,6 +527,17 @@ function buildPaletteChrome(
   };
 }
 
+function syncEngineSpecChrome(
+  spec: ThemeSpec | undefined,
+  chrome: ThemeChromeConfig | undefined,
+): ThemeSpec | undefined {
+  if (!spec) {
+    return undefined;
+  }
+  const { chrome: _oldChrome, ...specRest } = spec;
+  return chrome?.ribbon ? { ...specRest, chrome: { ribbon: chrome.ribbon } } : specRest;
+}
+
 function replaceThemePalette(
   doc: ThemeDocumentV1,
   nextPalette: ThemePalette,
@@ -465,6 +552,12 @@ function replaceThemePalette(
       )
     : doc.chrome;
   const { chrome: _oldChrome, ...rest } = doc;
+  const syncedChromeSpec = refreshChrome
+    ? syncEngineSpecChrome(doc.engineSpec, nextChrome)
+    : doc.engineSpec;
+  const nextEngineSpec = syncedChromeSpec
+    ? { ...syncedChromeSpec, palette: nextPalette }
+    : undefined;
   return {
     ...rest,
     id: fromDefault ? 'custom' : doc.id,
@@ -475,6 +568,7 @@ function replaceThemePalette(
     },
     palette: nextPalette,
     ...(nextChrome ? { chrome: nextChrome } : {}),
+    ...(nextEngineSpec ? { engineSpec: nextEngineSpec } : {}),
   };
 }
 
@@ -551,15 +645,43 @@ export function updateThemeChrome(doc: ThemeDocumentV1, patch: ThemeChromePatch)
   }
 
   const { chrome: _oldChrome, ...rest } = doc;
-  if (!ribbon && !ambientGlow) {
-    return rest;
-  }
+  const nextChrome: ThemeChromeConfig | undefined =
+    ribbon || ambientGlow
+      ? {
+          ...(ribbon ? { ribbon } : {}),
+          ...(ambientGlow ? { ambientGlow } : {}),
+        }
+      : undefined;
+  const nextEngineSpec = syncEngineSpecChrome(doc.engineSpec, nextChrome);
   return {
     ...rest,
-    chrome: {
-      ...(ribbon ? { ribbon } : {}),
-      ...(ambientGlow ? { ambientGlow } : {}),
-    },
+    ...(nextChrome ? { chrome: nextChrome } : {}),
+    ...(nextEngineSpec ? { engineSpec: nextEngineSpec } : {}),
+  };
+}
+
+function syncEngineSpecTypography(
+  doc: ThemeDocumentV1,
+  typography: { readonly preset?: ThemeFontId; readonly stack?: string } | undefined,
+): ThemeDocumentV1 {
+  if (!doc.engineSpec) {
+    return doc;
+  }
+  const { typography: prevTypo, ...specRest } = doc.engineSpec;
+  const scale = prevTypo?.scale;
+  const lineHeight = prevTypo?.lineHeight;
+  const nextTypo =
+    typography || scale !== undefined || lineHeight !== undefined
+      ? {
+          ...(typography?.preset ? { preset: typography.preset } : {}),
+          ...(typography?.stack ? { stack: typography.stack } : {}),
+          ...(scale === undefined ? {} : { scale }),
+          ...(lineHeight === undefined ? {} : { lineHeight }),
+        }
+      : undefined;
+  return {
+    ...doc,
+    engineSpec: nextTypo ? { ...specRest, typography: nextTypo } : specRest,
   };
 }
 
@@ -567,12 +689,15 @@ export function updateThemeChrome(doc: ThemeDocumentV1, patch: ThemeChromePatch)
 export function updateThemeTypography(doc: ThemeDocumentV1, font: ThemeFontId): ThemeDocumentV1 {
   const { typography: _old, ...rest } = doc;
   if (font === 'default') {
-    return rest;
+    return syncEngineSpecTypography(rest, undefined);
   }
-  return {
-    ...rest,
-    typography: { preset: font },
-  };
+  return syncEngineSpecTypography(
+    {
+      ...rest,
+      typography: { preset: font },
+    },
+    { preset: font },
+  );
 }
 
 /** Updates a custom sanitized CSS `font-family` stack on `doc`, clearing typography when blank/invalid. */
@@ -583,29 +708,145 @@ export function updateThemeCustomFontStack(
   const { typography: _old, ...rest } = doc;
   const sanitized = sanitizeFontStack(rawStack);
   if (!sanitized) {
-    return rest;
+    return syncEngineSpecTypography(rest, undefined);
   }
-  return {
-    ...rest,
-    typography: { customStack: sanitized },
-  };
+  return syncEngineSpecTypography(
+    {
+      ...rest,
+      typography: { customStack: sanitized },
+    },
+    { stack: sanitized },
+  );
 }
 
-/** Updates Studio effects on `doc`, merging plugin `backdropParams` and reverting vibe identity when inactive. */
+function stripOverriddenEngineSpecSlices(
+  spec: ThemeSpec | undefined,
+  patch: Partial<ThemeEffectsConfig>,
+): ThemeSpec | undefined {
+  if (!spec) {
+    return undefined;
+  }
+  let next = spec;
+  if (patch.backdrop !== undefined && next.backdrop !== undefined) {
+    const { backdrop: _dropped, ...rest } = next;
+    next = rest;
+  }
+  if (patch.surface !== undefined && next.material !== undefined) {
+    const { material: _dropped, ...rest } = next;
+    next = rest;
+  }
+  if (patch.click !== undefined && next.interactions !== undefined) {
+    const { interactions: _dropped, ...rest } = next;
+    next = rest;
+  }
+  return next;
+}
+
+/** True when a v2 `ThemeSpec` contributes live backdrop, material, or interaction effects. */
+export function hasEngineEffects(spec: ThemeSpec | undefined): boolean {
+  return Boolean(spec?.backdrop || spec?.material || spec?.interactions);
+}
+
+/** Updates Studio effects on `doc`, merging plugin `backdropParams` and reverting Live Theme identity when inactive. */
 export function updateThemeEffects(
   doc: ThemeDocumentV1,
   patch: Partial<ThemeEffectsConfig>,
 ): ThemeDocumentV1 {
   const current = documentEffectsToConfig(doc.effects) ?? DEFAULT_THEME_EFFECTS;
   const docEffects = configEffectsToDocument(mergeEffectsPatch(current, patch));
+  const nextEngineSpec = stripOverriddenEngineSpecSlices(doc.engineSpec, patch);
+  const baseDoc: ThemeDocumentV1 =
+    nextEngineSpec === doc.engineSpec || !nextEngineSpec
+      ? doc
+      : { ...doc, engineSpec: nextEngineSpec };
   if (!docEffects) {
-    return clearThemeEffects(doc);
+    // If an active v2 engineSpec still supplies remaining slices (e.g. only backdrop was cleared), keep it;
+    // otherwise clear effects cleanly.
+    if (hasEngineEffects(nextEngineSpec)) {
+      const { effects: _oldEffects, ...rest } = baseDoc;
+      return rest;
+    }
+    return clearThemeEffects(baseDoc);
   }
-  return { ...doc, effects: docEffects };
+  return { ...baseDoc, effects: docEffects };
 }
 
-/** Updates user custom CSS on `doc`, omitting the field when blank. */
+export type ThemeLayoutPatch = {
+  readonly [K in keyof LayoutTokens]?: LayoutTokens[K] | null;
+};
+
+function syncEngineSpecLayout(
+  doc: ThemeDocumentV1,
+  layout: LayoutTokens | undefined,
+): ThemeDocumentV1 {
+  if (!doc.engineSpec) {
+    return doc;
+  }
+  const { layout: _prevEngineLayout, ...specRest } = doc.engineSpec;
+  const nextSpec: ThemeSpec = layout ? { ...specRest, layout } : specRest;
+  return { ...doc, engineSpec: nextSpec };
+}
+
+/** Updates cross-site declarative `layout` tokens on `doc` (`null` clears a token or the entire block). */
+export function updateThemeLayout(
+  doc: ThemeDocumentV1,
+  patch: ThemeLayoutPatch | null,
+): ThemeDocumentV1 {
+  const { layout: prev, ...rest } = doc;
+  if (patch === null) {
+    return syncEngineSpecLayout(rest, undefined);
+  }
+  const keptPrev: Record<string, unknown> = {};
+  if (prev) {
+    for (const [key, val] of Object.entries(prev)) {
+      if ((patch as Record<string, unknown>)[key] !== null) {
+        keptPrev[key] = val;
+      }
+    }
+  }
+  const normalizedPatch = normalizeLayoutTokens(patch);
+  const merged = { ...keptPrev, ...(normalizedPatch ?? {}) } as LayoutTokens;
+  const nextLayout = Object.keys(merged).length > 0 ? merged : undefined;
+  return syncEngineSpecLayout(nextLayout ? { ...rest, layout: nextLayout } : rest, nextLayout);
+}
+
+/** Updates `paramValues` on an active v2 `engineSpec` (`null` resets all params to spec defaults). */
+export function updateThemeEngineParams(
+  doc: ThemeDocumentV1,
+  patch: Readonly<Record<string, string | number | boolean>> | null,
+): ThemeDocumentV1 {
+  if (!doc.engineSpec) {
+    return doc;
+  }
+  const { paramValues: prev, ...specRest } = doc.engineSpec;
+  if (patch === null) {
+    return { ...doc, engineSpec: specRest };
+  }
+  const merged = { ...(prev ?? {}), ...patch };
+  return {
+    ...doc,
+    engineSpec: Object.keys(merged).length > 0 ? { ...specRest, paramValues: merged } : specRest,
+  };
+}
+
+/** Updates user custom CSS on `doc`, omitting the field when blank and syncing any active v2 `engineSpec`. */
 export function updateThemeCustomCss(doc: ThemeDocumentV1, customCss: string): ThemeDocumentV1 {
   const { customCss: _old, ...rest } = doc;
-  return customCss.length > 0 ? { ...rest, customCss } : rest;
+  let next: ThemeDocumentV1 = customCss.length > 0 ? { ...rest, customCss } : rest;
+  if (next.engineSpec) {
+    const { css: prevCss, ...specRest } = next.engineSpec;
+    const sites = prevCss?.sites;
+    const nextCss =
+      customCss.length > 0 || sites
+        ? {
+            ...(customCss.length > 0 ? { global: customCss } : {}),
+            ...(sites ? { sites } : {}),
+          }
+        : undefined;
+    next = {
+      ...next,
+      engineSpec: nextCss ? { ...specRest, css: nextCss } : specRest,
+    };
+  }
+  return next;
 }

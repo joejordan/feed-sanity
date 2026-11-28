@@ -3,7 +3,7 @@ import type { ThemePalette } from '../theming';
 import { xThemeMapping } from '../../sites/x/theme-mapping';
 import {
   analyzeThemeDocument,
-  applyStudioVibe,
+  applyLiveTheme,
   BUILTIN_THEMES,
   clearThemeEffects,
   compileHostThemeCss,
@@ -11,15 +11,15 @@ import {
   DEFAULT_THEME_DOCUMENT,
   describeThemeDocument,
   documentEffectsToConfig,
-  findActiveStudioVibe,
+  findActiveLiveTheme,
   findThemePreset,
   hexWithAlpha,
+  liveThemeToDocument,
   parseThemeDocument,
   resolveTheme,
   serializeThemeDocument,
   THEME_LAYER_ORDER,
   updateThemeEffects,
-  vibeToThemeDocument,
 } from '../theming';
 import { SUNLIGHT } from '../theming/color';
 import {
@@ -34,11 +34,11 @@ import {
   DEFAULT_THEME_EFFECTS,
   getClickParamSpecs,
   getSurfaceParamSpecs,
+  LIVE_THEMES,
   mergeEffectsPatch,
   mountClickEffects,
   readThemeEffectsConfig,
   resolveEffectParams,
-  STUDIO_VIBES,
   SURFACE_FINISH_OPTIONS,
 } from './index';
 import { SHORELINE_TIMES } from './param-specs';
@@ -53,7 +53,7 @@ import {
 } from './renderers/shoreline-atlas';
 import { resolveShorelineLook, shorelineMoodAt } from './renderers/shoreline-look';
 
-const lagoonVibe = STUDIO_VIBES.find((vibe) => vibe.id === 'coral-lagoon')!;
+const lagoonVibe = LIVE_THEMES.find((vibe) => vibe.id === 'coral-lagoon')!;
 const lagoonPreset = findThemePreset('coral-lagoon')!;
 const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight')!.palette;
 const warmPaper = BUILTIN_THEMES.find((theme) => theme.id === 'warm-paper')!.palette;
@@ -329,7 +329,7 @@ describe('Coral Lagoon theme primitives', () => {
     });
     expect(lagoonVibe.effects.customShader).toBeUndefined();
 
-    const doc = vibeToThemeDocument(lagoonVibe);
+    const doc = liveThemeToDocument(lagoonVibe);
     const parsed = parseThemeDocument(JSON.parse(serializeThemeDocument(doc)));
     expect(parsed.ok).toBe(true);
     expect(parsed.errors).toEqual([]);
@@ -353,11 +353,11 @@ describe('Coral Lagoon theme primitives', () => {
       click: 'seafoam',
     });
     expect(describeThemeDocument(doc)).toEqual({ overriding: true, label: 'Coral Lagoon' });
-    expect(findActiveStudioVibe(doc)?.id).toBe('coral-lagoon');
+    expect(findActiveLiveTheme(doc)?.id).toBe('coral-lagoon');
 
     const tuned = updateThemeEffects(doc, { backdropParams: { time: 'sunset', palms: false } });
     expect(tuned.effects?.backdrop?.params).toEqual({ time: 'sunset', palms: false });
-    expect(findActiveStudioVibe(tuned)?.id).toBe('coral-lagoon');
+    expect(findActiveLiveTheme(tuned)?.id).toBe('coral-lagoon');
 
     const cleared = clearThemeEffects(doc);
     expect(cleared.id).toBe('coral-lagoon');
@@ -405,7 +405,7 @@ describe('Coral Lagoon theme primitives', () => {
     expect(lightOnDarkHost).not.toContain(hexWithAlpha(lagoonPreset.palette.text, 0.18));
 
     const hostCss = compileHostThemeCss(
-      resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, lagoonVibe))!,
+      resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, lagoonVibe))!,
       xThemeMapping,
       'light',
     );

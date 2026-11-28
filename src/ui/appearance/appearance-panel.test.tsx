@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ThemeController, ThemeDocumentV1 } from '../../core/theming';
+import type { CompiledGlslError, ThemeController, ThemeDocumentV1 } from '../../core/theming';
 import { createDomEnvironment } from '../../core/dom-env';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { inMemoryStore } from '../../core/testing';
+import { WORKBENCH_TEMPLATES } from '../../core/theme-engine/workbench-templates';
 import {
   applyThemePreset,
   createThemeLibrary,
@@ -15,6 +16,7 @@ import {
   MAX_THEME_FILE_BYTES,
   readEarlyThemeCss,
   resolveTheme,
+  serializeThemeSpec,
   THEME_FILE_FORMAT,
   THEME_FONT_STACKS,
   updateThemePalette,
@@ -38,19 +40,30 @@ function makeController(): ThemeController & {
   readonly applyMock: ReturnType<typeof vi.fn>;
   readonly previewMock: ReturnType<typeof vi.fn>;
   readonly clearPreviewMock: ReturnType<typeof vi.fn>;
+  readonly emitGlslError: (err: CompiledGlslError) => void;
 } {
   const applyMock = vi.fn();
   const previewMock = vi.fn();
   const clearPreviewMock = vi.fn();
+  const glslListeners = new Set<(err: CompiledGlslError) => void>();
   return {
     apply: applyMock,
     preview: previewMock,
     clearPreview: clearPreviewMock,
+    onGlslError: (listener) => {
+      glslListeners.add(listener);
+      return () => glslListeners.delete(listener);
+    },
     current: () => null,
     dispose: vi.fn(),
     applyMock,
     previewMock,
     clearPreviewMock,
+    emitGlslError: (err) => {
+      for (const listener of glslListeners) {
+        listener(err);
+      }
+    },
   };
 }
 
@@ -844,6 +857,7 @@ describe('appearancePanel & initSiteTheme', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
       await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
       expect(writeText.mock.calls[0]?.[0]).toContain('"format": "feed-sanity-theme"');
+      expect(writeText.mock.calls[0]?.[0]).toContain('"schemaVersion": 2');
     } finally {
       createUrlSpy.mockRestore();
       revokeUrlSpy.mockRestore();
@@ -1794,6 +1808,145 @@ describe('appearancePanel & initSiteTheme', () => {
     await vi.waitFor(() => {
       expect(saved.get().palette?.accent).toBe('#10b981');
       expect(saved.get().palette?.colorScheme).toBe('light');
+    });
+  });
+
+  it('edits and resets cross-site Layout & Density tokens and authors/validates/applies ThemeSpec v2 in the Live Theme Workbench', async () => {
+    const store = inMemoryStore();
+    const options = new Options(store, 'test/options');
+    await options.load();
+    const data = new SavedData(store, 'test');
+    const saved = data.value(THEME_DATA_KEY, readThemeDocument);
+    await saved.ready;
+    const controller = makeController();
+    const panel = appearancePanel(saved, controller);
+
+    render(<OptionsDialog options={options} panels={[panel]} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+    // 1. Layout & Density disclosure edits & resets layout tokens.
+    await userEvent.click(screen.getByRole('button', { name: /Layout & Density/i }));
+    const densityGroup = screen.getByRole('group', { name: 'Layout density' });
+    await userEvent.click(within(densityGroup).getByRole('button', { name: 'Compact' }));
+    await vi.waitFor(() => expect(saved.get().layout?.density).toBe('compact'));
+
+    const avatarGroup = screen.getByRole('group', { name: 'Avatar shape' });
+    await userEvent.click(within(avatarGroup).getByRole('button', { name: 'Square' }));
+    await vi.waitFor(() => expect(saved.get().layout?.avatarShape).toBe('square'));
+
+    const radiusSlider = screen.getByRole<HTMLInputElement>('slider', {
+      name: 'Card corner radius',
+    });
+    fireEvent.input(radiusSlider, { target: { value: '4' } });
+    fireEvent.pointerUp(radiusSlider);
+    await vi.waitFor(() => expect(saved.get().layout?.cardRadius).toBe(4));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reset layout' }));
+    await vi.waitFor(() => expect(saved.get().layout).toBeUndefined());
+
+    // 2. Live Theme Workbench loads starter templates, validates live JSON, previews, and applies v2 ThemeSpec.
+    await userEvent.click(screen.getByRole('button', { name: /Live Theme Workbench/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Plasma Vortex/i }));
+    expect(screen.getByText('1 canvas · WebGL 2 (2 passes)')).toBeTruthy();
+    expect(screen.getByText('Trust: gpu')).toBeTruthy();
+
+    // Workbench snippet inserters & Format JSON produce valid formatted ThemeSpec v2 JSON.
+    await userEvent.click(screen.getByRole('button', { name: /Classic Editorial Layout/i }));
+    expect(screen.getByText('0 canvases · Static CSS')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '+ Particles' }));
+    expect(screen.getByText('1 canvas · 2D')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '+ Signal' }));
+    await userEvent.click(screen.getByRole('button', { name: '+ Ping-Pong FBO' }));
+    expect(screen.getByText(/WebGL 2 \(2 passes\)/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Format JSON' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Plasma Vortex/i }));
+
+    // Live preview previews the compiled ThemeSpec v2 without mutating saved storage,
+    // and surfaces runtime WebGL compile/link errors inline via controller.onGlslError.
+    await userEvent.click(screen.getByRole('button', { name: 'Live preview' }));
+    expect(controller.previewMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        engineTheme: expect.objectContaining({
+          capabilities: expect.objectContaining({ usesMultiPass: true }),
+        }),
+      }),
+    );
+    controller.emitGlslError({
+      stage: 'compile',
+      passId: 'trail',
+      line: 4,
+      message: 'undeclared identifier u_missing',
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('WebGL compile error (trail)');
+      expect(screen.getByRole('alert').textContent).toContain('line 4');
+      expect(screen.getByRole('alert').textContent).toContain('undeclared identifier u_missing');
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Stop preview' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Broken JSON surfaces inline validation error and disables Apply.
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'ThemeSpec v2 JSON editor',
+    });
+    fireEvent.change(editor, { target: { value: '{ broken json' } });
+    expect(screen.getByRole('alert').textContent).toMatch(/validation error/i);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Apply theme' }).disabled).toBe(
+      true,
+    );
+
+    // Loading Starlight Rain restores valid v2 JSON, applies it, and renders its auto-generated v2 param slider.
+    await userEvent.click(screen.getByRole('button', { name: /Starlight Rain/i }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Apply theme' }));
+    await vi.waitFor(() => {
+      expect(saved.get().id).toBe('starlight-rain');
+      expect(saved.get().engineSpec?.id).toBe('starlight-rain');
+      expect(saved.get().engineSpec?.material).toBe('glass');
+    });
+
+    const densitySlider = screen.getByRole<HTMLInputElement>('slider', { name: 'Rain density' });
+    fireEvent.input(densitySlider, { target: { value: '0.65' } });
+    fireEvent.pointerUp(densitySlider);
+    await vi.waitFor(() => {
+      expect(saved.get().engineSpec?.paramValues?.density).toBe(0.65);
+    });
+
+    // Starting Live preview then collapsing the Workbench clears preview cleanly.
+    controller.clearPreviewMock.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: 'Live preview' }));
+    await userEvent.click(screen.getByRole('button', { name: /Live Theme Workbench/i }));
+    expect(controller.clearPreviewMock).toHaveBeenCalled();
+
+    // 3. Importing a v2 ThemeSpec with WebGL 2 shader + per-site CSS gates BOTH behind opt-in checkboxes.
+    const plasmaV2WithSiteCss = serializeThemeSpec({
+      ...WORKBENCH_TEMPLATES.find((t) => t.id === 'plasma-vortex')!.spec,
+      css: { sites: { facebook: '[role="banner"] { opacity: 0.95; }' } },
+    });
+    await userEvent.click(screen.getByRole('button', { name: /Import \/ Export theme/i }));
+    const pasteBox = screen.getByRole('textbox', { name: 'Paste theme JSON' });
+    fireEvent.change(pasteBox, { target: { value: plasmaV2WithSiteCss } });
+    await userEvent.click(screen.getByRole('button', { name: 'Preview import' }));
+    const cssOptIn = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: /Include custom CSS/i,
+    });
+    const shaderOptIn = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: /Include custom WebGL 2 GPU shader pipeline/i,
+    });
+    expect(cssOptIn.checked).toBe(false);
+    expect(shaderOptIn.checked).toBe(false);
+
+    // Applying without opting in strips both v2 css.sites and WebGL shader layers.
+    await userEvent.click(screen.getByRole('button', { name: 'Apply imported theme' }));
+    await vi.waitFor(() => {
+      expect(saved.get().id).toBe('plasma-vortex');
+      expect(saved.get().engineSpec?.css).toBeUndefined();
+      const bd = saved.get().engineSpec?.backdrop;
+      if (bd && typeof bd !== 'string') {
+        expect(bd.buffers).toBeUndefined();
+        expect((bd.layers ?? []).some((l) => l.kind === 'shader')).toBe(false);
+      }
     });
   });
 });

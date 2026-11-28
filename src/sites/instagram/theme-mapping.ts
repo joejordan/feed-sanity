@@ -2,11 +2,12 @@ import type { SiteThemeMapping } from '../../core/theming';
 
 /** Maps Feed Sanity's semantic `ThemePalette` onto Instagram's `--ig-*` RGB-triplet custom properties. */
 export const instagramThemeMapping: SiteThemeMapping = {
+  siteId: 'instagram',
   rootSelectors: [':root', '.__fb-dark-mode', '.__fb-light-mode'],
   adaptive: {
     enabled: true,
-    brandColors: ['#0095f6'],
-    mediaPreserveSelectors: ['video', 'article img'],
+    brandColors: ['#0095f6', '#0866ff', '#00376b'],
+    mediaPreserveSelectors: ['article img'],
   },
   colorVars: {
     '--web-wash': (p) => p.background,
@@ -44,14 +45,11 @@ export const instagramThemeMapping: SiteThemeMapping = {
     '--ig-colors-button-borderless-text': (p) => p.accent,
     '--ig-error-or-destructive': (p) => p.danger,
   },
-  extraCss: (p) =>
-    `html, body { background-color: ${p.background} !important; color: ${p.text} !important; }`,
   surfaces: {
     columns: ['main[role="main"] > div'],
     columnAlphaScale: 0.75,
     softSurfaces: ['nav', 'article'],
     feedCards: ['article'],
-    popups: ['[role="dialog"]', '[role="menu"]', '[role="listbox"]'],
     revealCssVars: () => ({
       '--web-wash': 'transparent',
     }),

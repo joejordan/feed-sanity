@@ -33,7 +33,7 @@ Short, high-signal rules for working in `feed-sanity` (TypeScript / Preact / WXT
 
 ### Theming & Studio Effects
 - **CSS Cascade Layers**: Every injected host/shadow theme sheet (`THEME_STYLE_ID`, `ADAPTIVE_STYLE_ID`, `HEALER_STYLE_ID`) must start with `THEME_LAYER_ORDER`:
-  `@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-mapping, fs-adaptive;`
+  `@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-brand, fs-mapping, fs-adaptive;`
   Never reintroduce repeated-attribute specificity hacks (`[attr][attr]`) or `:where(...)` wrapping that defeats O(1) class bucketing.
 - **Site-agnostic core**: Keep `src/core/theme-effects/surfaces.ts` free of site-specific selectors; declare `surfaces` (`transparentShell`, `columns`, `softSurfaces`, `leafCards`, `popups`, `primaryCtas`, `feedCards`, `searchContainers`) in each site's `theme-mapping.ts` and reuse `TEXT_INPUT_SELECTOR`.
 - **Backdrops & compositing**:

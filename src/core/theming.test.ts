@@ -6,6 +6,7 @@ import { HOST_TAG, renderInShadow, setUserThemeCss } from '../ui/mount';
 import { createDomEnvironment } from './dom-env';
 import { SHELL_ATTR } from './surface';
 import { BACKDROP_SELECTOR, DEFAULT_THEME_EFFECTS } from './theme-effects';
+import { resolvePopups } from './theme-engine/materials';
 import {
   applyEarlyThemeCss,
   applyThemePreset,
@@ -425,7 +426,7 @@ describe('first-class multi-site theming engine', () => {
     const serifOnly = resolveTheme(updateThemeTypography(DEFAULT_THEME_DOCUMENT, 'serif'))!;
     const hostCss = compileHostThemeCss(serifOnly, xThemeMapping);
     expect(hostCss).toContain(
-      '@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-mapping, fs-adaptive;',
+      '@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-brand, fs-mapping, fs-adaptive;',
     );
     expect(hostCss).toContain('@layer fs-mapping');
     expect(hostCss).toContain('--x-font-sans: Georgia');
@@ -1215,7 +1216,7 @@ describe('first-class multi-site theming engine', () => {
     expect(css).toContain('[data-testid="gifSearchSearchInput"]');
     expect(css).toContain('[aria-label*="Search" i]');
     expect(css).toContain('[placeholder*="Search" i]');
-    expect(css).toContain('[style*="border-color: rgb(29, 155, 240)"]');
+    expect(css).toContain('[style*="border-color: rgb(29, 155, 240)" i]');
     expect(css).toContain(`border-color: ${palette.accent} !important;`);
     expect(css).toContain('[data-testid="HoverCard"] svg[viewBox="0 0 24 12"]');
     expect(css).toContain(`fill: ${palette.surface} !important;`);
@@ -1236,10 +1237,105 @@ describe('first-class multi-site theming engine', () => {
       facebookThemeMapping,
     );
 
-    expect(facebookThemeMapping.surfaces?.popups).not.toContain('[role="dialog"]');
+    expect(resolvePopups(facebookThemeMapping.surfaces)).not.toContain('[role="dialog"]');
+    expect(resolvePopups(instagramThemeMapping.surfaces)).not.toContain('[role="dialog"]');
     expect(css).toContain('--overlay-alpha-80:');
     expect(css).toContain('[role="dialog"] {\n  --card-background:');
-    expect(css).toContain('[role="dialog"] > * {\n  --fs-reveal-canvas:');
-    expect(css).not.toMatch(/\[role="dialog"\]\s*\{[^}]*(?:background-color:|--fs-reveal-canvas:)/);
+    expect(css).toContain(
+      '[role="dialog"],\n[role="alertdialog"],\ndialog {\n  --fs-reveal-canvas:',
+    );
+    expect(css).not.toMatch(/\[role="dialog"\]\s*\{[^}]*background-color:/);
+  });
+
+  it('compiles zero-flash site-agnostic brand attribute rules, deduplicates X dialog search pills, and routes Facebook modal search pill focus rings onto <label>', () => {
+    const palette = BUILTIN_THEMES.find((t) => t.id === 'catppuccin-mocha')!.palette;
+    const xCss = compileHostThemeCss({ palette }, xThemeMapping);
+
+    // Declarative inline brand rules cover SVG strokes/fills, inline colors, tab bars, borders, and outlines.
+    expect(xCss).toContain('[stroke="#1d9bf0" i]');
+    expect(xCss).toContain('[style*="stroke: rgb(29, 155, 240)" i]');
+    expect(xCss).toContain('[fill="#1d9bf0" i]');
+    expect(xCss).toContain('[style*="background-color: rgb(29, 155, 240)" i]');
+    expect(xCss).toContain('[style^="color: rgb(29, 155, 240)" i]');
+    expect(xCss).toContain('[style*="; color: rgb(29, 155, 240)" i]');
+    expect(xCss).toContain('[style*="outline-color: rgb(29, 155, 240)" i]');
+    // X dialog search pill selectors split direct-icon & sibling-div-icon layouts without invalid nested `:has()`.
+    expect(xCss).toContain(':is(div, label):has(> svg):has(');
+    expect(xCss).toContain(':is(div, label):has(> div > svg):has(> div:nth-child(n+2) >');
+    expect(xCss).not.toContain(':not(:has(');
+    expect(xCss).toContain('outline: none !important;');
+
+    // Facebook search containers route focus rings onto dialog/modal <label> search pills (not just [role="banner"]).
+    const fbFocusCss = compileHostThemeCss(
+      {
+        palette,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'dappled' },
+      },
+      facebookThemeMapping,
+    );
+    expect(fbFocusCss).toContain(
+      'label:not(form[role="search"] label):has(> input:is([type="search"], [role="searchbox"], [aria-label*="Search" i], [placeholder*="Search" i])',
+    );
+    expect(fbFocusCss).toContain(':focus-within');
+    expect(fbFocusCss).toContain('outline: none !important;');
+
+    // Shadow DOM also compiles declarative brand attribute CSS, and skips redundant brand rules
+    // when palette.accent already matches the declared site brand color.
+    const xShadowCss = compileShadowThemeCss({ palette }, xThemeMapping);
+    expect(xShadowCss).toContain('[stroke="#1d9bf0" i]');
+    const sameBrandCss = compileHostThemeCss(
+      { palette: { ...palette, accent: '#1d9bf0' } },
+      xThemeMapping,
+    );
+    expect(sameBrandCss).not.toContain('[stroke="#1d9bf0" i]');
+
+    // Verify anchored inline `color:` selectors match `color:` without false-matching `background-color:`.
+    document.body.innerHTML = `
+      <span id="c1" style="color: rgb(29, 155, 240);">Notice</span>
+      <span id="c2" style="font-size: 15px; color: rgb(29, 155, 240);">Drafts</span>
+      <div id="bg1" style="background-color: rgb(29, 155, 240);">Tab bar</div>
+      <div role="dialog" id="x-modal">
+        <div id="x-outer">
+          <div id="x-pill">
+            <div id="x-icon"><svg></svg></div>
+            <div id="x-field"><input placeholder="Search emojis" /></div>
+          </div>
+        </div>
+      </div>
+      <div role="dialog" id="fb-modal">
+        <label id="fb-modal-pill"><span></span><input placeholder="Search" /></label>
+        <form role="search"><label id="fb-form-label"><input type="search" /></label></form>
+      </div>
+    `;
+    const colorSel =
+      '[style^="color: rgb(29, 155, 240)" i], [style*="; color: rgb(29, 155, 240)" i], [style*=";color: rgb(29, 155, 240)" i]';
+    expect(document.querySelector('#c1')?.matches(colorSel)).toBe(true);
+    expect(document.querySelector('#c2')?.matches(colorSel)).toBe(true);
+    expect(document.querySelector('#bg1')?.matches(colorSel)).toBe(false);
+
+    // Verify single-branch `:has()` matching (Happy-DOM does not parse multi-branch `, > ` relative
+    // selector lists inside `:has()`, which are verified natively in Playwright Chromium).
+    expect(
+      document
+        .querySelector('#x-pill')
+        ?.matches(
+          '[role="dialog"] :is(div, label):has(> div > svg):has(> div:nth-child(n+2) > input[placeholder*="Search" i])',
+        ),
+    ).toBe(true);
+    expect(
+      document
+        .querySelector('#x-outer')
+        ?.matches(
+          '[role="dialog"] :is(div, label):has(> div > svg):has(> div:nth-child(n+2) > input[placeholder*="Search" i])',
+        ),
+    ).toBe(false);
+    expect(
+      document
+        .querySelector('#fb-modal-pill')
+        ?.matches('label:has(> input[placeholder*="Search" i])'),
+    ).toBe(true);
+    expect(facebookThemeMapping.surfaces?.searchContainers?.[0]).toContain(
+      'label:not(form[role="search"] label):has(',
+    );
   });
 });

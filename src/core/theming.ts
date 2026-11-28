@@ -6,7 +6,7 @@
 // Shadow Roots (`:host`), same-origin iframes, and Feed Sanity's own Shadow DOM
 // UI. Strictly Trusted Types safe (`style.textContent`) and 100% reversible.
 
-export type { StudioVibe, StudioVibeMeta, ThemeEffectsConfig } from './theme-effects/model';
+export type { LiveTheme, LiveThemeMeta, ThemeEffectsConfig } from './theme-effects/model';
 export type {
   CustomSceneSpec,
   CustomShaderParamSpec,
@@ -14,6 +14,15 @@ export type {
   SceneLayerSpec,
   ShaderValidationResult,
 } from './theme-effects/scene-schema';
+export type {
+  CompiledGlslError,
+  CompiledTheme,
+  LayoutTokens,
+  ThemeCompileResult,
+  ThemeDiagnostic,
+  ThemeEngineCapabilities,
+  ThemeSpec,
+} from './theme-engine';
 export type {
   ElementLayoutSample,
   LayoutSnapshot,
@@ -43,8 +52,23 @@ export {
   parseCustomShader,
   validateCustomShaderSource,
 } from './theme-effects/scene-schema';
+export {
+  BUILTIN_THEME_SPECS,
+  compileThemeSpec,
+  defineTheme,
+  LAYOUT_TOKEN_BOUNDS,
+  LIVE_THEME_SPECS,
+  parseThemeSpec,
+  planBackdropGraph,
+  serializeThemeSpec,
+  THEME_SPEC_FORMAT,
+  THEME_SPEC_VERSION,
+  themeDocumentToSpec,
+} from './theme-engine';
 export { auditThemeCoverage, captureLayoutSnapshot } from './theming/audit';
 export {
+  type BrandMatchKind,
+  classifyBrandMatch,
   colorSchemeOf,
   compositeOver,
   contrastingText,
@@ -52,12 +76,14 @@ export {
   flipPaletteScheme,
   generateThemePalette,
   getPaletteSwatches,
+  hasChromaticShadowColor,
   hexToHslTriplet,
   hexToRgbTriplet,
   hexWithAlpha,
   hydratePalette,
   isNeutralColor,
   isOppositePolarityNeutral,
+  mapBrandColorToPalette,
   mapHostNeutralToPalette,
   matchesBrandHue,
   minTextContrast,
@@ -71,6 +97,7 @@ export {
   pickAccessibleText,
   type RgbaColor,
   relativeLuminance,
+  remapBrandBoxShadow,
   rgbaContrastRatio,
   rgbaLuminance,
   rgbToOklch,
@@ -88,31 +115,35 @@ export {
 export { compileRibbonBackground } from './theming/compile-ui';
 export {
   applyGeneratedPalette,
-  applyStudioVibe,
+  applyLiveTheme,
   applyThemeDocument,
   applyThemePreset,
   clearThemeEffects,
   DEFAULT_THEME_DOCUMENT,
   describeThemeDocument,
-  findActiveStudioVibe,
+  findActiveLiveTheme,
   findActiveThemePreset,
   flipThemeColorScheme,
+  hasEngineEffects,
   hasPaletteOverrides,
   isCustomImportedDocument,
   isSiteDefaultDocument,
+  liveThemeToDocument,
   presetToThemeDocument,
   readThemeDocument,
   resolveTheme,
   type ThemeChromePatch,
   type ThemeDocumentFilterOptions,
+  type ThemeLayoutPatch,
   type ThemeSummary,
   updateThemeChrome,
   updateThemeCustomCss,
   updateThemeCustomFontStack,
   updateThemeEffects,
+  updateThemeEngineParams,
+  updateThemeLayout,
   updateThemePalette,
   updateThemeTypography,
-  vibeToThemeDocument,
 } from './theming/config';
 export {
   attachThemeScope,
@@ -122,6 +153,7 @@ export {
 export {
   analyzeThemeDocument,
   autoFixDocumentContrast,
+  compiledThemeToDocument,
   configEffectsToDocument,
   DIGITAL_RAIN_PARAM_SPECS,
   documentEffectsToConfig,
@@ -159,6 +191,8 @@ export {
   HEAL_BG_ATTR,
   HEAL_BORDER_ATTR,
   HEAL_FG_ATTR,
+  HEAL_RING_ATTR,
+  HEAL_SVG_ATTR,
   HEALER_STYLE_ID,
   resolveEffectiveBackground,
   type ThemeHealer,
@@ -193,8 +227,11 @@ export {
 export {
   type AdaptiveThemeMappingOptions,
   type BackdropRevealMetrics,
+  type ExtraCssContext,
   isThemeFontId,
+  LOADER_SCOPE,
   type ResolvedTheme,
+  SEARCH_INPUT_SELECTOR,
   type SiteThemeMapping,
   type SurfaceRevealMetrics,
   type SurfaceSelectors,

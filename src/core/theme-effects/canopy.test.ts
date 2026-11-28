@@ -4,7 +4,7 @@ import type { CanopyLeaf } from './renderers/canopy-foliage';
 import { xThemeMapping } from '../../sites/x/theme-mapping';
 import {
   analyzeThemeDocument,
-  applyStudioVibe,
+  applyLiveTheme,
   BUILTIN_THEMES,
   clearThemeEffects,
   compileHostThemeCss,
@@ -12,15 +12,15 @@ import {
   DEFAULT_THEME_DOCUMENT,
   describeThemeDocument,
   documentEffectsToConfig,
-  findActiveStudioVibe,
+  findActiveLiveTheme,
   findThemePreset,
   hexWithAlpha,
+  liveThemeToDocument,
   parseThemeDocument,
   resolveTheme,
   serializeThemeDocument,
   THEME_LAYER_ORDER,
   updateThemeEffects,
-  vibeToThemeDocument,
 } from '../theming';
 import { SUNLIGHT } from '../theming/color';
 import {
@@ -35,11 +35,11 @@ import {
   DEFAULT_THEME_EFFECTS,
   getClickParamSpecs,
   getSurfaceParamSpecs,
+  LIVE_THEMES,
   mergeEffectsPatch,
   mountClickEffects,
   readThemeEffectsConfig,
   resolveEffectParams,
-  STUDIO_VIBES,
   SURFACE_FINISH_OPTIONS,
 } from './index';
 import { CANOPY_TIMES } from './param-specs';
@@ -55,7 +55,7 @@ import {
 import { canopyMoodAt, resolveCanopyLook } from './renderers/canopy-look';
 import { resolveScenePalette } from './renderers/palette';
 
-const canopyVibe = STUDIO_VIBES.find((vibe) => vibe.id === 'rainforest-canopy')!;
+const canopyVibe = LIVE_THEMES.find((vibe) => vibe.id === 'rainforest-canopy')!;
 const canopyPreset = findThemePreset('rainforest-canopy')!;
 const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight')!.palette;
 const matcha = BUILTIN_THEMES.find((theme) => theme.id === 'matcha-porcelain')!.palette;
@@ -424,7 +424,7 @@ describe('Rainforest Canopy theme primitives', () => {
     });
     expect(canopyVibe.effects.customShader).toBeUndefined();
 
-    const doc = vibeToThemeDocument(canopyVibe);
+    const doc = liveThemeToDocument(canopyVibe);
     const parsed = parseThemeDocument(JSON.parse(serializeThemeDocument(doc)));
     expect(parsed.ok).toBe(true);
     expect(parsed.errors).toEqual([]);
@@ -449,12 +449,12 @@ describe('Rainforest Canopy theme primitives', () => {
       click: 'petals',
     });
     expect(describeThemeDocument(doc)).toEqual({ overriding: true, label: 'Rainforest Canopy' });
-    expect(findActiveStudioVibe(doc)?.id).toBe('rainforest-canopy');
+    expect(findActiveLiveTheme(doc)?.id).toBe('rainforest-canopy');
 
     // Tuning a parameter keeps the Live Theme identity; unknown keys only warn on import.
     const tuned = updateThemeEffects(doc, { backdropParams: { time: 'clock', motes: 1.4 } });
     expect(tuned.effects?.backdrop?.params).toEqual({ time: 'clock', motes: 1.4 });
-    expect(findActiveStudioVibe(tuned)?.id).toBe('rainforest-canopy');
+    expect(findActiveLiveTheme(tuned)?.id).toBe('rainforest-canopy');
     const future = parseThemeDocument({
       ...tuned,
       effects: {
@@ -530,7 +530,7 @@ describe('Rainforest Canopy theme primitives', () => {
 
     // The whole Live Theme compiles into the layered host sheet, finish in its own layer.
     const hostCss = compileHostThemeCss(
-      resolveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, canopyVibe))!,
+      resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, canopyVibe))!,
       xThemeMapping,
       'dark',
     );

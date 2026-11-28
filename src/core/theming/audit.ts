@@ -13,12 +13,18 @@ import type { RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { containsAcrossShadows } from '../dom';
 import { scrubCommonPii } from '../pii';
-import { isOppositePolarityNeutral, parseCssColor, rgbaContrastRatio } from './color';
+import {
+  isOppositePolarityNeutral,
+  parseCssColor,
+  rgbaContrastRatio,
+  sameRgbaApprox,
+} from './color';
 import {
   hasDirectText,
   isIntentionalInvertedPill,
   isOwnUiElement,
   isStyleHidden,
+  minTextContrastForStyle,
   NON_VISUAL_OR_MEDIA_TAGS,
   resolveEffectiveBackground,
 } from './healer';
@@ -220,9 +226,7 @@ export function auditThemeCoverage(
     .map((hex) => parseCssColor(hex))
     .filter((c): c is RgbaColor => c !== null);
   const matchesPaletteSurface = (c: RgbaColor): boolean =>
-    paletteSurfaces.some(
-      (s) => Math.abs(c.r - s.r) <= 4 && Math.abs(c.g - s.g) <= 4 && Math.abs(c.b - s.b) <= 4,
-    );
+    paletteSurfaces.some((s) => sameRgbaApprox(c, s, 4));
   const bgCache = new Map<Element, RgbaColor>();
 
   const violations: ThemeViolation[] = [];
@@ -262,10 +266,7 @@ export function auditThemeCoverage(
       textBoxes.push({ el, rect });
       const effectiveBg = resolveEffectiveBackground(el, view, fallbackBg, bgCache);
       const ratio = rgbaContrastRatio(fg, effectiveBg);
-      const fontSize = Number.parseFloat(style.fontSize || '14');
-      const fontWeight = Number.parseInt(style.fontWeight || '400', 10);
-      const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
-      const minRatio = isLarge ? 3.0 : 4.5;
+      const minRatio = minTextContrastForStyle(style);
       if (ratio < minRatio) {
         contrastCount++;
         violatedElements.add(el);

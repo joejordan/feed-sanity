@@ -1,28 +1,41 @@
 // Coordinates live backdrop mounting, updates, click effects, and zero-residue
 // teardown for one host `Document`.
 
+import type { CompiledTheme } from '../theme-engine/types';
+import type { CompiledGlslError } from '../theme-engine/webgl2';
 import type { ThemeColorScheme, ThemePalette } from '../theming';
 import type { BackdropInstance } from './backdrops';
 import type { BackdropEffectId, ThemeEffectsConfig } from './model';
 import { OWN_ATTR } from '../surface';
+import { mountBackdropGraph } from '../theme-engine/backdrop-graph';
+import { mountInteractionEmitters } from '../theme-engine/emitters';
+import { MATERIAL_PRESETS, PRISM_DEFAULT_SIGNALS } from '../theme-engine/materials';
+import { createSignalCssBridge } from '../theme-engine/signals';
 import {
   canAnimateThemeTransition,
   THEME_TRANSITION_EASING,
   THEME_TRANSITION_MS,
 } from '../theming/transition';
 import { BACKDROP_REGISTRY } from './backdrops';
-import { mountClickEffects } from './click-fx';
-import { DEFAULT_THEME_EFFECTS, getSurfaceParamSpecs, resolveEffectParams } from './model';
-import { BACKDROP_OWN_VALUE, PRISM_ANGLE_VAR } from './surfaces';
+import {
+  DEFAULT_THEME_EFFECTS,
+  getSurfaceParamSpecs,
+  resolveEffectParams,
+  sameEffectParams,
+} from './model';
+import { BACKDROP_OWN_VALUE } from './surfaces';
 
 const BACKDROP_FADE_MS = THEME_TRANSITION_MS + 50;
 const BACKDROP_FADE_CLEANUP_MS = BACKDROP_FADE_MS + 60;
 const BACKDROP_FADE_TRANSITION = `opacity ${BACKDROP_FADE_MS}ms ${THEME_TRANSITION_EASING}`;
 const BACKDROP_EXITING_OWN_VALUE = 'theme-backdrop-exiting';
+const PRISM_REACTIVE_VARS = MATERIAL_PRESETS.prism?.reactiveVars ?? {};
 
 export interface EffectsSyncOptions {
   /** Smoothly crossfades live backdrop switches (~0.9s) when motion is allowed. */
   readonly transition?: boolean;
+  /** Optional compiled unified `ThemeSpec` v2 runtime (multi-pass shaders, resources, signals, emitters). */
+  readonly engineTheme?: CompiledTheme;
 }
 
 export interface EffectsLayerController {
@@ -32,159 +45,17 @@ export interface EffectsLayerController {
     hostScheme: ThemeColorScheme,
     options?: EffectsSyncOptions,
   ) => void;
+  /** Subscribes to runtime WebGL shader compile/link errors for live Workbench diagnostics. */
+  setGlslErrorListener: (listener: ((err: CompiledGlslError) => void) | undefined) => void;
   /** True when the live backdrop container is currently connected to the host document. */
   isBackdropConnected: () => boolean;
   dispose: () => void;
 }
 
-/**
- * Lightweight rAF-coalesced pointer angle driver for `surface: 'prism'`.
- * Zero `getBoundingClientRect()` or DOM queries; quantizes to 4deg steps at
- * ~15 Hz, pauses during scroll, skips touch/hidden tabs, reacts to OS
- * reduced-motion changes, and cleans up immediately when Prism is off or disposed.
- */
-const DEFAULT_PRISM_ANGLE = 132;
-const DEFAULT_PRISM_SWEEP = 56;
-const PRISM_MIN_FLUSH_MS = 66;
-const PRISM_SCROLL_PAUSE_MS = 150;
-
-function createPrismLightDriver(doc: Document) {
-  const win = doc.defaultView ?? globalThis;
-  let active = false;
-  let wanted = false;
-  let baseAngle = DEFAULT_PRISM_ANGLE;
-  let sweep = DEFAULT_PRISM_SWEEP;
-  let rafId = 0;
-  let rafUsesTimeout = false;
-  let lastClientX = -1;
-  let lastClientY = -1;
-  let lastAngle = -1;
-  let lastFlushAt = 0;
-  let scrollPausedUntil = 0;
-  const reducedMotion = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)');
-
-  const flush = (): void => {
-    rafId = 0;
-    if (!active || doc.hidden || lastClientX < 0) {
-      return;
-    }
-    const now = performance.now();
-    const throttleWait = lastFlushAt === 0 ? 0 : PRISM_MIN_FLUSH_MS - (now - lastFlushAt);
-    const waitMs = Math.max(scrollPausedUntil - now, throttleWait);
-    if (waitMs > 0) {
-      rafUsesTimeout = true;
-      rafId = Number(win.setTimeout(flush, Math.ceil(waitMs)));
-      return;
-    }
-    if (win.innerWidth <= 0 || win.innerHeight <= 0) {
-      return;
-    }
-    const nx = Math.min(1, Math.max(0, lastClientX / win.innerWidth));
-    const ny = Math.min(1, Math.max(0, lastClientY / win.innerHeight));
-    // Maps viewport coordinates to a 4deg-quantized specular sheen angle centered on `baseAngle`.
-    const rawAngle = baseAngle + (nx - 0.5) * sweep + (ny - 0.5) * (sweep * 0.4);
-    const normalized = ((rawAngle % 360) + 360) % 360;
-    const nextAngle = Math.round(normalized / 4) * 4;
-    if (nextAngle === lastAngle) {
-      return;
-    }
-    lastAngle = nextAngle;
-    lastFlushAt = now;
-    doc.documentElement?.style.setProperty(PRISM_ANGLE_VAR, `${nextAngle}deg`);
-  };
-
-  const onMove = (event: PointerEvent): void => {
-    if (event.pointerType === 'touch' || doc.hidden) {
-      return;
-    }
-    lastClientX = event.clientX;
-    lastClientY = event.clientY;
-    if (rafId === 0) {
-      if (typeof win.requestAnimationFrame === 'function') {
-        rafUsesTimeout = false;
-        rafId = win.requestAnimationFrame(flush);
-      } else {
-        rafUsesTimeout = true;
-        rafId = Number(win.setTimeout(flush, 16));
-      }
-    }
-  };
-
-  const onScroll = (): void => {
-    scrollPausedUntil = performance.now() + PRISM_SCROLL_PAUSE_MS;
-  };
-
-  const cancelPendingAngle = (): void => {
-    if (rafId !== 0) {
-      if (rafUsesTimeout) {
-        win.clearTimeout(rafId);
-      } else {
-        win.cancelAnimationFrame(rafId);
-      }
-      rafId = 0;
-    }
-    lastClientX = -1;
-    lastClientY = -1;
-    lastAngle = -1;
-    lastFlushAt = 0;
-    scrollPausedUntil = 0;
-    doc.documentElement?.style.removeProperty(PRISM_ANGLE_VAR);
-  };
-
-  const stop = (): void => {
-    if (!active) {
-      return;
-    }
-    active = false;
-    doc.removeEventListener('pointermove', onMove);
-    win.removeEventListener('scroll', onScroll);
-    cancelPendingAngle();
-  };
-
-  const reconcile = (): void => {
-    const shouldRun = wanted && sweep > 0 && !(reducedMotion?.matches ?? false);
-    if (shouldRun === active) {
-      return;
-    }
-    if (!shouldRun) {
-      stop();
-      return;
-    }
-    active = true;
-    doc.addEventListener('pointermove', onMove, { passive: true });
-    win.addEventListener('scroll', onScroll, { passive: true });
-  };
-
-  reducedMotion?.addEventListener?.('change', reconcile);
-
-  return {
-    sync(
-      enabled: boolean,
-      nextBaseAngle = DEFAULT_PRISM_ANGLE,
-      nextSweep = DEFAULT_PRISM_SWEEP,
-    ): void {
-      const angleChanged = nextBaseAngle !== baseAngle;
-      wanted = enabled;
-      baseAngle = nextBaseAngle;
-      sweep = nextSweep;
-      reconcile();
-      if (active && angleChanged) {
-        // Clear any stale inline pointer angle so the updated CSS fallback angle applies immediately.
-        cancelPendingAngle();
-      }
-    },
-    dispose(): void {
-      wanted = false;
-      reducedMotion?.removeEventListener?.('change', reconcile);
-      stop();
-    },
-  };
-}
-
 export function createEffectsLayerController(doc: Document): EffectsLayerController {
   const win = doc.defaultView ?? globalThis;
   let backdropHost: HTMLDivElement | null = null;
-  let activeBackdropId: BackdropEffectId = 'none';
+  let activeBackdropKey = 'none';
   let activeBackdrop: BackdropInstance | null = null;
   let exitingHost: HTMLDivElement | null = null;
   let exitingBackdrop: BackdropInstance | null = null;
@@ -193,8 +64,8 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
   let targetHostOpacity = 1;
   let disposed = false;
 
-  const prismLight = createPrismLightDriver(doc);
-  const clickFx = mountClickEffects(doc, (normX, normY) => {
+  const signalBridge = createSignalCssBridge(doc);
+  const emitters = mountInteractionEmitters(doc, (normX, normY) => {
     activeBackdrop?.burst?.(normX, normY);
   });
 
@@ -270,7 +141,7 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     const instance = activeBackdrop;
     backdropHost = null;
     activeBackdrop = null;
-    activeBackdropId = 'none';
+    activeBackdropKey = 'none';
     host.setAttribute(OWN_ATTR, BACKDROP_EXITING_OWN_VALUE);
     host.setAttribute('data-fs-exiting', 'true');
     host.style.willChange = 'opacity';
@@ -304,9 +175,34 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     }
     activeBackdrop?.destroy();
     activeBackdrop = null;
-    activeBackdropId = 'none';
+    activeBackdropKey = 'none';
     backdropHost?.remove();
     backdropHost = null;
+  };
+
+  let lastSignalKey = '';
+  let lastEmitterKey = '';
+  let activeEngineParamsBox: { current: Readonly<Record<string, string | number | boolean>> } = {
+    current: {},
+  };
+  let glslErrorListener: ((err: CompiledGlslError) => void) | undefined;
+
+  const resolveActivePresetBackdrop = (
+    effects: ThemeEffectsConfig,
+    engineTheme?: CompiledTheme,
+  ): { readonly id: BackdropEffectId; readonly fromEngine: boolean } => {
+    if (effects.backdrop !== 'none') {
+      return { id: effects.backdrop, fromEngine: false };
+    }
+    const enginePresetUse = engineTheme?.backdrop?.use;
+    if (
+      enginePresetUse &&
+      enginePresetUse !== 'none' &&
+      Object.hasOwn(BACKDROP_REGISTRY, enginePresetUse)
+    ) {
+      return { id: enginePresetUse as BackdropEffectId, fromEngine: true };
+    }
+    return { id: 'none', fromEngine: false };
   };
 
   const syncBackdrop = (
@@ -314,24 +210,66 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     palette: ThemePalette | null,
     hostScheme: ThemeColorScheme,
     animate: boolean,
+    engineTheme: CompiledTheme | undefined,
+    presetBackdropId: BackdropEffectId,
+    presetFromEngine: boolean,
+    hasEngineLayers: boolean,
   ): void => {
-    if (effects.backdrop === 'none') {
+    const engineBackdrop =
+      hasEngineLayers && engineTheme?.backdrop
+        ? { spec: engineTheme.backdrop, theme: engineTheme }
+        : undefined;
+    const nextKey = engineBackdrop
+      ? `engine:${engineBackdrop.theme.capabilities.backdropFingerprint}`
+      : presetBackdropId;
+
+    if (nextKey === 'none') {
       teardownBackdrop(animate);
       return;
     }
+
+    const engineSpecBackdrop =
+      engineBackdrop?.spec ?? (presetFromEngine ? engineTheme?.backdrop : null);
+    const effectiveOpacity = engineSpecBackdrop?.intensity ?? effects.intensity;
+    const enginePresetParams =
+      presetFromEngine && engineTheme && Object.keys(engineTheme.resolvedParams).length > 0
+        ? { ...engineTheme.resolvedParams, ...(effects.backdropParams ?? {}) }
+        : effects.backdropParams;
+    const effectiveEffects: ThemeEffectsConfig =
+      !engineBackdrop && !presetFromEngine
+        ? effects
+        : {
+            ...effects,
+            ...(engineBackdrop ? {} : { backdrop: presetBackdropId }),
+            intensity: effectiveOpacity,
+            speed: engineSpecBackdrop?.speed ?? effects.speed,
+            paused: engineSpecBackdrop?.paused ?? effects.paused,
+            interactive: engineSpecBackdrop?.interactive ?? effects.interactive,
+            ...(!engineBackdrop && enginePresetParams
+              ? { backdropParams: enginePresetParams }
+              : {}),
+          };
 
     // The page detached our host: the live backdrop went with it, so remount fresh.
     if (backdropHost && !backdropHost.isConnected) {
       teardownBackdrop(false);
     }
 
-    if (activeBackdrop && backdropHost?.isConnected && activeBackdropId === effects.backdrop) {
-      targetHostOpacity = effects.intensity;
-      if (fadeRafId === 0) {
-        backdropHost.style.opacity = String(effects.intensity);
+    if (activeBackdrop && backdropHost?.isConnected && activeBackdropKey === nextKey) {
+      if (engineBackdrop) {
+        activeEngineParamsBox.current = engineBackdrop.theme.resolvedParams;
       }
-      backdropHost.dataset.fsBackdrop = effects.backdrop;
-      activeBackdrop.update({ doc, container: backdropHost, palette, hostScheme, effects });
+      targetHostOpacity = effectiveOpacity;
+      if (fadeRafId === 0) {
+        backdropHost.style.opacity = String(effectiveOpacity);
+      }
+      activeBackdrop.update({
+        doc,
+        container: backdropHost,
+        palette,
+        hostScheme,
+        effects: effectiveEffects,
+      });
       return;
     }
 
@@ -349,22 +287,37 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       backdropHost = null;
     }
 
-    targetHostOpacity = effects.intensity;
-    const incomingHost = createBackdropHost(shouldCrossfade ? 0 : effects.intensity, outgoing);
+    targetHostOpacity = effectiveOpacity;
+    const incomingHost = createBackdropHost(shouldCrossfade ? 0 : effectiveOpacity, outgoing);
     if (!incomingHost) {
       flushExiting();
       return;
     }
-    incomingHost.dataset.fsBackdrop = effects.backdrop;
+    incomingHost.dataset.fsBackdrop = engineBackdrop ? 'theme-engine' : presetBackdropId;
     backdropHost = incomingHost;
-    activeBackdrop = BACKDROP_REGISTRY[effects.backdrop].mount({
+    const mountCtx = {
       doc,
       container: incomingHost,
       palette,
       hostScheme,
-      effects,
-    });
-    activeBackdropId = effects.backdrop;
+      effects: effectiveEffects,
+    };
+    if (engineBackdrop) {
+      const mountParamsBox = { current: engineBackdrop.theme.resolvedParams };
+      activeEngineParamsBox = mountParamsBox;
+      activeBackdrop = mountBackdropGraph(mountCtx, {
+        spec: engineBackdrop.spec,
+        params: engineBackdrop.theme.params,
+        paramValues: mountParamsBox.current,
+        getParamValues: () => mountParamsBox.current,
+        signals: engineBackdrop.theme.signals,
+        resources: engineBackdrop.theme.resources,
+        onGlslError: (err) => glslErrorListener?.(err),
+      });
+    } else if (presetBackdropId !== 'none') {
+      activeBackdrop = BACKDROP_REGISTRY[presetBackdropId].mount(mountCtx);
+    }
+    activeBackdropKey = nextKey;
 
     if (shouldCrossfade) {
       incomingHost.style.willChange = 'opacity';
@@ -384,6 +337,11 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     }
   };
 
+  let lastSignalPalette: ThemePalette | null = null;
+  let lastSurfaceParams: ThemeEffectsConfig['surfaceParams'];
+  let lastEmitterPalette: ThemePalette | null = null;
+  let lastClickParams: ThemeEffectsConfig['clickParams'];
+
   return {
     sync(rawEffects, palette, hostScheme, options) {
       if (disposed) {
@@ -391,29 +349,123 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       }
       const animate = Boolean(options?.transition) && canAnimateThemeTransition(doc);
       const effects = rawEffects ?? DEFAULT_THEME_EFFECTS;
-      syncBackdrop(effects, palette, hostScheme, animate);
-      if (effects.surface === 'prism' && effects.interactive && !effects.paused) {
-        const prismParams = resolveEffectParams(
-          getSurfaceParamSpecs('prism'),
-          effects.surfaceParams,
-        );
-        prismLight.sync(
-          true,
-          (prismParams.baseAngle as number | undefined) ?? DEFAULT_PRISM_ANGLE,
-          (prismParams.sweep as number | undefined) ?? DEFAULT_PRISM_SWEEP,
-        );
-      } else {
-        prismLight.sync(false);
+      const engineTheme = options?.engineTheme;
+      const engineFp = engineTheme?.capabilities.fingerprint ?? '';
+      const scheme = palette?.colorScheme ?? hostScheme;
+      const hasEngineLayers = Boolean((engineTheme?.backdrop?.layers?.length ?? 0) > 0);
+      const { id: activePresetBackdropId, fromEngine: presetFromEngine } =
+        resolveActivePresetBackdrop(effects, engineTheme);
+      syncBackdrop(
+        effects,
+        palette,
+        hostScheme,
+        animate,
+        engineTheme,
+        activePresetBackdropId,
+        presetFromEngine,
+        hasEngineLayers,
+      );
+
+      const hasEngineReactive = Boolean(engineTheme?.capabilities.usesReactiveCss);
+      const prismReactive = effects.surface === 'prism' && effects.interactive && !effects.paused;
+      let signalKey = 'none';
+      if (hasEngineReactive) {
+        signalKey = `engine:${engineFp}:${effects.interactive ? 1 : 0}:${effects.paused ? 1 : 0}:${scheme}`;
+      } else if (prismReactive) {
+        signalKey = `prism:${scheme}`;
       }
-      // Clicks cascade Matrix Rain when Glyphs is active, and always feed backdrops that
-      // react to clicks themselves (Tier 2 scenes, Tier 3 `u_click`, Jungle Canopy) when interactive.
+      const signalParamsChanged =
+        !hasEngineReactive &&
+        signalKey !== 'none' &&
+        !sameEffectParams(lastSurfaceParams, effects.surfaceParams);
+      if (signalKey !== lastSignalKey || palette !== lastSignalPalette || signalParamsChanged) {
+        lastSignalKey = signalKey;
+        lastSignalPalette = palette;
+        lastSurfaceParams = effects.surfaceParams;
+        if (hasEngineReactive && engineTheme?.material?.reactiveVars) {
+          signalBridge.sync({
+            enabled: true,
+            interactive: effects.interactive,
+            paused: effects.paused,
+            palette,
+            scheme,
+            params: engineTheme.resolvedParams,
+            signals: engineTheme.signals,
+            reactiveVars: engineTheme.material.reactiveVars,
+          });
+        } else if (prismReactive) {
+          const prismParams = resolveEffectParams(
+            getSurfaceParamSpecs('prism'),
+            effects.surfaceParams,
+          );
+          const sweep = typeof prismParams.sweep === 'number' ? prismParams.sweep : 0;
+          const baseAngle = typeof prismParams.baseAngle === 'number' ? prismParams.baseAngle : 132;
+          signalBridge.sync(
+            sweep > 0
+              ? {
+                  enabled: true,
+                  interactive: effects.interactive,
+                  paused: effects.paused,
+                  palette,
+                  scheme,
+                  params: { baseAngle, sweep },
+                  signals: PRISM_DEFAULT_SIGNALS,
+                  reactiveVars: PRISM_REACTIVE_VARS,
+                }
+              : null,
+          );
+        } else {
+          signalBridge.sync(null);
+        }
+      }
+
+      const canCascade = effects.interactive && Boolean(activeBackdrop?.burst);
+      const useEngineEmitters = Boolean(engineTheme?.interactions && effects.click === 'none');
+      const engineAcceptsBursts = Boolean(
+        hasEngineLayers &&
+          engineTheme?.backdrop?.layers?.some(
+            (layer) =>
+              layer.kind === 'shader' || (layer.kind === 'particles' && Boolean(layer.clickBurst)),
+          ),
+      );
       const reactsToClicks =
-        effects.backdrop !== 'none' && Boolean(BACKDROP_REGISTRY[effects.backdrop].reactsToClicks);
-      clickFx.setEffect(effects.click, palette, {
-        cascade: effects.interactive && Boolean(activeBackdrop?.burst),
-        alwaysCascade: effects.interactive && reactsToClicks,
-        ...(effects.clickParams ? { params: effects.clickParams } : {}),
-      });
+        activePresetBackdropId !== 'none' &&
+        Boolean(BACKDROP_REGISTRY[activePresetBackdropId].reactsToClicks);
+      const alwaysCascade = effects.interactive && (engineAcceptsBursts || reactsToClicks);
+      const emitterKey = useEngineEmitters
+        ? `engine:${engineFp}:${scheme}:${effects.interactive ? 1 : 0}:${canCascade ? 1 : 0}:${alwaysCascade ? 1 : 0}`
+        : `click:${effects.click}:${scheme}:${canCascade ? 1 : 0}:${alwaysCascade ? 1 : 0}`;
+      const clickParamsChanged =
+        !useEngineEmitters && !sameEffectParams(lastClickParams, effects.clickParams);
+      if (emitterKey !== lastEmitterKey || palette !== lastEmitterPalette || clickParamsChanged) {
+        lastEmitterKey = emitterKey;
+        lastEmitterPalette = palette;
+        lastClickParams = effects.clickParams;
+        if (useEngineEmitters && engineTheme?.interactions) {
+          emitters.sync({
+            spec: engineTheme.interactions,
+            palette,
+            scheme,
+            params: engineTheme.resolvedParams,
+            interactive: effects.interactive,
+            canCascade,
+            alwaysCascade,
+          });
+        } else {
+          emitters.sync({
+            spec: effects.click,
+            palette,
+            scheme,
+            ...(effects.clickParams ? { params: effects.clickParams } : {}),
+            interactive: true,
+            canCascade,
+            alwaysCascade,
+          });
+        }
+      }
+    },
+    setGlslErrorListener(listener) {
+      glslErrorListener = listener;
     },
     isBackdropConnected: () => Boolean(backdropHost?.isConnected),
     dispose() {
@@ -421,9 +473,17 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
         return;
       }
       disposed = true;
-      prismLight.dispose();
+      glslErrorListener = undefined;
+      activeEngineParamsBox = { current: {} };
+      lastSignalKey = '';
+      lastEmitterKey = '';
+      lastSignalPalette = null;
+      lastEmitterPalette = null;
+      lastSurfaceParams = undefined;
+      lastClickParams = undefined;
+      signalBridge.dispose();
       teardownBackdrop(false);
-      clickFx.destroy();
+      emitters.dispose();
     },
   };
 }

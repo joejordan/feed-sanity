@@ -1,4 +1,9 @@
 import type { ThemeEffectsConfig } from '../theme-effects/model';
+import type { CompiledTheme, LayoutTokens, SiteId } from '../theme-engine/types';
+import { OWN_ATTR } from '../surface';
+
+/** Canonical WAI-ARIA loading spinner / progressbar scope (excluding Feed Sanity's own UI). */
+export const LOADER_SCOPE = `:is([role="progressbar"], [aria-valuetext*="Loading" i], [role="status"][aria-label*="Loading" i], svg[aria-label*="Loading" i]):not([${OWN_ATTR}], [${OWN_ATTR}] *)`;
 
 /**
  * Deterministic CSS Cascade Layer order (CSS Cascading Level 5).
@@ -9,9 +14,9 @@ import type { ThemeEffectsConfig } from '../theme-effects/model';
  *   surface finishes > backdrop reveal > curated site mapping > Layer 1 adaptive.
  */
 export const THEME_LAYER_ORDER =
-  '@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-mapping, fs-adaptive;';
+  '@layer fs-user, fs-reveal-shell, fs-healer, fs-finish, fs-reveal, fs-brand, fs-mapping, fs-adaptive;';
 
-/** Maximum accepted byte size for imported `.fstheme.json` files and URL payloads. */
+/** Maximum accepted byte size for imported `.fstheme.json` files and URL payloads (matches `MAX_THEME_SPEC_BYTES`). */
 export const MAX_THEME_FILE_BYTES = 64 * 1024;
 
 export type ThemeLayerName =
@@ -20,6 +25,7 @@ export type ThemeLayerName =
   | 'fs-healer'
   | 'fs-finish'
   | 'fs-reveal'
+  | 'fs-brand'
   | 'fs-mapping'
   | 'fs-adaptive';
 
@@ -68,6 +74,10 @@ export function formatRootSelectors(
  */
 export const TEXT_INPUT_SELECTOR =
   'input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [type="file"], [type="submit"], [type="button"], [role="switch"])';
+
+/** Shared search-input selector reused by site `surfaces.searchContainers` declarations. */
+export const SEARCH_INPUT_SELECTOR =
+  'input:is([type="search"], [role="searchbox"], [aria-label*="Search" i], [placeholder*="Search" i])';
 
 export type ThemeColorScheme = 'dark' | 'light';
 
@@ -143,10 +153,14 @@ export interface ResolvedTheme {
   readonly palette: ThemePalette | null;
   readonly fontFamily?: string;
   readonly customCss?: string;
+  /** Cross-site declarative spatial layout tokens (`density`, `cardRadius`, `feedWidth`, etc.). */
+  readonly layout?: LayoutTokens;
   /** Declarative chrome niceties (edge ribbon, static ambient glow). */
   readonly chrome?: ThemeChromeConfig;
   /** Optional Creative Studio live backdrop, surface finish, and click effects. */
   readonly effects?: ThemeEffectsConfig;
+  /** Optional compiled unified `ThemeSpec` v2 runtime (multi-pass shaders, resources, signals, materials). */
+  readonly engineTheme?: CompiledTheme;
 }
 
 export interface ThemePreset {
@@ -209,7 +223,9 @@ export interface SurfaceSelectors {
   readonly leafCards?: readonly string[];
   /** Translucent non-leaf panels/navs/posts painted at `cardAlpha` without `backdrop-filter`. */
   readonly softSurfaces?: readonly string[];
-  /** Popups, menus, dialogs, listboxes, and portals kept crisp at `>= 0.96` opacity (never `backdrop-filter`). */
+  /** Overlay/modal portal scopes (e.g. `[role="dialog"]`, `#layers`) that re-bind `--fs-reveal-canvas` and stop backdrop shell walks without painting opaque full-viewport curtains. */
+  readonly overlayScopes?: readonly string[];
+  /** Confirmed floating popup cards/menus/listboxes kept crisp at `>= 0.96` opacity (never `backdrop-filter`). */
   readonly popups?: readonly string[];
   /** Primary accent CTA buttons eligible for gradient/neon surface finishes. */
   readonly primaryCtas?: readonly string[];
@@ -235,8 +251,14 @@ export interface AdaptiveThemeMappingOptions {
   readonly mediaPreserveSelectors?: readonly string[];
 }
 
+export interface ExtraCssContext {
+  readonly hostScheme: ThemeColorScheme;
+}
+
 /** Declarative mapping from semantic `ThemePalette` tokens onto a host site's CSS architecture. */
 export interface SiteThemeMapping {
+  /** Optional canonical site identifier enabling per-site `ThemeSpec` `css.sites[siteId]` overrides. */
+  readonly siteId?: SiteId;
   /** Selectors where CSS variable declarations apply (e.g. `[':root', '.__fb-dark-mode']`). */
   readonly rootSelectors: readonly string[];
   /** Standard CSS custom properties receiving `#rrggbb` or `rgb(...)` values. */
@@ -244,9 +266,9 @@ export interface SiteThemeMapping {
   /** Bare `R, G, B` triplet variables (such as Instagram's `--ig-*` variables). */
   readonly rgbTripletVars?: Readonly<Record<string, (palette: ThemePalette) => string>>;
   /** Optional host-specific CSS rules (e.g. X.com inline body / column surfaces). */
-  readonly extraCss?: (palette: ThemePalette) => string;
+  readonly extraCss?: (palette: ThemePalette, ctx?: ExtraCssContext) => string;
   /** Optional host-specific CSS rules injected into discovered open `ShadowRoot`s. */
-  readonly shadowExtraCss?: (palette: ThemePalette) => string;
+  readonly shadowExtraCss?: (palette: ThemePalette, ctx?: ExtraCssContext) => string;
   /** Declarative surface selectors compiled centrally for backdrop reveal and surface finishes. */
   readonly surfaces?: SurfaceSelectors;
   /** Opt-in automatic stylesheet compiler + real-time contrast/polarity self-healer. */
