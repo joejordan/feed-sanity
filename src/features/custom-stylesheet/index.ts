@@ -59,14 +59,12 @@ export default defineFeature({
 
     if (!document.head) {
       // Content scripts can start before the parser reaches <head>.
-      let stopWait: (() => void) | undefined;
-      stopWait = pageWatcher.watch('head', {
-        added: () => {
-          stopWait?.();
+      scope.add(
+        pageWatcher.watchOnce('head', () => {
           apply();
-        },
-      });
-      scope.add(() => stopWait?.());
+          return true;
+        }),
+      );
     }
 
     /** Puts the link back when the site takes it out, while an address is set. */

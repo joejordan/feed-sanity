@@ -63,3 +63,54 @@ export function intercept<K extends keyof WindowEventMap>(
     }
   });
 }
+
+export interface LinkPressInterceptOptions<T> {
+  /** Returns a non-null target when `event` is a plain press on an intercepted link. */
+  readonly resolve: (event: MouseEvent) => T | null;
+  /** Invoked on the completing click (pointer or keyboard Enter/Space) after `preventDefault()`. */
+  readonly onActivate: (target: T, event: MouseEvent) => void;
+  readonly log?: Logger;
+}
+
+/**
+ * Intercepts an entire pointer press (or keyboard `detail === 0` click) on a
+ * host link so the host SPA never sees half of a press or navigates first.
+ */
+export function interceptLinkPress<T>(
+  scope: Scope,
+  { resolve, onActivate, log }: LinkPressInterceptOptions<T>,
+): () => void {
+  let taken = false;
+  return intercept(
+    scope,
+    PRESS_EVENTS,
+    (event) => {
+      switch (event.type) {
+        case 'pointerdown':
+          taken = (event as PointerEvent).isPrimary && resolve(event as PointerEvent) !== null;
+          return taken;
+        case 'click': {
+          const click = event as MouseEvent;
+          const fromKeyboard = click.detail === 0;
+          const endsPress = taken && !fromKeyboard;
+          const target = fromKeyboard || endsPress ? resolve(click) : null;
+          taken = false;
+          if (target === null) {
+            return endsPress;
+          }
+          event.preventDefault();
+          onActivate(target, click);
+          return true;
+        }
+        case 'pointercancel': {
+          const wasTaken = taken;
+          taken = false;
+          return wasTaken;
+        }
+        default:
+          return taken;
+      }
+    },
+    log,
+  );
+}

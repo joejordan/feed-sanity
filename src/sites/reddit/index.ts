@@ -1,9 +1,9 @@
 import type { Feature } from '../../core/feature';
 import type { SiteAdapter } from '../../core/site';
 import type { RedditPage } from './feature';
-import { version } from '../../../package.json';
 import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
+import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
@@ -59,20 +59,17 @@ export const redditSite: SiteAdapter<RedditPage, ReturnType<typeof createRedditP
         themeLibrary,
       }),
       diagnosticsPanel({
-        collect: () => {
-          const runtime = stats.runtimeStats();
-          return {
-            version,
-            build: platform.build,
-            site: 'reddit',
-            pageType: redditPageType(),
-            badge: runner.badge(),
-            features: runner.statuses(),
-            posts: stats.feed.stats(),
-            classNames: { started: false, known: 0, total: 0, missing: [] },
-            locators: stats.locators.stats(),
-            bridge: stats.bridge.status(),
-            extraSections: [
+        collect: createSiteDiagnosticsCollector({
+          site: 'reddit',
+          build: platform.build,
+          pageType: redditPageType,
+          runner,
+          items: stats.feed,
+          locators: stats.locators,
+          bridge: stats.bridge,
+          extraSections: () => {
+            const runtime = stats.runtimeStats();
+            return [
               {
                 title: 'Reddit Shadow DOM & hydration',
                 lines: [
@@ -83,10 +80,9 @@ export const redditSite: SiteAdapter<RedditPage, ReturnType<typeof createRedditP
                   `Hydration-indexed recommendations: ${runtime.indexedSuggested}`,
                 ],
               },
-            ],
-            at: Date.now(),
-          };
-        },
+            ];
+          },
+        }),
         overrides,
         locatorNames: () => stats.locators.names(),
         scrubMessage: scrubRedditPii,

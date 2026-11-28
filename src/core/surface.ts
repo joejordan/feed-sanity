@@ -168,6 +168,101 @@ export function hideElement(scope: Scope, element: Element): () => void {
   });
 }
 
+export interface HiddenTargetTracker {
+  readonly has: (target: Element) => boolean;
+  readonly linkSource: (source: Element, target: Element) => void;
+  readonly hide: (source: Element, target: Element) => void;
+  readonly releaseFor: (source: Element) => void;
+}
+
+/**
+ * Ref-counts `hideElement` handles across multiple source elements that resolve
+ * to the same hidden container, releasing a hidden target only once every
+ * linked source has been removed (or the container itself disconnects).
+ */
+export function createHiddenTargetTracker(scope: Scope): HiddenTargetTracker {
+  const hidden = new Map<
+    Element,
+    { readonly release: () => void; readonly sources: Set<Element> }
+  >();
+  const sourceTargets = new WeakMap<Element, Element>();
+  scope.add(() => {
+    hidden.clear();
+  });
+
+  const link = (
+    source: Element,
+    target: Element,
+    entry: { readonly release: () => void; readonly sources: Set<Element> },
+  ): void => {
+    const previous = sourceTargets.get(source);
+    if (previous && previous !== target) {
+      const prevEntry = hidden.get(previous);
+      if (prevEntry) {
+        prevEntry.sources.delete(source);
+        if (!previous.isConnected || prevEntry.sources.size === 0) {
+          releaseTarget(previous, prevEntry);
+        }
+      }
+    }
+    sourceTargets.set(source, target);
+    entry.sources.add(source);
+  };
+
+  const releaseTarget = (
+    target: Element,
+    entry: { readonly release: () => void; readonly sources: Set<Element> },
+  ): void => {
+    for (const source of entry.sources) {
+      if (sourceTargets.get(source) === target) {
+        sourceTargets.delete(source);
+      }
+    }
+    entry.sources.clear();
+    entry.release();
+    hidden.delete(target);
+  };
+
+  return {
+    has: (target) => hidden.has(target),
+    linkSource(source, target) {
+      if (scope.disposed) {
+        return;
+      }
+      const entry = hidden.get(target);
+      if (entry) {
+        link(source, target, entry);
+      }
+    },
+    hide(source, target) {
+      if (scope.disposed) {
+        return;
+      }
+      let entry = hidden.get(target);
+      if (!entry) {
+        entry = { release: hideElement(scope, target), sources: new Set() };
+        hidden.set(target, entry);
+      }
+      link(source, target, entry);
+    },
+    releaseFor(source) {
+      const target = sourceTargets.get(source);
+      if (!target) {
+        return;
+      }
+      sourceTargets.delete(source);
+      const entry = hidden.get(target);
+      if (!entry) {
+        return;
+      }
+      entry.sources.delete(source);
+      if (!target.isConnected || entry.sources.size === 0) {
+        releaseTarget(target, entry);
+      }
+    },
+  };
+}
+
 export interface ConcealRule {
   /** Style element ID. */
   readonly id: string;
@@ -207,21 +302,21 @@ export function concealPending(
 export type SlotPlacement = 'before' | 'after' | 'prepend' | 'append';
 
 function isPlacedCorrectly(anchor: Element, placement: SlotPlacement, slot: Element): boolean {
-  const parent = anchor.parentElement;
+  const parent = anchor.parentNode;
   switch (placement) {
     case 'before':
-      return parent !== null && slot.parentElement === parent && slot.nextElementSibling === anchor;
+      return parent !== null && slot.parentNode === parent && slot.nextElementSibling === anchor;
     case 'after':
-      return parent !== null && slot.parentElement === parent && anchor.nextElementSibling === slot;
+      return parent !== null && slot.parentNode === parent && anchor.nextElementSibling === slot;
     case 'prepend':
-      return slot.parentElement === anchor && anchor.firstElementChild === slot;
+      return slot.parentNode === anchor && anchor.firstElementChild === slot;
     case 'append':
-      return slot.parentElement === anchor && anchor.lastElementChild === slot;
+      return slot.parentNode === anchor && anchor.lastElementChild === slot;
   }
 }
 
 function placeSlot(anchor: Element, placement: SlotPlacement, slot: Element): void {
-  if (!anchor.isConnected || isPlacedCorrectly(anchor, placement, slot)) {
+  if (!anchor.isConnected || anchor === slot || isPlacedCorrectly(anchor, placement, slot)) {
     return;
   }
   switch (placement) {
@@ -240,15 +335,30 @@ function placeSlot(anchor: Element, placement: SlotPlacement, slot: Element): vo
   }
 }
 
-interface MountedSlot {
+export interface ResolvedSlotAnchor {
   readonly anchor: Element;
   readonly placement: SlotPlacement;
-  readonly element: Element;
 }
+
+type MountedSlot =
+  | {
+      readonly kind: 'static';
+      readonly anchor: Element;
+      readonly placement: SlotPlacement;
+      readonly element: Element;
+    }
+  | {
+      readonly kind: 'dynamic';
+      readonly container: Element;
+      readonly resolve: (container: Element) => ResolvedSlotAnchor;
+      readonly element: Element;
+    };
 
 interface SlotWatcherState {
   readonly slots: Set<MountedSlot>;
-  stop: (() => void) | undefined;
+  readonly dynamicSlots: Set<Extract<MountedSlot, { readonly kind: 'dynamic' }>>;
+  stopRemoved: (() => void) | undefined;
+  stopAdded: (() => void) | undefined;
   queued: boolean;
 }
 
@@ -262,8 +372,13 @@ function scheduleSlotCheck(state: SlotWatcherState): void {
   queueMicrotask(() => {
     state.queued = false;
     for (const slot of state.slots) {
-      if (!slot.element.isConnected && slot.anchor.isConnected) {
-        placeSlot(slot.anchor, slot.placement, slot.element);
+      if (slot.kind === 'static') {
+        if (!slot.element.isConnected && slot.anchor.isConnected) {
+          placeSlot(slot.anchor, slot.placement, slot.element);
+        }
+      } else if (slot.container.isConnected) {
+        const { anchor, placement } = slot.resolve(slot.container);
+        placeSlot(anchor, placement, slot.element);
       }
     }
   });
@@ -272,14 +387,36 @@ function scheduleSlotCheck(state: SlotWatcherState): void {
 function registerSlot(watcher: PageWatcher, slot: MountedSlot): void {
   let state = slotWatchers.get(watcher);
   if (!state) {
-    state = { slots: new Set(), stop: undefined, queued: false };
+    state = {
+      slots: new Set(),
+      dynamicSlots: new Set(),
+      stopRemoved: undefined,
+      stopAdded: undefined,
+      queued: false,
+    };
     slotWatchers.set(watcher, state);
   }
   const targetState = state;
   targetState.slots.add(slot);
-  targetState.stop ??= watcher.watchTree({
+  targetState.stopRemoved ??= watcher.watchTree({
     removed: () => scheduleSlotCheck(targetState),
   });
+  if (slot.kind === 'dynamic') {
+    targetState.dynamicSlots.add(slot);
+    targetState.stopAdded ??= watcher.watchTree({
+      added: (el) => {
+        if (targetState.queued) {
+          return;
+        }
+        for (const entry of targetState.dynamicSlots) {
+          if (entry.container.contains(el)) {
+            scheduleSlotCheck(targetState);
+            return;
+          }
+        }
+      },
+    });
+  }
 }
 
 function unregisterSlot(watcher: PageWatcher, slot: MountedSlot): void {
@@ -288,11 +425,39 @@ function unregisterSlot(watcher: PageWatcher, slot: MountedSlot): void {
     return;
   }
   state.slots.delete(slot);
+  if (slot.kind === 'dynamic') {
+    state.dynamicSlots.delete(slot);
+    if (state.dynamicSlots.size === 0) {
+      state.stopAdded?.();
+      state.stopAdded = undefined;
+    }
+  }
   if (state.slots.size === 0) {
-    state.stop?.();
-    state.stop = undefined;
+    state.stopRemoved?.();
+    state.stopRemoved = undefined;
+    state.stopAdded?.();
+    state.stopAdded = undefined;
     slotWatchers.delete(watcher);
   }
+}
+
+function attachSlot(scope: Scope, watcher: PageWatcher, entry: MountedSlot): () => void {
+  if (scope.disposed) {
+    return () => undefined;
+  }
+  entry.element.setAttribute(OWN_ATTR, '');
+  if (entry.kind === 'static') {
+    placeSlot(entry.anchor, entry.placement, entry.element);
+  } else {
+    const initial = entry.resolve(entry.container);
+    placeSlot(initial.anchor, initial.placement, entry.element);
+  }
+  registerSlot(watcher, entry);
+
+  return scope.add(() => {
+    unregisterSlot(watcher, entry);
+    entry.element.remove();
+  });
 }
 
 /**
@@ -308,18 +473,23 @@ export function mountSlot<E extends Element>(
   element: E,
   watcher: PageWatcher = pageWatcher,
 ): () => void {
-  if (scope.disposed) {
-    return () => undefined;
-  }
-  element.setAttribute(OWN_ATTR, '');
-  placeSlot(anchor, placement, element);
-  const entry: MountedSlot = { anchor, placement, element };
-  registerSlot(watcher, entry);
+  return attachSlot(scope, watcher, { kind: 'static', anchor, placement, element });
+}
 
-  return scope.add(() => {
-    unregisterSlot(watcher, entry);
-    element.remove();
-  });
+/**
+ * Mounts an `OWN` (`data-feed-sanity`) slot inside `container` using a dynamic
+ * `resolve(container)` anchor callback. Automatically re-anchors whenever
+ * `container` receives late-rendered children (e.g. async SPA headers) or the
+ * host removes the slot, and cleans up on `scope` disposal.
+ */
+export function mountDynamicSlot<E extends Element>(
+  scope: Scope,
+  container: Element,
+  resolve: (container: Element) => ResolvedSlotAnchor,
+  element: E,
+  watcher: PageWatcher = pageWatcher,
+): () => void {
+  return attachSlot(scope, watcher, { kind: 'dynamic', container, resolve, element });
 }
 
 export interface RouteWatchOptions {

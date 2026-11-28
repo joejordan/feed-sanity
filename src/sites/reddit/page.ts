@@ -1,4 +1,5 @@
 import { scrubCommonPii } from '../../core/pii';
+import { readCookie } from '../../core/site-storage';
 
 /**
  * Reads an opaque Reddit account bucket ID from the `loid=` cookie (available
@@ -8,7 +9,8 @@ import { scrubCommonPii } from '../../core/pii';
  * and auto-attach. Never stores raw session tokens or usernames.
  */
 export function redditAccountId(cookies: string = document.cookie): string {
-  const cookieMatch = /(?:^|;\s*)loid=([a-z0-9]{12,32})(?:[.;]|$)/i.exec(cookies);
+  const raw = readCookie('loid', cookies);
+  const cookieMatch = raw ? /^([a-z0-9]{12,32})(?:\.|$)/i.exec(raw) : null;
   if (cookieMatch?.[1]) {
     // Keep the full first segment (12..32 chars): Reddit left-zero-pads `loid`,
     // so truncating from the left would discard the varying low-order digits.

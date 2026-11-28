@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PageWatcher } from './page-watcher';
 import { Scope } from './scope';
-import { concealPending, hideElement, markElement, mountSlot, whileOnRoute } from './surface';
+import {
+  concealPending,
+  createHiddenTargetTracker,
+  hideElement,
+  markElement,
+  mountDynamicSlot,
+  mountSlot,
+  whileOnRoute,
+} from './surface';
 
 describe('surface primitives', () => {
   beforeEach(() => {
@@ -115,5 +124,66 @@ describe('surface primitives', () => {
     expect(card.hasAttribute('data-feed-sanity-hidden')).toBe(false);
     expect(shadow.querySelector('#feed_sanity_surface')).toBeNull();
     expect(document.querySelector('#feed_sanity_conceal_test')).toBeNull();
+  });
+
+  it('ref-counts multi-source hidden targets, releases on source relink/removal, and no-ops when disposed', () => {
+    const targetA = document.createElement('section');
+    const targetB = document.createElement('section');
+    const src1 = document.createElement('a');
+    const src2 = document.createElement('a');
+    targetA.append(src1, src2);
+    document.body.append(targetA, targetB);
+
+    const scope = new Scope();
+    const tracker = createHiddenTargetTracker(scope);
+    tracker.hide(src1, targetA);
+    tracker.linkSource(src2, targetA);
+    expect(tracker.has(targetA)).toBe(true);
+    expect(targetA.getAttribute('data-feed-sanity-hidden')).toBe('none');
+
+    // Removing one source keeps targetA hidden while src2 still references it.
+    tracker.releaseFor(src1);
+    expect(tracker.has(targetA)).toBe(true);
+    expect(targetA.getAttribute('data-feed-sanity-hidden')).toBe('none');
+
+    // Re-linking the sole remaining source to targetB releases targetA automatically.
+    tracker.hide(src2, targetB);
+    expect(tracker.has(targetA)).toBe(false);
+    expect(targetA.hasAttribute('data-feed-sanity-hidden')).toBe(false);
+    expect(tracker.has(targetB)).toBe(true);
+    expect(targetB.getAttribute('data-feed-sanity-hidden')).toBe('none');
+
+    scope.dispose();
+    expect(targetB.hasAttribute('data-feed-sanity-hidden')).toBe(false);
+    // Disposed scope is a strict no-op.
+    tracker.hide(src1, targetA);
+    expect(tracker.has(targetA)).toBe(false);
+    expect(targetA.hasAttribute('data-feed-sanity-hidden')).toBe(false);
+  });
+
+  it('mounts dynamic slots stably on direct children of an open ShadowRoot', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const header = document.createElement('header');
+    shadow.append(header);
+
+    const shadowWatcher = new PageWatcher(undefined, shadow);
+    const scope = new Scope();
+    const slot = document.createElement('aside');
+    const resolve = vi.fn(() => ({ anchor: header, placement: 'after' as const }));
+
+    mountDynamicSlot(scope, shadow as unknown as Element, resolve, slot, shadowWatcher);
+    expect(header.nextElementSibling).toBe(slot);
+
+    // Removing the slot heals once without entering a microtask re-insertion loop.
+    slot.remove();
+    await vi.waitFor(() => expect(header.nextElementSibling).toBe(slot));
+    const callsAfterHeal = resolve.mock.calls.length;
+    await Promise.resolve();
+    expect(resolve.mock.calls.length).toBe(callsAfterHeal);
+
+    scope.dispose();
+    expect(slot.isConnected).toBe(false);
   });
 });

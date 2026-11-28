@@ -3,9 +3,9 @@ import type { Platform } from '../../core/platform';
 import { startSite } from '../../core/site';
 import { SITES_STORAGE_KEY } from '../../core/site-settings';
 import { inMemoryStore } from '../../core/testing';
-import { STUDIO_VIBES } from '../../core/theme-effects';
+import { LIVE_THEMES } from '../../core/theme-effects';
 import {
-  applyStudioVibe,
+  applyLiveTheme,
   applyThemePreset,
   DEFAULT_THEME_DOCUMENT,
   THEME_FILE_FORMAT,
@@ -102,8 +102,8 @@ describe('display-notice feature (X & Facebook)', () => {
       overriding: true,
       label: 'Warm Paper',
     });
-    const velvetSilk = STUDIO_VIBES.find((vibe) => vibe.id === 'velvet-silk')!;
-    expect(describeActiveTheme(applyStudioVibe(DEFAULT_THEME_DOCUMENT, velvetSilk))).toEqual({
+    const velvetSilk = LIVE_THEMES.find((liveTheme) => liveTheme.id === 'velvet-silk')!;
+    expect(describeActiveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, velvetSilk))).toEqual({
       overriding: true,
       label: velvetSilk.name,
     });

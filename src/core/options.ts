@@ -1,3 +1,4 @@
+import type { Scope } from './scope';
 import type { Store } from './storage';
 import { createLogger } from './log';
 import { isRecord } from './storage';
@@ -243,4 +244,37 @@ export class Options implements FeatureOptions<OptionSpecs> {
     }
     return spec;
   }
+}
+
+/**
+ * Ties a child `Scope` to an option's active state: creates the child scope and
+ * invokes `activate` when `isActive(value)` becomes true, and disposes it when
+ * `isActive(value)` becomes false (or when the parent `scope` disposes).
+ */
+export function watchOptionScope<S extends OptionSpecs, K extends keyof S & string>(
+  options: Pick<FeatureOptions<S>, 'watch'>,
+  scope: Scope,
+  key: K,
+  activate: (subScope: Scope, value: OptionValues<S>[K]) => void,
+  isActive: (value: OptionValues<S>[K]) => boolean = (value) => value === true,
+): () => void {
+  if (scope.disposed) {
+    return () => undefined;
+  }
+  let activeScope: Scope | undefined;
+  const stop = options.watch(key, (value) => {
+    const on = isActive(value);
+    if (on && !activeScope) {
+      activeScope = scope.child();
+      activate(activeScope, value);
+    } else if (!on && activeScope) {
+      activeScope.dispose();
+      activeScope = undefined;
+    }
+  });
+  return scope.add(() => {
+    stop();
+    activeScope?.dispose();
+    activeScope = undefined;
+  });
 }

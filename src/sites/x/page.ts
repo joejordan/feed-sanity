@@ -1,8 +1,10 @@
 import { scrubCommonPii } from '../../core/pii';
+import { readCookie } from '../../core/site-storage';
 
 /** Reads X's signed-in numeric user ID from `twid=u%3D<id>` (or `twid=u=<id>`), or `'anonymous'`. */
 export function xAccountId(cookies: string = document.cookie): string {
-  const match = /(?:^|;\s*)twid=(?:"?u(?:%3D|=)(\d+)"?)(?:;|$)/i.exec(cookies);
+  const raw = readCookie('twid', cookies);
+  const match = raw ? /^u(?:%3D|=)(\d+)$/i.exec(raw) : null;
   return match?.[1] ?? 'anonymous';
 }
 

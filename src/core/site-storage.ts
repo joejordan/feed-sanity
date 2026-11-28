@@ -63,3 +63,23 @@ export function resolveSiteAccountId(
   }
   return recorded || 'anonymous';
 }
+
+/**
+ * Reads the raw value of cookie `name` from a `document.cookie` string,
+ * stripping optional surrounding double quotes. Returns `null` when absent.
+ */
+export function readCookie(name: string, cookies: string = document.cookie): string | null {
+  if (!cookies) {
+    return null;
+  }
+  const target = `${name}=`;
+  for (const part of cookies.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(target)) {
+      continue;
+    }
+    const raw = trimmed.slice(target.length);
+    return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  }
+  return null;
+}

@@ -5,6 +5,7 @@ import type { Badge } from '../core/platform';
 import type { DiagnosticSection } from '../core/site';
 import type { PageStats } from '../facebook/feature';
 import type { PostStats } from '../facebook/posts';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { mayBeName, pageContext } from '../facebook/page';
 
 /** Facebook page type as a report gives it: `other` for a type that may be a name. */
@@ -56,5 +57,54 @@ export function collectDiagnostics({
     locators: page.locators.stats(),
     bridge: page.bridge.status(),
     at: Date.now(),
+  };
+}
+
+const NOT_STARTED_BRIDGE: BridgeStatus = {
+  state: 'not started',
+  problem: null,
+  readers: [],
+  toggles: [],
+  actions: [],
+  mounts: [],
+};
+
+export interface SiteDiagnosticsCollectorConfig {
+  readonly site: string;
+  readonly build: string;
+  readonly pageType: () => string;
+  readonly runner: Pick<FeatureRunner<unknown>, 'badge' | 'statuses'>;
+  readonly items: { readonly stats: () => PostStats };
+  readonly locators: { readonly stats: () => LocatorStats[] };
+  readonly bridge?: { readonly status: () => BridgeStatus };
+  readonly extraSections?: () => readonly DiagnosticSection[];
+}
+
+/** Creates a reusable `Diagnostics` snapshot collector for any `SiteAdapter`. */
+export function createSiteDiagnosticsCollector({
+  site,
+  build,
+  pageType,
+  runner,
+  items,
+  locators,
+  bridge,
+  extraSections,
+}: SiteDiagnosticsCollectorConfig): () => Diagnostics {
+  return () => {
+    const sections = extraSections?.();
+    return {
+      version: PACKAGE_VERSION,
+      build,
+      site,
+      pageType: pageType(),
+      badge: runner.badge(),
+      features: runner.statuses(),
+      posts: items.stats(),
+      locators: locators.stats(),
+      bridge: bridge ? bridge.status() : NOT_STARTED_BRIDGE,
+      ...(sections && sections.length > 0 ? { extraSections: sections } : {}),
+      at: Date.now(),
+    };
   };
 }

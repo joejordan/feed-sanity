@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { onUrlChange } from './navigation';
+import { createRedirectGuard, onUrlChange } from './navigation';
 import { sleep } from './timing';
 
 describe('onUrlChange', () => {
@@ -57,5 +57,21 @@ describe('onUrlChange', () => {
 
     expect(listener).not.toHaveBeenCalled();
     stop();
+  });
+});
+
+describe('createRedirectGuard', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+  });
+
+  it('tracks recent redirects within windowMs and expires cleanly', () => {
+    const guard = createRedirectGuard('test:redirect-guard', 2000);
+    expect(guard.recentlyRedirected(10_000)).toBe(false);
+
+    guard.noteRedirect(10_000);
+    expect(guard.recentlyRedirected(10_500)).toBe(true);
+    expect(guard.recentlyRedirected(12_000)).toBe(false);
+    expect(guard.recentlyRedirected(9999)).toBe(false);
   });
 });

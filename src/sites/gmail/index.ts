@@ -1,9 +1,9 @@
 import type { Feature } from '../../core/feature';
 import type { SiteAdapter } from '../../core/site';
 import type { GmailPage } from './feature';
-import { version } from '../../../package.json';
 import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
+import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
@@ -53,25 +53,13 @@ export const gmailSite: SiteAdapter<GmailPage, ReturnType<typeof createGmailPage
         themeLibrary,
       }),
       diagnosticsPanel({
-        collect: () => ({
-          version,
-          build: platform.build,
+        collect: createSiteDiagnosticsCollector({
           site: 'gmail',
-          pageType: gmailPageType(),
-          badge: runner.badge(),
-          features: runner.statuses(),
-          posts: stats.threads.stats(),
-          classNames: { started: false, known: 0, total: 0, missing: [] },
-          locators: stats.locators.stats(),
-          bridge: {
-            state: 'not started',
-            problem: null,
-            readers: [],
-            toggles: [],
-            actions: [],
-            mounts: [],
-          },
-          at: Date.now(),
+          build: platform.build,
+          pageType: gmailPageType,
+          runner,
+          items: stats.threads,
+          locators: stats.locators,
         }),
         overrides,
         locatorNames: () => stats.locators.names(),

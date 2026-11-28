@@ -1,5 +1,6 @@
 import type { PageUrl } from '../../facebook/home-feed';
 import type { FeedEntry } from './feeds';
+import { createRedirectGuard } from '../../core/navigation';
 import { isPlainHome, linkTo, shows, siteAddress } from '../../facebook/home-feed';
 import { FACEBOOK_FEED, FEEDS, feedById } from './feeds';
 
@@ -45,24 +46,16 @@ const SENT_KEY = 'feed_sanity_home_feed_sent';
  */
 export const BOUNCE_MS = 10_000;
 
+const bounceGuard = createRedirectGuard(SENT_KEY, BOUNCE_MS);
+
 /** Notes the time of a move to another feed. */
 export function noteMove(now = Date.now()): void {
-  try {
-    sessionStorage.setItem(SENT_KEY, String(now));
-  } catch {
-    // Storage is blocked. Each move is then made as if it were the first.
-  }
+  bounceGuard.noteRedirect(now);
 }
 
 /** True during the `BOUNCE_MS` after a move to another feed. */
 export function movedRecently(now = Date.now()): boolean {
-  try {
-    const at = sessionStorage.getItem(SENT_KEY);
-    const since = now - Number(at);
-    return at !== null && since >= 0 && since < BOUNCE_MS;
-  } catch {
-    return false;
-  }
+  return bounceGuard.recentlyRedirected(now);
 }
 
 /** How the page is loaded anew. Tests replace these. */

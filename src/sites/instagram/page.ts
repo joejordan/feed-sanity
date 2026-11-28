@@ -1,9 +1,10 @@
 import { scrubCommonPii } from '../../core/pii';
+import { readCookie } from '../../core/site-storage';
 
 /** Reads Instagram's signed-in numeric user ID from `ds_user_id`, or `'anonymous'`. */
 export function instagramAccountId(cookies: string = document.cookie): string {
-  const match = /(?:^|;\s*)ds_user_id=(\d+)(?:;|$)/.exec(cookies);
-  return match?.[1] ?? 'anonymous';
+  const raw = readCookie('ds_user_id', cookies);
+  return raw && /^\d+$/.test(raw) ? raw : 'anonymous';
 }
 
 export type InstagramPageType =

@@ -1,4 +1,5 @@
-import { intercept, isPlainPress } from '../../../core/intercept';
+import { interceptLinkPress, isPlainPress } from '../../../core/intercept';
+import { createRedirectGuard } from '../../../core/navigation';
 import { defineInstagramFeature } from '../feature';
 import { instagramAccountId } from '../page';
 import { IG_NAV_HOME } from '../selectors';
@@ -13,29 +14,6 @@ export function isPlainInstagramHome(loc: Pick<Location, 'pathname' | 'search'>)
     return false;
   }
   return !new URLSearchParams(loc.search).has('variant');
-}
-
-function readLastRedirect(fallback: number): number {
-  try {
-    const raw = sessionStorage.getItem(LOOP_GUARD_KEY);
-    if (raw) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) {
-        return Math.max(fallback, parsed);
-      }
-    }
-  } catch {
-    // sessionStorage unavailable; use in-memory timestamp.
-  }
-  return fallback;
-}
-
-function writeLastRedirect(time: number): void {
-  try {
-    sessionStorage.setItem(LOOP_GUARD_KEY, String(time));
-  } catch {
-    // Ignore storage quota or privacy restrictions.
-  }
 }
 
 /**
@@ -58,18 +36,13 @@ export default defineInstagramFeature({
   },
   enabledBy: 'ig_default_following',
   setup({ page, scope, log }) {
-    let lastRedirectAt = 0;
+    const redirectGuard = createRedirectGuard(LOOP_GUARD_KEY, LOOP_GUARD_MS);
 
     const goFollowing = (): void => {
-      if (instagramAccountId() === 'anonymous') {
+      if (instagramAccountId() === 'anonymous' || redirectGuard.recentlyRedirected()) {
         return;
       }
-      const now = Date.now();
-      if (now - readLastRedirect(lastRedirectAt) < LOOP_GUARD_MS) {
-        return;
-      }
-      lastRedirectAt = now;
-      writeLastRedirect(now);
+      redirectGuard.noteRedirect();
       location.replace(FOLLOWING_URL);
     };
 
@@ -83,23 +56,17 @@ export default defineInstagramFeature({
     page.onUrlChange(checkCurrent);
 
     const homeLocator = page.locate(IG_NAV_HOME);
-    intercept(
-      scope,
-      ['click'],
-      (event) => {
-        const mouse = event as MouseEvent;
-        if (!isPlainPress(mouse) || !(event.target instanceof Element)) {
-          return false;
+    interceptLinkPress(scope, {
+      resolve: (event) => {
+        if (!isPlainPress(event) || !(event.target instanceof Element)) {
+          return null;
         }
-        const link = homeLocator.closest(event.target);
-        if (!link) {
-          return false;
-        }
-        event.preventDefault();
+        return homeLocator.closest(event.target);
+      },
+      onActivate: () => {
         location.assign(FOLLOWING_URL);
-        return true;
       },
       log,
-    );
+    });
   },
 });

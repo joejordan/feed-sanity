@@ -1,3 +1,4 @@
+import { watchOnce } from '../../../core/page-watcher';
 import { defineXFeature } from '../feature';
 import { xPageType } from '../page';
 import { X_TIMELINE_TAB } from '../selectors';
@@ -30,32 +31,17 @@ export default defineXFeature({
       scope,
       () => xPageType() === 'home',
       (routeScope) => {
-        let switched = false;
-        let stopWatch: (() => void) | undefined;
-
-        const stop = page.watch(page.locate(X_TIMELINE_TAB), {
-          added: (tab) => {
-            if (switched || !isFollowingTab(tab)) {
-              return;
+        routeScope.add(
+          watchOnce(page.watch, page.locate(X_TIMELINE_TAB), (tab) => {
+            if (!isFollowingTab(tab)) {
+              return false;
             }
-            switched = true;
-            stopWatch?.();
-            stopWatch = undefined;
             if (tab.getAttribute('aria-selected') !== 'true' && tab instanceof HTMLElement) {
               tab.click();
             }
-          },
-        });
-
-        if (switched) {
-          stop();
-        } else {
-          stopWatch = stop;
-          routeScope.add(() => {
-            stopWatch?.();
-            stopWatch = undefined;
-          });
-        }
+            return true;
+          }),
+        );
       },
     );
   },

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { intercept } from './intercept';
+import { intercept, interceptLinkPress } from './intercept';
 import { createLogger } from './log';
 import { Scope } from './scope';
 
@@ -91,5 +91,39 @@ describe('intercept', () => {
 
     expect(error).toHaveBeenCalledTimes(1);
     expect(onPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('interceptLinkPress absorbs an entire pointer press and supports keyboard clicks', () => {
+    scope = new Scope();
+    const link = document.createElement('a');
+    link.href = 'https://example.com/home';
+    document.body.append(link);
+    const seenByPage: string[] = [];
+    const onLinkEvent = (e: Event) => seenByPage.push(e.type);
+    link.addEventListener('pointerdown', onLinkEvent);
+    link.addEventListener('click', onLinkEvent);
+
+    const activated: string[] = [];
+    interceptLinkPress(scope, {
+      resolve: (e) => (e.target === link ? '/following' : null),
+      onActivate: (dest) => activated.push(dest),
+    });
+
+    link.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, cancelable: true, isPrimary: true }),
+    );
+    const ptrClick = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+    link.dispatchEvent(ptrClick);
+    expect(ptrClick.defaultPrevented).toBe(true);
+    expect(activated).toEqual(['/following']);
+    expect(seenByPage).toEqual([]);
+
+    // Keyboard activation (`detail: 0`) triggers without a prior pointerdown.
+    const kbClick = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 });
+    link.dispatchEvent(kbClick);
+    expect(kbClick.defaultPrevented).toBe(true);
+    expect(activated).toEqual(['/following', '/following']);
+
+    link.remove();
   });
 });

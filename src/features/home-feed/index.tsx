@@ -7,8 +7,9 @@ import type { ComposerState } from './feed-composer';
 import type { FeedEntry } from './feeds';
 import { BridgeError } from '../../core/bridge';
 import { addStyle } from '../../core/dom';
-import { intercept, isPlainPress, PRESS_EVENTS } from '../../core/intercept';
+import { interceptLinkPress, isPlainPress } from '../../core/intercept';
 import { onUrlChange } from '../../core/navigation';
+import { watchOnce } from '../../core/page-watcher';
 import { hideElement, markElement, mountSlot, whileOnRoute } from '../../core/surface';
 import { defineFeature } from '../../facebook/feature';
 import { HOME_ADDRESS, isPlainHome, shows, siteAddressOf } from '../../facebook/home-feed';
@@ -88,45 +89,16 @@ const OPTIONS = {
  * a whole. `chosen` gives the saved feed's id.
  */
 function sendHomePresses(scope: Scope, chosen: () => string, shouldIntercept: () => boolean): void {
-  /** Where a press on a home link goes instead, or null when it goes to Facebook. */
-  const redirected = (event: MouseEvent): string | null => {
-    if (!shouldIntercept()) {
-      return null;
-    }
-    const link = isPlainPress(event)
-      ? event.composedPath().find((node) => node instanceof HTMLAnchorElement)
-      : undefined;
-    const url = link instanceof HTMLAnchorElement ? siteAddressOf(link) : null;
-    return url ? destination(url, chosen()) : null;
-  };
-  /** True while a press is being kept from Facebook. */
-  let taken = false;
-  intercept(scope, PRESS_EVENTS, (event) => {
-    switch (event.type) {
-      case 'pointerdown':
-        taken = (event as PointerEvent).isPrimary && redirected(event as PointerEvent) !== null;
-        return taken;
-      case 'click': {
-        const click = event as MouseEvent;
-        const fromKeyboard = click.detail === 0;
-        const endsPress = taken && !fromKeyboard;
-        const to = fromKeyboard || endsPress ? redirected(click) : null;
-        taken = false;
-        if (to === null) {
-          return endsPress;
-        }
-        event.preventDefault();
-        moveTo(to);
-        return true;
+  interceptLinkPress(scope, {
+    resolve: (event) => {
+      if (!shouldIntercept() || !isPlainPress(event)) {
+        return null;
       }
-      case 'pointercancel': {
-        const wasTaken = taken;
-        taken = false;
-        return wasTaken;
-      }
-      default:
-        return taken;
-    }
+      const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+      const url = link instanceof HTMLAnchorElement ? siteAddressOf(link) : null;
+      return url ? destination(url, chosen()) : null;
+    },
+    onActivate: (to) => moveTo(to),
   });
 }
 
@@ -243,7 +215,7 @@ export default defineFeature({
           inPlaceCapable = true;
           pageWorldOverrideActive = feed.feedStyle !== null;
         }
-        if (seq !== arrivalSeq || !isPlainHome(location)) {
+        if (scope.disposed || seq !== arrivalSeq || !isPlainHome(location)) {
           return;
         }
         if (result.applied) {
@@ -252,22 +224,18 @@ export default defineFeature({
           if (!result.refreshed) {
             // Facebook's module loader is present, but `[role=feed]` has not
             // mounted yet. Trigger the live Relay switch as soon as it does.
-            let done = false;
-            const stopFeedWatch = featurePage.watch(featurePage.locate(FEED_CONTAINER), {
-              added: () => {
-                if (done || seq !== arrivalSeq || !isPlainHome(location)) {
-                  return;
+            pendingFeedWatch = watchOnce(
+              featurePage.watch,
+              featurePage.locate(FEED_CONTAINER),
+              () => {
+                if (seq !== arrivalSeq || !isPlainHome(location)) {
+                  return true;
                 }
-                done = true;
-                clearPendingRefresh();
+                pendingFeedWatch = undefined;
                 void applyInPlace(feed, true);
+                return true;
               },
-            });
-            if (done) {
-              stopFeedWatch();
-            } else {
-              pendingFeedWatch = stopFeedWatch;
-            }
+            );
           }
           return;
         }
@@ -327,6 +295,9 @@ export default defineFeature({
           log.error('could not save the feed', error);
         });
         void applyInPlace(feed, true).then((result) => {
+          if (scope.disposed) {
+            return;
+          }
           if (result.applied && (result.refreshed || feed.feedStyle === null)) {
             inPlaceCapable = true;
             pageWorldOverrideActive = feed.feedStyle !== null;
@@ -350,7 +321,9 @@ export default defineFeature({
           log.error('could not save the feed', error);
         });
         void applyInPlace(feed, false).finally(() => {
-          moveTo(HOME_ADDRESS);
+          if (!scope.disposed) {
+            moveTo(HOME_ADDRESS);
+          }
         });
         return;
       }
@@ -664,23 +637,16 @@ export default defineFeature({
           if (initial) {
             updateState({ avatarSrc: initial });
           } else {
-            let foundAvatar = false;
-            let stopAvatar: (() => void) | undefined;
-            stopAvatar = page.watch(page.locate(TOP_BAR_AVATAR), {
-              added: (el) => {
+            routeScope.add(
+              watchOnce(page.watch, page.locate(TOP_BAR_AVATAR), (el) => {
                 const src = avatarSrcFromElement(el);
-                if (src) {
-                  foundAvatar = true;
-                  updateState({ avatarSrc: src });
-                  stopAvatar?.();
+                if (!src) {
+                  return false;
                 }
-              },
-            });
-            if (foundAvatar) {
-              stopAvatar();
-            } else {
-              routeScope.add(stopAvatar);
-            }
+                updateState({ avatarSrc: src });
+                return true;
+              }),
+            );
           }
         }
         const stopFeeds = page.watch(page.locate(FEED_CONTAINER), {

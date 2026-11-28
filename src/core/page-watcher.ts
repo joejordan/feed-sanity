@@ -42,6 +42,7 @@ export const OWN_ATTR = 'data-feed-sanity';
 const EMPTY_ELEMENTS: Element[] = [];
 
 const isElement = (node: Node): node is Element => node.nodeType === Node.ELEMENT_NODE;
+const isChildListRecord = (record: MutationRecord): boolean => record.type === 'childList';
 
 const isWatched = (node: Node): node is Element =>
   isElement(node) && !SKIPPED_TAGS.has(node.nodeName.toUpperCase());
@@ -71,9 +72,13 @@ function selectorQuery(selector: string): Query {
     probe: (root) => {
       const hit = matches(root);
       if (root.childElementCount === 0) {
-        return hit ? [root] : [];
+        return hit ? [root] : EMPTY_ELEMENTS;
       }
-      return hit ? [root, ...all(root)] : all(root);
+      const found = root.querySelectorAll(selector);
+      if (found.length === 0) {
+        return hit ? [root] : EMPTY_ELEMENTS;
+      }
+      return hit ? [root, ...found] : [...found];
     },
   };
 }
@@ -120,11 +125,10 @@ class Batch {
 
   /** The records of added and removed nodes, without the attribute changes. */
   get childList(): readonly MutationRecord[] {
-    const isChildList = (record: MutationRecord): boolean => record.type === 'childList';
     // While no attributes are watched every record is one, and no copy is needed.
-    this.#childList ??= this.records.every(isChildList)
+    this.#childList ??= this.records.every(isChildListRecord)
       ? this.records
-      : this.records.filter(isChildList);
+      : this.records.filter(isChildListRecord);
     return this.#childList;
   }
 
@@ -497,6 +501,18 @@ export class PageWatcher {
   }
 
   /**
+   * Calls `onMatch` for matching elements until it returns anything other than
+   * `false`, then stops watching immediately.
+   */
+  watchOnce(
+    selector: Locator | SelectorSource,
+    onMatch: (element: Element) => boolean | undefined,
+    options?: WatchOptions,
+  ): () => void {
+    return watchOnce((s, h, o) => this.watch(s, h, o), selector, onMatch, options);
+  }
+
+  /**
    * Resolves with the first element matching `selector`, waiting for it to
    * be added if the page does not have it yet. Content scripts start before
    * the document is parsed, so even <head> may be missing at first.
@@ -509,11 +525,9 @@ export class PageWatcher {
       return Promise.resolve(existing);
     }
     return new Promise((resolve) => {
-      const stop = this.watch(selector, {
-        added: (element) => {
-          stop();
-          resolve(element);
-        },
+      this.watchOnce(selector, (element) => {
+        resolve(element);
+        return true;
       });
     });
   }
@@ -616,6 +630,46 @@ export class PageWatcher {
       this.#dispatch(pending);
     }
   }
+}
+
+/**
+ * Watches `selector` via `watch` until `onMatch(element)` returns anything
+ * other than `false`, then immediately stops watching (handling synchronous
+ * initial matches safely). Returns a cancel function for `scope.add`.
+ */
+export function watchOnce(
+  watch: PageWatcher['watch'],
+  selector: Locator | SelectorSource,
+  onMatch: (element: Element) => boolean | undefined,
+  options?: WatchOptions,
+): () => void {
+  let done = false;
+  let stop: (() => void) | undefined;
+  stop = watch(
+    selector,
+    {
+      added: (element) => {
+        if (done) {
+          return;
+        }
+        if (onMatch(element) !== false) {
+          done = true;
+          stop?.();
+          stop = undefined;
+        }
+      },
+    },
+    options,
+  );
+  if (done) {
+    stop();
+    stop = undefined;
+  }
+  return () => {
+    done = true;
+    stop?.();
+    stop = undefined;
+  };
 }
 
 /** The watcher the whole content script shares. */

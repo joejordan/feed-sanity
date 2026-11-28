@@ -1,0 +1,241 @@
+// Shared reactive item-filtering controller backing both `feed-filters.ts`
+// (social feed posts) and `thread-filters.ts` (email/inbox thread rows).
+
+import type { DomEnvironment } from '../../core/dom-env';
+import type { FilterFields } from '../../core/filter-engine';
+import type { Filter } from '../../core/filter-types';
+import type { FeatureData } from '../../core/saved';
+import type { Scope } from '../../core/scope';
+import type { AppliedFilterState } from './apply-filter-outcome';
+import { EMPTY_OUTCOME, runFilters } from '../../core/filter-engine';
+import { getFilterHitTracker } from '../../core/filter-hits';
+import { isRunnable, savedFilters } from '../../core/filter-types';
+import { concealPending, markElement } from '../../core/surface';
+import { applyFilterOutcome } from './apply-filter-outcome';
+
+export interface FilterableItem {
+  readonly element: HTMLElement;
+  readonly pending?: boolean;
+  readonly readFields?: () => FilterFields;
+}
+
+export interface ItemFilterSource<Item extends FilterableItem> {
+  readonly onAdd: (listener: (item: Item) => void) => () => void;
+  readonly onUpdate?: (listener: (item: Item) => void) => () => void;
+  readonly onRemove: (listener: (item: Item) => void) => () => void;
+  readonly onReset?: (listener: () => void) => () => void;
+}
+
+export interface ConcealConfig {
+  readonly doc: Document;
+  readonly env?: Pick<DomEnvironment, 'doc' | 'onShadowRoot'>;
+  readonly activeAttr: string;
+  readonly checkedAttr: string;
+  readonly styleId: string;
+  readonly itemSelector: string;
+  readonly maxMs?: number;
+}
+
+export interface ItemFilterControllerConfig<Item extends FilterableItem> {
+  readonly source: ItemFilterSource<Item>;
+  readonly data: FeatureData;
+  readonly scope: Scope;
+  readonly badge: (count: number) => void;
+  readonly itemNoun: string;
+  /** Returns true when at least one built-in quick toggle or keyword list is active. */
+  readonly hasBuiltInRules: () => boolean;
+  /** Returns true when `item` should be hidden by a built-in quick toggle or keyword. */
+  readonly shouldBuiltInHide: (item: Item) => boolean;
+  /** Fallback `FilterFields` when `item.readFields` is not supplied. */
+  readonly fallbackFields: (item: Item) => FilterFields;
+  /** Optional side effect run when an item is hidden (e.g. pausing `<video>`/`<audio>`). */
+  readonly onHide?: (element: HTMLElement) => void;
+  /** Optional zero-flash pre-paint concealment config. */
+  readonly conceal?: ConcealConfig;
+}
+
+/**
+ * Coordinates reactive item filtering across a stream of DOM items: manages
+ * zero-flash concealment, per-item `AppliedFilterState` disposal on re-eval,
+ * custom saved `Filter` subscriptions, `FilterHitTracker` reporting, and
+ * debounced badge updates. Returns a `sync()` trigger for callers to invoke
+ * whenever their built-in option state changes.
+ */
+export function createItemFilterController<Item extends FilterableItem>({
+  source,
+  data,
+  scope,
+  badge,
+  itemNoun,
+  hasBuiltInRules,
+  shouldBuiltInHide,
+  fallbackFields,
+  onHide,
+  conceal,
+}: ItemFilterControllerConfig<Item>): { readonly sync: () => void } {
+  const customSaved = savedFilters(data);
+  const hitTracker = getFilterHitTracker(data);
+
+  let customFilters: readonly Filter[] = customSaved.get().filter(isRunnable);
+  let activeScope: Scope | undefined;
+  let reevaluateActive: (() => void) | undefined;
+
+  const startFiltering = (subScope: Scope): (() => void) => {
+    const tracked = new Map<HTMLElement, Item>();
+    const applied = new Map<HTMLElement, AppliedFilterState>();
+    const checkedRemovers = new Map<HTMLElement, () => void>();
+    let hiddenCount = 0;
+    let lastBadge = -1;
+
+    const updateBadge = (): void => {
+      if (hiddenCount !== lastBadge) {
+        lastBadge = hiddenCount;
+        badge(lastBadge);
+      }
+    };
+
+    if (conceal) {
+      if (conceal.doc.documentElement) {
+        markElement(subScope, conceal.doc.documentElement, conceal.activeAttr);
+      }
+      concealPending(
+        subScope,
+        {
+          id: conceal.styleId,
+          activeAttr: conceal.activeAttr,
+          pendingSelector: `:is(${conceal.itemSelector}):not([${conceal.checkedAttr}])`,
+          maxMs: conceal.maxMs ?? 300,
+        },
+        conceal.env,
+      );
+    }
+
+    subScope.add(() => {
+      applied.clear();
+      checkedRemovers.clear();
+      tracked.clear();
+      hitTracker.clear();
+      hiddenCount = 0;
+      lastBadge = 0;
+      badge(0);
+    });
+
+    const clearApplied = (element: HTMLElement): void => {
+      const prev = applied.get(element);
+      if (!prev) {
+        return;
+      }
+      if (prev.hidden) {
+        hiddenCount--;
+      }
+      prev.dispose();
+      applied.delete(element);
+    };
+
+    const evaluateOne = (item: Item): void => {
+      // Dispose prior DOM mutations (such as `replace` text redactions) before
+      // re-evaluating rules so text-matching filters stay idempotent.
+      clearApplied(item.element);
+      const builtInHide = shouldBuiltInHide(item);
+      let outcome = EMPTY_OUTCOME;
+      if (customFilters.length > 0) {
+        const matchedFilters: Filter[] = [];
+        outcome = runFilters(customFilters, {
+          fields: item.readFields ? item.readFields() : fallbackFields(item),
+          element: item.element,
+          itemNoun,
+          onFilterMatch: (filter) => matchedFilters.push(filter),
+        });
+        hitTracker.setItemMatches(item.element, matchedFilters);
+      } else {
+        hitTracker.forgetItem(item.element);
+      }
+      const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
+      if (conceal && (willHide || item.pending !== true) && !checkedRemovers.has(item.element)) {
+        checkedRemovers.set(
+          item.element,
+          markElement(subScope, item.element, conceal.checkedAttr, '1'),
+        );
+      }
+      const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, onHide);
+      if (next) {
+        if (next.hidden) {
+          hiddenCount++;
+        }
+        applied.set(item.element, next);
+      }
+    };
+
+    const forgetOne = (item: Item): void => {
+      tracked.delete(item.element);
+      hitTracker.forgetItem(item.element);
+      clearApplied(item.element);
+      const unmark = checkedRemovers.get(item.element);
+      if (unmark) {
+        unmark();
+        checkedRemovers.delete(item.element);
+      }
+    };
+
+    const onItem = (item: Item): void => {
+      tracked.set(item.element, item);
+      evaluateOne(item);
+      updateBadge();
+    };
+
+    subScope.add(source.onAdd(onItem));
+    if (source.onUpdate) {
+      subScope.add(source.onUpdate(onItem));
+    }
+    subScope.add(
+      source.onRemove((item) => {
+        forgetOne(item);
+        updateBadge();
+      }),
+    );
+    if (source.onReset) {
+      subScope.add(
+        source.onReset(() => {
+          for (const item of tracked.values()) {
+            if (!item.element.isConnected) {
+              forgetOne(item);
+            }
+          }
+          updateBadge();
+        }),
+      );
+    }
+
+    return () => {
+      for (const item of tracked.values()) {
+        evaluateOne(item);
+      }
+      updateBadge();
+    };
+  };
+
+  const sync = (): void => {
+    const want = hasBuiltInRules() || customFilters.length > 0;
+    if (want && !activeScope) {
+      activeScope = scope.child();
+      reevaluateActive = startFiltering(activeScope);
+    } else if (!want && activeScope) {
+      activeScope.dispose();
+      activeScope = undefined;
+      reevaluateActive = undefined;
+    } else if (want) {
+      reevaluateActive?.();
+    } else {
+      badge(0);
+    }
+  };
+
+  scope.add(
+    customSaved.onChange((next) => {
+      customFilters = next.filter(isRunnable);
+      sync();
+    }),
+  );
+
+  return { sync };
+}

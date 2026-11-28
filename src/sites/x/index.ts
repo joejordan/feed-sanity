@@ -1,9 +1,9 @@
 import type { Feature } from '../../core/feature';
 import type { SiteAdapter } from '../../core/site';
 import type { XPage } from './feature';
-import { version } from '../../../package.json';
 import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
+import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
@@ -63,20 +63,17 @@ export const xSite: SiteAdapter<XPage, ReturnType<typeof createXPage>> = {
         videoSpeed: data.value(X_VIDEO_SPEED_KEY, readSavedVideoSpeed),
       }),
       diagnosticsPanel({
-        collect: () => {
-          const net = stats.networkStats();
-          return {
-            version,
-            build: platform.build,
-            site: 'x',
-            pageType: xPageType(),
-            badge: runner.badge(),
-            features: runner.statuses(),
-            posts: stats.feed.stats(),
-            classNames: { started: false, known: 0, total: 0, missing: [] },
-            locators: stats.locators.stats(),
-            bridge: stats.bridge.status(),
-            extraSections: [
+        collect: createSiteDiagnosticsCollector({
+          site: 'x',
+          build: platform.build,
+          pageType: xPageType,
+          runner,
+          items: stats.feed,
+          locators: stats.locators,
+          bridge: stats.bridge,
+          extraSections: () => {
+            const net = stats.networkStats();
+            return [
               {
                 title: 'X network tap',
                 lines: [
@@ -85,10 +82,9 @@ export const xSite: SiteAdapter<XPage, ReturnType<typeof createXPage>> = {
                   ...(net.errors ? [`Tap errors: ${net.errors}`] : []),
                 ],
               },
-            ],
-            at: Date.now(),
-          };
-        },
+            ];
+          },
+        }),
         overrides,
         locatorNames: () => stats.locators.names(),
         scrubMessage: scrubXPii,

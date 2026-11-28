@@ -7,7 +7,7 @@ import { createPage, defineFeature } from '../facebook/feature';
 import { POST_ARTICLE } from '../facebook/selectors';
 import { installReaders } from '../facebook/testing';
 import { extensionStore } from '../platform/extension-store';
-import { collectDiagnostics } from './collect';
+import { collectDiagnostics, createSiteDiagnosticsCollector } from './collect';
 
 describe('collectDiagnostics', () => {
   beforeEach(() => {
@@ -56,5 +56,74 @@ describe('collectDiagnostics', () => {
     });
     const post = diagnostics.locators.find((locator) => locator.name === 'post-article');
     expect(post).toMatchObject({ lookups: 1, found: 0, overridden: false });
+  });
+
+  it('builds site diagnostics with bridge fallback and optional extraSections', () => {
+    const collectWithoutBridge = createSiteDiagnosticsCollector({
+      site: 'gmail',
+      build: 'Chrome extension',
+      pageType: () => 'inbox',
+      runner: {
+        badge: () => ({ count: 2, failed: false }),
+        statuses: () => [{ id: 'gmail_filters', state: 'running', errors: 0, lastError: null }],
+      },
+      items: {
+        stats: () => ({
+          started: true,
+          tracked: 10,
+          withId: 10,
+          withoutId: 0,
+          identifying: 0,
+          unrecognised: 0,
+        }),
+      },
+      locators: { stats: () => [] },
+    });
+    const gmailSnap = collectWithoutBridge();
+    expect(gmailSnap).toMatchObject({
+      site: 'gmail',
+      pageType: 'inbox',
+      bridge: {
+        state: 'not started',
+        problem: null,
+        readers: [],
+        toggles: [],
+        actions: [],
+        mounts: [],
+      },
+    });
+    expect(gmailSnap.extraSections).toBeUndefined();
+
+    const collectWithExtra = createSiteDiagnosticsCollector({
+      site: 'x',
+      build: 'Chrome extension',
+      pageType: () => 'home',
+      runner: { badge: () => ({ count: 0, failed: false }), statuses: () => [] },
+      items: {
+        stats: () => ({
+          started: true,
+          tracked: 3,
+          withId: 3,
+          withoutId: 0,
+          identifying: 0,
+          unrecognised: 0,
+        }),
+      },
+      locators: { stats: () => [] },
+      bridge: {
+        status: () => ({
+          state: 'connected',
+          problem: null,
+          readers: ['x-tweet-meta'],
+          toggles: ['x-active'],
+          actions: [],
+          mounts: [],
+        }),
+      },
+      extraSections: () => [{ title: 'X network tap', lines: ['Matched: 1'] }],
+    });
+    const xSnap = collectWithExtra();
+    expect(xSnap.bridge.state).toBe('connected');
+    expect(xSnap.extraSections).toEqual([{ title: 'X network tap', lines: ['Matched: 1'] }]);
   });
 });

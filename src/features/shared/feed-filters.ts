@@ -2,16 +2,14 @@ import type { CapablePage, FeedItem } from '../../capabilities';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Feature } from '../../core/feature';
 import type { FilterFields } from '../../core/filter-engine';
-import type { Filter } from '../../core/filter-types';
 import type { OptionSpec } from '../../core/options';
 import type { Scope } from '../../core/scope';
-import type { AppliedFilterState } from './apply-filter-outcome';
 import { defineCapabilityFeature } from '../../capabilities';
-import { EMPTY_OUTCOME, runFilters } from '../../core/filter-engine';
-import { getFilterHitTracker } from '../../core/filter-hits';
-import { isRunnable, savedFilters } from '../../core/filter-types';
-import { concealPending, markElement, OWN_ATTR } from '../../core/surface';
-import { applyFilterOutcome, parseKeywords } from './apply-filter-outcome';
+import { queryDeepAll } from '../../core/dom';
+import { createLazyFields } from '../../core/filter-engine';
+import { OWN_ATTR } from '../../core/surface';
+import { parseKeywords } from './apply-filter-outcome';
+import { createItemFilterController } from './item-filters';
 
 export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly id: string;
@@ -41,40 +39,19 @@ function readItemLowerText(item: FeedItem): string {
 }
 
 function fallbackFields(item: FeedItem): FilterFields {
-  let fullText: string | undefined;
-  return {
-    get(name) {
-      if (name === 'text' || name === 'body') {
-        fullText ??= item.content.textContent ?? '';
-        return fullText;
-      }
-      if (name === 'sponsored') {
-        return item.isAd ? 'sponsored' : null;
-      }
-      if (name === 'suggested') {
-        return item.isSuggested ? 'suggested' : null;
-      }
-      return null;
-    },
-  };
+  const fields = createLazyFields({
+    text: () => item.content.textContent ?? '',
+    body: () => fields.get('text'),
+    sponsored: () => (item.isAd ? 'sponsored' : null),
+    suggested: () => (item.isSuggested ? 'suggested' : null),
+  });
+  return fields;
 }
 
 function pauseMediaIn(root: ParentNode): void {
-  if (root instanceof Element && root.shadowRoot && !root.hasAttribute(OWN_ATTR)) {
-    pauseMediaIn(root.shadowRoot);
-  }
-  for (const child of root.children) {
-    if (child.hasAttribute(OWN_ATTR)) {
-      continue;
-    }
-    if (child instanceof HTMLMediaElement && !child.paused) {
-      child.pause();
-    }
-    if (child.shadowRoot) {
-      pauseMediaIn(child.shadowRoot);
-    }
-    if (child.childElementCount > 0) {
-      pauseMediaIn(child);
+  for (const media of queryDeepAll(root, 'video, audio', OWN_ATTR)) {
+    if (media instanceof HTMLMediaElement && !media.paused) {
+      media.pause();
     }
   }
 }
@@ -147,165 +124,33 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
     options: optionsSpec,
     setup({ page, caps, options, data, scope, badge }) {
       const { feed } = caps;
-      const customSaved = savedFilters(data);
-      const hitTracker = getFilterHitTracker(data);
 
       let hideSponsored = options.get(sponsoredKey) === true;
       let hideSuggested = options.get(suggestedKey) === true;
       let rawKeywords = String(options.get(keywordsKey) ?? '');
       let keywords = parseKeywords(rawKeywords);
-      let customFilters: readonly Filter[] = customSaved.get().filter(isRunnable);
 
-      let activeScope: Scope | undefined;
-      let reevaluateActive: (() => void) | undefined;
-
-      const startFiltering = (subScope: Scope): (() => void) => {
-        const tracked = new Map<HTMLElement, FeedItem>();
-        const applied = new Map<HTMLElement, AppliedFilterState>();
-        const checkedRemovers = new Map<HTMLElement, () => void>();
-        let hiddenCount = 0;
-        let lastBadge = -1;
-
-        const updateBadge = (): void => {
-          if (hiddenCount !== lastBadge) {
-            lastBadge = hiddenCount;
-            badge(lastBadge);
-          }
-        };
-
-        if (page.doc.documentElement) {
-          markElement(subScope, page.doc.documentElement, activeAttr);
-        }
-        concealPending(
-          subScope,
-          {
-            id: concealStyleId,
-            activeAttr,
-            pendingSelector: `:is(${config.itemSelector}):not([${checkedAttr}])`,
-            maxMs: 300,
-          },
-          page.env,
-        );
-        subScope.add(() => {
-          applied.clear();
-          checkedRemovers.clear();
-          tracked.clear();
-          hitTracker.clear();
-          hiddenCount = 0;
-          lastBadge = 0;
-          badge(0);
-        });
-
-        const evaluateOne = (item: FeedItem): void => {
-          // Dispose any prior DOM mutations (such as `replace` text redactions)
-          // before re-evaluating rules so text-matching filters stay idempotent.
-          const prev = applied.get(item.element);
-          if (prev) {
-            if (prev.hidden) {
-              hiddenCount--;
-            }
-            prev.dispose();
-            applied.delete(item.element);
-          }
-          const builtInHide = matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords);
-          const matchedFilters: Filter[] = [];
-          const outcome =
-            customFilters.length > 0
-              ? runFilters(customFilters, {
-                  fields: item.readFields ? item.readFields() : fallbackFields(item),
-                  element: item.element,
-                  itemNoun: 'post',
-                  onFilterMatch: (filter) => matchedFilters.push(filter),
-                })
-              : EMPTY_OUTCOME;
-          hitTracker.setItemMatches(item.element, matchedFilters);
-          const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
-          if ((willHide || item.pending !== true) && !checkedRemovers.has(item.element)) {
-            checkedRemovers.set(
-              item.element,
-              markElement(subScope, item.element, checkedAttr, '1'),
-            );
-          }
-          const next = applyFilterOutcome(
-            subScope,
-            item.element,
-            outcome,
-            builtInHide,
-            pauseMediaIn,
-          );
-          if (next) {
-            if (next.hidden) {
-              hiddenCount++;
-            }
-            applied.set(item.element, next);
-          }
-        };
-
-        const forgetOne = (item: FeedItem): void => {
-          tracked.delete(item.element);
-          hitTracker.forgetItem(item.element);
-          const prev = applied.get(item.element);
-          if (prev) {
-            if (prev.hidden) {
-              hiddenCount--;
-            }
-            prev.dispose();
-            applied.delete(item.element);
-          }
-          const unmark = checkedRemovers.get(item.element);
-          if (unmark) {
-            unmark();
-            checkedRemovers.delete(item.element);
-          }
-        };
-
-        const onItem = (item: FeedItem): void => {
-          tracked.set(item.element, item);
-          evaluateOne(item);
-          updateBadge();
-        };
-
-        subScope.add(feed.onAdd(onItem));
-        subScope.add(feed.onUpdate(onItem));
-        subScope.add(
-          feed.onRemove((item) => {
-            forgetOne(item);
-            updateBadge();
-          }),
-        );
-        subScope.add(
-          feed.onReset(() => {
-            for (const item of tracked.values()) {
-              if (!item.element.isConnected) {
-                forgetOne(item);
-              }
-            }
-            updateBadge();
-          }),
-        );
-
-        return () => {
-          for (const item of tracked.values()) {
-            evaluateOne(item);
-          }
-          updateBadge();
-        };
-      };
-
-      const sync = (): void => {
-        const want =
-          hideSponsored || hideSuggested || keywords.length > 0 || customFilters.length > 0;
-        if (want && !activeScope) {
-          activeScope = scope.child();
-          reevaluateActive = startFiltering(activeScope);
-        } else if (!want && activeScope) {
-          activeScope.dispose();
-          activeScope = undefined;
-          reevaluateActive = undefined;
-        } else if (want) {
-          reevaluateActive?.();
-        }
-      };
+      const { sync } = createItemFilterController<FeedItem>({
+        source: feed,
+        data,
+        scope,
+        badge,
+        itemNoun: 'post',
+        hasBuiltInRules: () => hideSponsored || hideSuggested || keywords.length > 0,
+        shouldBuiltInHide: (item) =>
+          matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords),
+        fallbackFields,
+        onHide: pauseMediaIn,
+        conceal: {
+          doc: page.doc,
+          ...(page.env ? { env: page.env } : {}),
+          activeAttr,
+          checkedAttr,
+          styleId: concealStyleId,
+          itemSelector: config.itemSelector,
+          maxMs: 300,
+        },
+      });
 
       config.onSponsoredChange?.(page, hideSponsored, scope);
       sync();
@@ -336,12 +181,6 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
         keywords = parseKeywords(rawKeywords);
         sync();
       });
-      scope.add(
-        customSaved.onChange((next) => {
-          customFilters = next.filter(isRunnable);
-          sync();
-        }),
-      );
     },
   });
 }

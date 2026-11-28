@@ -1,8 +1,9 @@
 import type { LocatorSpec } from '../../core/locator';
 import type { OptionSpecs } from '../../core/options';
-import type { Scope } from '../../core/scope';
+import type { HiddenTargetTracker } from '../../core/surface';
 import { addStyle } from '../../core/dom';
-import { hideElement, whileOnRoute } from '../../core/surface';
+import { watchOptionScope } from '../../core/options';
+import { createHiddenTargetTracker, whileOnRoute } from '../../core/surface';
 import { defineFeature } from '../../facebook/feature';
 import { pageContext } from '../../facebook/page';
 import {
@@ -231,79 +232,6 @@ function isReelsFeedRoute(url: Location): boolean {
   return new URLSearchParams(url.search).get('sk') !== 'reels_tab';
 }
 
-interface HiddenEntry {
-  readonly release: () => void;
-  readonly sources: Set<Element>;
-}
-
-interface HiddenTracker {
-  readonly has: (target: Element) => boolean;
-  readonly linkSource: (source: Element, target: Element) => void;
-  readonly hide: (source: Element, target: Element) => void;
-  readonly releaseFor: (source: Element) => void;
-}
-
-function createHiddenTracker(scope: Scope): HiddenTracker {
-  const hidden = new Map<Element, HiddenEntry>();
-  const sourceTargets = new WeakMap<Element, Element>();
-  scope.add(() => {
-    hidden.clear();
-  });
-
-  const link = (source: Element, target: Element, entry: HiddenEntry): void => {
-    const previous = sourceTargets.get(source);
-    if (previous && previous !== target) {
-      hidden.get(previous)?.sources.delete(source);
-    }
-    sourceTargets.set(source, target);
-    entry.sources.add(source);
-  };
-
-  const releaseTarget = (target: Element, entry: HiddenEntry): void => {
-    for (const source of entry.sources) {
-      if (sourceTargets.get(source) === target) {
-        sourceTargets.delete(source);
-      }
-    }
-    entry.sources.clear();
-    entry.release();
-    hidden.delete(target);
-  };
-
-  return {
-    has: (target) => hidden.has(target),
-    linkSource(source, target) {
-      const entry = hidden.get(target);
-      if (entry) {
-        link(source, target, entry);
-      }
-    },
-    hide(source, target) {
-      let entry = hidden.get(target);
-      if (!entry) {
-        entry = { release: hideElement(scope, target), sources: new Set() };
-        hidden.set(target, entry);
-      }
-      link(source, target, entry);
-    },
-    releaseFor(source) {
-      const target = sourceTargets.get(source);
-      if (!target) {
-        return;
-      }
-      sourceTargets.delete(source);
-      const entry = hidden.get(target);
-      if (!entry) {
-        return;
-      }
-      entry.sources.delete(source);
-      if (!target.isConnected || entry.sources.size === 0) {
-        releaseTarget(target, entry);
-      }
-    },
-  };
-}
-
 interface ShelfRule {
   readonly key: keyof typeof OPTIONS;
   readonly styleId: string;
@@ -311,8 +239,8 @@ interface ShelfRule {
   readonly matchesRoute: (url: Location) => boolean;
   readonly watchers: readonly {
     readonly spec: LocatorSpec;
-    readonly resolve: (el: Element, tracker: HiddenTracker) => Element | null;
-    readonly onHidden?: (target: Element, tracker: HiddenTracker) => void;
+    readonly resolve: (el: Element, tracker: HiddenTargetTracker) => Element | null;
+    readonly onHidden?: (target: Element, tracker: HiddenTargetTracker) => void;
   }[];
 }
 
@@ -328,33 +256,25 @@ export default defineFeature({
   options: OPTIONS,
   setup({ page, options, scope }) {
     const watchShelfRule = (rule: ShelfRule): void => {
-      let ruleScope: Scope | undefined;
-      options.watch(rule.key, (enabled) => {
-        if (enabled && !ruleScope) {
-          const next = scope.child();
-          ruleScope = next;
-          whileOnRoute(next, rule.matchesRoute, (routeScope) => {
-            routeScope.add(addStyle(rule.styleId, rule.zeroFlashCss));
-            const tracker = createHiddenTracker(routeScope);
-            for (const watcher of rule.watchers) {
-              routeScope.add(
-                page.watch(page.locate(watcher.spec), {
-                  added: (el) => {
-                    const target = watcher.resolve(el, tracker);
-                    if (target) {
-                      tracker.hide(el, target);
-                      watcher.onHidden?.(target, tracker);
-                    }
-                  },
-                  removed: (el) => tracker.releaseFor(el),
-                }),
-              );
-            }
-          });
-        } else if (!enabled && ruleScope) {
-          ruleScope.dispose();
-          ruleScope = undefined;
-        }
+      watchOptionScope(options, scope, rule.key, (ruleScope) => {
+        whileOnRoute(ruleScope, rule.matchesRoute, (routeScope) => {
+          routeScope.add(addStyle(rule.styleId, rule.zeroFlashCss));
+          const tracker = createHiddenTargetTracker(routeScope);
+          for (const watcher of rule.watchers) {
+            routeScope.add(
+              page.watch(page.locate(watcher.spec), {
+                added: (el) => {
+                  const target = watcher.resolve(el, tracker);
+                  if (target) {
+                    tracker.hide(el, target);
+                    watcher.onHidden?.(target, tracker);
+                  }
+                },
+                removed: (el) => tracker.releaseFor(el),
+              }),
+            );
+          }
+        });
       });
     };
 

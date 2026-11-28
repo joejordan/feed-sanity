@@ -4,13 +4,13 @@ import type { Feature } from '../../core/feature';
 import type { Locate, LocatorSpec } from '../../core/locator';
 import type { PageWatcher } from '../../core/page-watcher';
 import type { Scope } from '../../core/scope';
-import type { SlotPlacement } from '../../core/surface';
+import type { ResolvedSlotAnchor } from '../../core/surface';
 import type { ThemeDocumentV1 } from '../../core/theming';
 import type { Watched } from '../../ui/watched';
 import { NAME } from '../../../project';
 import { defineFeature } from '../../core/feature';
 import { pageWatcher } from '../../core/page-watcher';
-import { OWN_ATTR, whileOnRoute } from '../../core/surface';
+import { mountDynamicSlot, OWN_ATTR, whileOnRoute } from '../../core/surface';
 import { describeThemeDocument, readThemeDocument, THEME_DATA_KEY } from '../../core/theming';
 import { HOST_TAG, renderInShadow } from '../../ui/mount';
 import { BrandMark, BrandWordmark, UiIcon } from '../../ui/primitives';
@@ -28,10 +28,7 @@ export interface DisplayNoticePage {
   readonly openOptions?: (initialSection?: string) => void;
 }
 
-export interface DisplayNoticeAnchor {
-  readonly anchor: Element;
-  readonly placement: SlotPlacement;
-}
+export type DisplayNoticeAnchor = ResolvedSlotAnchor;
 
 export interface DisplayNoticeSpec {
   readonly id: string;
@@ -107,44 +104,6 @@ export function findHeaderAfterAnchor(
     return { anchor: headerRow, placement: 'after' };
   }
   return { anchor: stack, placement: 'prepend' };
-}
-
-function isPlacedAt(anchor: Element, placement: SlotPlacement, element: Element): boolean {
-  const parent = anchor.parentElement;
-  switch (placement) {
-    case 'before':
-      return (
-        parent !== null && element.parentElement === parent && element.nextElementSibling === anchor
-      );
-    case 'after':
-      return (
-        parent !== null && element.parentElement === parent && anchor.nextElementSibling === element
-      );
-    case 'prepend':
-      return element.parentElement === anchor && anchor.firstElementChild === element;
-    case 'append':
-      return element.parentElement === anchor && anchor.lastElementChild === element;
-  }
-}
-
-function insertRelative(anchor: Element, placement: SlotPlacement, element: Element): void {
-  if (!anchor.isConnected || anchor === element || isPlacedAt(anchor, placement, element)) {
-    return;
-  }
-  switch (placement) {
-    case 'before':
-      anchor.before(element);
-      break;
-    case 'after':
-      anchor.after(element);
-      break;
-    case 'prepend':
-      anchor.prepend(element);
-      break;
-    case 'append':
-      anchor.append(element);
-      break;
-  }
 }
 
 function DisplayNotice({
@@ -241,29 +200,7 @@ export function createDisplayNoticeFeature<P extends DisplayNoticePage>({
           const itemScope = routeScope.child();
           const host = doc.createElement(HOST_TAG);
           host.id = hostId;
-          host.setAttribute(OWN_ATTR, '');
-          let reanchorQueued = false;
-
-          const attach = (): void => {
-            const { anchor, placement } = findAnchor(container);
-            insertRelative(anchor, placement, host);
-          };
-
-          const scheduleReanchor = (): void => {
-            if (reanchorQueued || itemScope.disposed) {
-              return;
-            }
-            reanchorQueued = true;
-            queueMicrotask(() => {
-              reanchorQueued = false;
-              if (!itemScope.disposed && container.isConnected) {
-                attach();
-              }
-            });
-          };
-
-          attach();
-          itemScope.add(() => host.remove());
+          mountDynamicSlot(itemScope, container, findAnchor, host, watcher);
           itemScope.add(
             renderInShadow(
               host,
@@ -275,23 +212,6 @@ export function createDisplayNoticeFeature<P extends DisplayNoticePage>({
               />,
               css,
             ),
-          );
-          // Re-anchor the existing Shadow DOM host when the host SPA detaches it,
-          // replaces an inner wrapper, or asynchronously renders a preferred inner
-          // anchor (e.g. Facebook `[role="radiogroup"]` or X `#detail-header`).
-          itemScope.add(
-            watcher.watchTree({
-              added: (el) => {
-                if (container.contains(el)) {
-                  scheduleReanchor();
-                }
-              },
-              removed: () => {
-                if (!host.isConnected) {
-                  scheduleReanchor();
-                }
-              },
-            }),
           );
           mountedScope = itemScope;
           mountedContainer = container;

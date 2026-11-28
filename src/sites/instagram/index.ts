@@ -1,9 +1,9 @@
 import type { Feature } from '../../core/feature';
 import type { SiteAdapter } from '../../core/site';
 import type { InstagramPage } from './feature';
-import { version } from '../../../package.json';
 import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
+import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
@@ -59,20 +59,17 @@ export const instagramSite: SiteAdapter<InstagramPage, ReturnType<typeof createI
         themeLibrary,
       }),
       diagnosticsPanel({
-        collect: () => {
-          const net = stats.networkStats();
-          return {
-            version,
-            build: platform.build,
-            site: 'instagram',
-            pageType: instagramPageType(),
-            badge: runner.badge(),
-            features: runner.statuses(),
-            posts: stats.feed.stats(),
-            classNames: { started: false, known: 0, total: 0, missing: [] },
-            locators: stats.locators.stats(),
-            bridge: stats.bridge.status(),
-            extraSections: [
+        collect: createSiteDiagnosticsCollector({
+          site: 'instagram',
+          build: platform.build,
+          pageType: instagramPageType,
+          runner,
+          items: stats.feed,
+          locators: stats.locators,
+          bridge: stats.bridge,
+          extraSections: () => {
+            const net = stats.networkStats();
+            return [
               {
                 title: 'Instagram network tap',
                 lines: [
@@ -81,10 +78,9 @@ export const instagramSite: SiteAdapter<InstagramPage, ReturnType<typeof createI
                   ...(net.errors ? [`Tap errors: ${net.errors}`] : []),
                 ],
               },
-            ],
-            at: Date.now(),
-          };
-        },
+            ];
+          },
+        }),
         overrides,
         locatorNames: () => stats.locators.names(),
         scrubMessage: scrubInstagramPii,
