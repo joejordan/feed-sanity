@@ -3,9 +3,13 @@
 
 import type { CapablePage, MediaItem, MediaSources } from '../../capabilities';
 import type { BridgeStatus } from '../../core/bridge';
+import type { DomEnvironment } from '../../core/dom-env';
 import type { Feature } from '../../core/feature';
+import type { Logger } from '../../core/log';
+import type { Scope } from '../../core/scope';
 import type { Watched } from '../../ui/watched';
 import type { Placement } from '../video-download/download-button';
+import type { OverlayVideo, VideoOverlaySource } from '../video-overlay';
 import { defineCapabilityFeature } from '../../capabilities';
 import { Listeners } from '../../core/listeners';
 import { DownloadButton, samePlacement } from '../video-download/download-button';
@@ -24,6 +28,7 @@ export interface VideoDownloadBridge {
 }
 
 export interface VideoDownloadPage extends CapablePage {
+  readonly env?: DomEnvironment;
   readonly bridge: VideoDownloadBridge;
 }
 
@@ -39,11 +44,73 @@ export interface SharedVideoDownloadConfig {
   readonly isAllowedUrl: (address: string) => boolean;
 }
 
-function measurePlacement(video: MediaItem): Placement {
-  return {
-    button: placeButton(video.element.getBoundingClientRect(), measureControls(video)),
-    container: video.container,
+/**
+ * Shared overlay mounter for `<DownloadButton>` used by both the cross-site
+ * capability factory (`createVideoDownloadFeature`) and Facebook's legacy
+ * `video_download` feature.
+ */
+export function mountVideoDownloadOverlays<V extends OverlayVideo & Pick<MediaItem, 'controls'>>({
+  videos,
+  env,
+  bridge: sourceBridge,
+  scope,
+  log,
+  siteName,
+  filePrefix,
+  isAllowedUrl,
+}: {
+  readonly videos: VideoOverlaySource<V>;
+  readonly env?: DomEnvironment;
+  readonly bridge: VideoDownloadBridge;
+  readonly scope: Scope;
+  readonly log: Logger;
+  readonly siteName: string;
+  readonly filePrefix?: string;
+  readonly isAllowedUrl: (address: string) => boolean;
+}): void {
+  const statusChanged = new Listeners(log);
+  let following = false;
+  const bridge: Watched<BridgeStatus> = {
+    get: () => sourceBridge.status(),
+    subscribe: (listener) => statusChanged.add(listener),
   };
+  const follow = (): void => {
+    if (!following) {
+      following = true;
+      scope.add(
+        sourceBridge.onStatus(() => {
+          statusChanged.emit();
+        }),
+      );
+    }
+  };
+
+  overlayEachVideo<Placement, V>(
+    { page: { videos, ...(env ? { env } : {}) }, scope, log },
+    {
+      css,
+      initial: { button: null, container: null },
+      measure: (video) => ({
+        button: placeButton(video.element.getBoundingClientRect(), measureControls(video)),
+        container: video.container,
+      }),
+      same: samePlacement,
+      render: (video, placement) => {
+        follow();
+        return (
+          <DownloadButton
+            video={video.element}
+            placement={placement}
+            bridge={bridge}
+            sources={(signal) => sourceBridge.videoSources(video.element, signal)}
+            isAllowedUrl={isAllowedUrl}
+            {...(filePrefix ? { filePrefix } : {})}
+            siteName={siteName}
+          />
+        );
+      },
+    },
+  );
 }
 
 /**
@@ -72,49 +139,18 @@ export function createVideoDownloadFeature<P extends VideoDownloadPage>(
     options: optionsSpec,
     enabledBy: config.optionKey,
     setup({ page, caps, scope, log }) {
-      const { media } = caps;
-      const statusChanged = new Listeners(log);
-      let following = false;
-      const bridge: Watched<BridgeStatus> = {
-        get: () => page.bridge.status(),
-        subscribe: (listener) => statusChanged.add(listener),
-      };
-      const follow = (): void => {
-        if (!following) {
-          following = true;
-          scope.add(
-            page.bridge.onStatus(() => {
-              statusChanged.emit();
-            }),
-          );
-        }
-      };
       const filePrefix =
         config.filePrefix ?? config.siteName.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
-
-      overlayEachVideo<Placement, MediaItem>(
-        { page: { videos: media }, scope, log },
-        {
-          css,
-          initial: { button: null, container: null },
-          measure: measurePlacement,
-          same: samePlacement,
-          render: (video, placement) => {
-            follow();
-            return (
-              <DownloadButton
-                video={video.element}
-                placement={placement}
-                bridge={bridge}
-                sources={(signal) => page.bridge.videoSources(video.element, signal)}
-                isAllowedUrl={config.isAllowedUrl}
-                filePrefix={filePrefix}
-                siteName={config.siteName}
-              />
-            );
-          },
-        },
-      );
+      mountVideoDownloadOverlays({
+        videos: caps.media,
+        ...(page.env ? { env: page.env } : {}),
+        bridge: page.bridge,
+        scope,
+        log,
+        siteName: config.siteName,
+        filePrefix,
+        isAllowedUrl: config.isAllowedUrl,
+      });
     },
   });
 }

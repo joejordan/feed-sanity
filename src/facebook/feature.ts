@@ -1,13 +1,14 @@
 import type { DomEnvironment } from '../core/dom-env';
 import type { Binder, Feature, FeatureDefinition, PageFactory } from '../core/feature';
-import type { Locate, Locator, LocatorSpec } from '../core/locator';
+import type { Locate } from '../core/locator';
 import type { OptionSpecs } from '../core/options';
-import type { PageWatcher, WatchHandlers } from '../core/page-watcher';
+import type { PageWatcher } from '../core/page-watcher';
 import type { FeatureData } from '../core/saved';
 import type { SetHomeFeedResult } from './home-rails';
 import type { ComposerInfo, ComposerMode } from './post-composer';
 import type { StopFeedRefreshAnswer } from './stop-feed-refresh';
 import type { VideoSources } from './video-sources';
+import { bindLocate, bindWatch } from '../core/bind';
 import { PageBridge } from '../core/bridge';
 import { defineFeature as defineCoreFeature } from '../core/feature';
 import { IDENTITY_RESOLVER, isLocatorSpec, Locators, readLocatorOverrides } from '../core/locator';
@@ -55,6 +56,8 @@ export interface FacebookPage {
    * the user's selectors change.
    */
   watch: PageWatcher['watch'];
+  /** Optional `DomEnvironment` for Shadow-DOM-aware helpers and route/overlay scoping. */
+  env?: DomEnvironment;
   /** Opens Feed Sanity's Options dialog, optionally jumping straight to `initialSection`. */
   openOptions?: (initialSection?: string) => void;
 }
@@ -199,20 +202,6 @@ export interface PageServices extends Omit<FacebookPage, 'bridge'> {
   bridge: PageWorld;
 }
 
-/** `locator` with its `onChange` tied to the binder's scope. */
-function bindLocator(locator: Locator, { listen }: Binder): Locator {
-  return {
-    name: locator.name,
-    all: (root, keep) => locator.all(root, keep),
-    first: (root) => locator.first(root),
-    probe: (root) => locator.probe(root),
-    matches: (element) => locator.matches(element),
-    closest: (element) => locator.closest(element),
-    selector: () => locator.selector(),
-    onChange: (listener) => listen((guarded) => locator.onChange(guarded), listener),
-  };
-}
-
 /**
  * Turns page services into a `PageFactory`: each feature gets a view of
  * `page` whose subscriptions end with the feature's scope and whose
@@ -220,17 +209,9 @@ function bindLocator(locator: Locator, { listen }: Binder): Locator {
  */
 export function bindPage(page: PageServices): PageFactory<FacebookPage> {
   return (binder) => {
-    const { scope, guard, listen } = binder;
-    const locators = new Map<LocatorSpec, Locator>();
+    const { listen } = binder;
     return {
-      locate: (spec) => {
-        let locator = locators.get(spec);
-        if (!locator) {
-          locator = bindLocator(page.locate(spec), binder);
-          locators.set(spec, locator);
-        }
-        return locator;
-      },
+      locate: bindLocate(page.locate, binder),
       posts: {
         onTrack: (listener) => listen((guarded) => page.posts.onTrack(guarded), listener),
         onUntrack: (listener) => listen((guarded) => page.posts.onUntrack(guarded), listener),
@@ -246,21 +227,8 @@ export function bindPage(page: PageServices): PageFactory<FacebookPage> {
         onRemove: (listener) => listen((guarded) => page.videos.onRemove(guarded), listener),
       },
       bridge: bindBridge(page.bridge, binder),
-      watch: (selector, { added, removed, changed }, options) => {
-        const handlers: WatchHandlers = {};
-        if (added) {
-          handlers.added = guard(added);
-        }
-        if (removed) {
-          handlers.removed = guard(removed);
-        }
-        if (changed) {
-          handlers.changed = guard(changed);
-        }
-        // A disposed scope stops it at once.
-        const watching = page.watch(selector, handlers, options);
-        return Object.assign(scope.add(watching), { refresh: () => watching.refresh() });
-      },
+      watch: bindWatch({ watch: page.watch }, binder),
+      ...(page.env ? { env: page.env } : {}),
       ...(page.openOptions ? { openOptions: page.openOptions } : {}),
     };
   };
@@ -304,7 +272,9 @@ export function createPage(
     posts,
     videos: new Videos(locate),
     bridge,
-    watch: (selector, handlers, options) => pageWatcher.watch(selector, handlers, options),
+    watch: (selector, handlers, options) =>
+      (env ? env.watcher : pageWatcher).watch(selector, handlers, options),
+    ...(env ? { env } : {}),
     ...(openOptions ? { openOptions } : {}),
   });
   return Object.assign(page, { stats: { locators, posts, bridge } });

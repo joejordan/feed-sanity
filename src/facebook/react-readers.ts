@@ -9,6 +9,15 @@
 // returns null when the shape is not there.
 
 import type { PageReaders } from '../core/page-world';
+import type { Loose } from '../engines/react';
+import {
+  componentName,
+  fiberOf,
+  isObject,
+  loadModule,
+  walkFiberBfs,
+  walkFiberUp,
+} from '../engines/react';
 
 /** The reader that finds a video's files. */
 export const VIDEO_SOURCES = 'video-sources';
@@ -22,9 +31,6 @@ export const MAX_FIBER_DEPTH = 30;
 /** How many of the player's implementations are looked at. */
 export const MAX_IMPLEMENTATIONS = 20;
 
-/** React puts the fiber on the element under this name, with a random suffix after the `$`. */
-const FIBER_PREFIX = '__reactFiber$';
-
 /** What the video-sources reader sends back. The content side checks every field. */
 export interface VideoSourcesAnswer {
   /** The progressive file in high definition: one MP4 with sound and picture. */
@@ -37,29 +43,8 @@ export interface VideoSourcesAnswer {
   videoId: string | null;
 }
 
-type Loose = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Loose => typeof value === 'object' && value !== null;
-
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null;
-
-let cachedFiberKey: string | undefined;
-
-/** The fiber React keeps on `element`, if it keeps one. */
-function fiberOf(element: Element): unknown {
-  const host = element as unknown as Loose;
-  if (cachedFiberKey && cachedFiberKey in host) {
-    return host[cachedFiberKey];
-  }
-  for (const key of Object.keys(element)) {
-    if (key.startsWith(FIBER_PREFIX)) {
-      cachedFiberKey = key;
-      return host[key];
-    }
-  }
-  return undefined;
-}
 
 /** Reads the sources out of the player's props, which hold `implementations`. */
 function fromPlayerProps(props: Loose, implementations: unknown[]): VideoSourcesAnswer {
@@ -89,15 +74,18 @@ function fromPlayerProps(props: Loose, implementations: unknown[]): VideoSources
  * there. Null when no such props are within `MAX_FIBER_DEPTH` steps.
  */
 export function readVideoSources(element: Element): VideoSourcesAnswer | null {
-  let fiber = fiberOf(element);
-  for (let depth = 0; depth <= MAX_FIBER_DEPTH && isObject(fiber); depth++) {
-    const props = fiber.memoizedProps;
-    if (isObject(props) && Array.isArray(props.implementations)) {
-      return fromPlayerProps(props, props.implementations);
-    }
-    fiber = fiber.return;
-  }
-  return null;
+  return (
+    walkFiberUp(
+      element,
+      (fiber) => {
+        const props = fiber.memoizedProps;
+        if (isObject(props) && Array.isArray(props.implementations)) {
+          return fromPlayerProps(props, props.implementations);
+        }
+      },
+      MAX_FIBER_DEPTH,
+    ) ?? null
+  );
 }
 
 /** The reader that says whether a feed post is an ad. */
@@ -123,16 +111,19 @@ export interface PostSponsoredAnswer {
  * when no such props are within `MAX_FEED_UNIT_DEPTH` steps.
  */
 export function readPostSponsored(element: Element): PostSponsoredAnswer | null {
-  let fiber = fiberOf(element);
-  for (let depth = 0; depth <= MAX_FEED_UNIT_DEPTH && isObject(fiber); depth++) {
-    const props = fiber.memoizedProps;
-    const unit = isObject(props) ? props.feedUnit : undefined;
-    if (isObject(unit) && 'sponsored_data' in unit) {
-      return { sponsored: isObject(unit.sponsored_data) };
-    }
-    fiber = fiber.return;
-  }
-  return null;
+  return (
+    walkFiberUp(
+      element,
+      (fiber) => {
+        const props = fiber.memoizedProps;
+        const unit = isObject(props) ? props.feedUnit : undefined;
+        if (isObject(unit) && 'sponsored_data' in unit) {
+          return { sponsored: isObject(unit.sponsored_data) };
+        }
+      },
+      MAX_FEED_UNIT_DEPTH,
+    ) ?? null
+  );
 }
 
 /** The reader that returns the signed-in user's short name and ID for the inline post composer. */
@@ -150,21 +141,13 @@ export interface ComposerInfoAnswer {
  * present.
  */
 export function readComposerInfo(): ComposerInfoAnswer | null {
-  const loader = globalThis as { require?: unknown };
-  if (typeof loader.require !== 'function') {
+  const data = loadModule(globalThis as { require?: unknown }, 'CurrentUserInitialData');
+  if (!isObject(data)) {
     return null;
   }
-  try {
-    const data = (loader.require as (name: string) => unknown)('CurrentUserInitialData');
-    if (!isObject(data)) {
-      return null;
-    }
-    const shortName = text(data.SHORT_NAME);
-    const userId = text(data.USER_ID);
-    return shortName || userId ? { shortName, userId } : null;
-  } catch {
-    return null;
-  }
+  const shortName = text(data.SHORT_NAME);
+  const userId = text(data.USER_ID);
+  return shortName || userId ? { shortName, userId } : null;
 }
 
 /** The reader that says whether a Right Rail card unit is a Sponsored ad unit. */
@@ -177,20 +160,6 @@ const MAX_RIGHT_RAIL_NODES = 240;
 const AD_UNIT_PATTERN =
   /CometAdsSideFeed|CometHomeRightSideEgo|CometRightSideFeedEgo|CometRightRailAds/;
 
-function componentName(type: unknown): string | undefined {
-  if (typeof type === 'function') {
-    const fn = type as { displayName?: unknown; name?: unknown };
-    if (typeof fn.displayName === 'string') {
-      return fn.displayName;
-    }
-    return typeof fn.name === 'string' ? fn.name : undefined;
-  }
-  if (isObject(type) && typeof type.displayName === 'string') {
-    return type.displayName;
-  }
-  return undefined;
-}
-
 /**
  * Whether a Right Rail unit element renders Facebook's right-rail ad components
  * (`CometAdsSideFeedUnitItem` or `CometHomeRightSideEgo`). Checks immediate
@@ -199,42 +168,32 @@ function componentName(type: unknown): string | undefined {
  * subtrees.
  */
 export function readRightRailSponsored(element: Element): PostSponsoredAnswer | null {
-  const root = fiberOf(element);
-  if (!isObject(root)) {
+  if (!fiberOf(element)) {
     return null;
   }
-  let up: unknown = root.return;
-  for (let step = 0; step < MAX_RIGHT_RAIL_UP && isObject(up); step++) {
-    const name = componentName(up.type);
-    if (name && AD_UNIT_PATTERN.test(name)) {
-      return { sponsored: true };
-    }
-    up = up.return;
-  }
-  const fibers: Loose[] = [root];
-  const depths: number[] = [0];
-  let head = 0;
-  while (head < fibers.length && head < MAX_RIGHT_RAIL_NODES) {
-    const fiber = fibers[head];
-    const depth = depths[head] ?? 0;
-    head++;
-    if (!fiber) {
-      break;
-    }
-    const name = componentName(fiber.type);
-    if (name && AD_UNIT_PATTERN.test(name)) {
-      return { sponsored: true };
-    }
-    if (depth < MAX_RIGHT_RAIL_DEPTH) {
-      let child: unknown = fiber.child;
-      while (isObject(child) && fibers.length < MAX_RIGHT_RAIL_NODES) {
-        fibers.push(child);
-        depths.push(depth + 1);
-        child = child.sibling;
+  const matchedUp = walkFiberUp(
+    element,
+    (fiber, depth) => {
+      if (depth === 0) {
+        return;
       }
-    }
+      const name = componentName(fiber.type);
+      return name && AD_UNIT_PATTERN.test(name) ? true : undefined;
+    },
+    MAX_RIGHT_RAIL_UP,
+  );
+  if (matchedUp) {
+    return { sponsored: true };
   }
-  return { sponsored: false };
+  const matchedDown = walkFiberBfs(
+    element,
+    (fiber) => {
+      const name = componentName(fiber.type);
+      return name && AD_UNIT_PATTERN.test(name) ? true : undefined;
+    },
+    { maxDepth: MAX_RIGHT_RAIL_DEPTH, maxNodes: MAX_RIGHT_RAIL_NODES },
+  );
+  return { sponsored: Boolean(matchedDown) };
 }
 
 /** Every reader the page-world side offers. */

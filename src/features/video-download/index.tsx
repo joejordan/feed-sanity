@@ -1,23 +1,6 @@
-import type { BridgeStatus } from '../../core/bridge';
-import type { Video } from '../../facebook/videos';
-import type { Watched } from '../../ui/watched';
-import type { Placement } from './download-button';
-import { Listeners } from '../../core/listeners';
 import { defineFeature } from '../../facebook/feature';
 import { isFacebookAddress } from '../../facebook/urls';
-import { measureControls } from '../video-layout';
-import { overlayEachVideo } from '../video-overlay';
-import { DownloadButton, samePlacement } from './download-button';
-import css from './download-button.css?inline';
-import { placeButton } from './layout';
-
-/** Where the button goes on `video`, from where the video and Facebook's controls are. Reads layout only. */
-function measurePlacement(video: Video): Placement {
-  return {
-    button: placeButton(video.element.getBoundingClientRect(), measureControls(video)),
-    container: video.container,
-  };
-}
+import { mountVideoDownloadOverlays } from '../shared/video-download';
 
 /**
  * Puts a button on every video that saves the video's file. New in this
@@ -43,45 +26,15 @@ export default defineFeature({
     },
   },
   enabledBy: 'video_download',
-  setup(ctx) {
-    const { page, log } = ctx;
-    // One subscription for every button, made for the first video, since
-    // it starts the bridge.
-    let status = page.bridge.status();
-    const statusChanged = new Listeners(log);
-    let following = false;
-    const bridge: Watched<BridgeStatus> = {
-      get: () => status,
-      subscribe: (listener) => statusChanged.add(listener),
-    };
-    const follow = (): void => {
-      if (!following) {
-        following = true;
-        page.bridge.onStatus((next) => {
-          status = next;
-          statusChanged.emit();
-        });
-      }
-    };
-    overlayEachVideo(ctx, {
-      css,
-      // Measured once the overlay is in place.
-      initial: { button: null, container: null },
-      measure: measurePlacement,
-      same: samePlacement,
-      render: (video, placement) => {
-        follow();
-        return (
-          <DownloadButton
-            video={video.element}
-            placement={placement}
-            bridge={bridge}
-            sources={(signal) => page.bridge.videoSources(video.element, signal)}
-            isAllowedUrl={isFacebookAddress}
-            siteName="Facebook"
-          />
-        );
-      },
+  setup({ page, scope, log }) {
+    mountVideoDownloadOverlays({
+      videos: page.videos,
+      ...(page.env ? { env: page.env } : {}),
+      bridge: page.bridge,
+      scope,
+      log,
+      siteName: 'Facebook',
+      isAllowedUrl: isFacebookAddress,
     });
   },
 });

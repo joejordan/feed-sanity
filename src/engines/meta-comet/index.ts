@@ -22,6 +22,7 @@ export interface PageLoader {
 export interface ModuleRecord {
   readonly name: string;
   readonly exports: Record<string, unknown>;
+  readonly loaded?: unknown;
   readonly entry?: Record<string, unknown> | undefined;
 }
 
@@ -41,6 +42,11 @@ export function readModulesMap(loader: PageLoader): Loose | undefined {
   return isObject(map) ? map : undefined;
 }
 
+export interface ObserveModulesOptions {
+  /** Called once if the observer falls back from `__debug.modulesMap` to `requireLazy`. */
+  readonly onRequireLazy?: () => void;
+}
+
 /**
  * Passively observes one or more Meta Comet modules by name and invokes
  * `onCapture(record)` once each module's factory finishes initializing.
@@ -51,6 +57,7 @@ export function observeModules(
   loader: PageLoader,
   names: readonly string[],
   onCapture: (record: ModuleRecord) => void,
+  options: ObserveModulesOptions = {},
 ): () => void {
   const targets = [...new Set(names)];
   const captured = new Set<string>();
@@ -69,11 +76,23 @@ export function observeModules(
   };
 
   const deliver = (name: string, exportsObj: unknown, entry?: Loose): void => {
-    if (stopped || captured.has(name) || !isObject(exportsObj)) {
+    const hasExportsObj = isObject(exportsObj);
+    const hasDefaultEntry = Boolean(entry && typeof entry.defaultExport === 'function');
+    const hasFunctionExport = typeof exportsObj === 'function';
+    if (
+      stopped ||
+      captured.has(name) ||
+      (!hasExportsObj && !hasDefaultEntry && !hasFunctionExport)
+    ) {
       return;
     }
     captured.add(name);
-    onCapture({ name, exports: exportsObj, entry });
+    onCapture({
+      name,
+      exports: hasExportsObj ? exportsObj : {},
+      loaded: exportsObj,
+      entry,
+    });
     if (captured.size >= targets.length) {
       stopPolling();
     }
@@ -94,10 +113,11 @@ export function observeModules(
         allWrapped = false;
         continue;
       }
-      if (
-        (entry.factoryFinished === true || entry.factoryFinished === undefined) &&
-        isObject(entry.exports)
-      ) {
+      const hasExport =
+        isObject(entry.exports) ||
+        typeof entry.exports === 'function' ||
+        typeof entry.defaultExport === 'function';
+      if (hasExport && (entry.factoryFinished === true || entry.factoryFinished === undefined)) {
         deliver(name, entry.exports, entry);
         continue;
       }
@@ -121,7 +141,7 @@ export function observeModules(
               if (exp && Object.keys(exp).length > 0) {
                 deliver(name, exp, entry);
               }
-              // Haste may finalize `entry.exports` / `module.exports` after
+              // Haste may finalize `entry.exports` / `entry.defaultExport` after
               // `factory` returns; re-scan in a microtask only if still uncaptured.
               if (!stopped && !captured.has(name)) {
                 queueMicrotask(() => {
@@ -152,6 +172,7 @@ export function observeModules(
     ) {
       return false;
     }
+    options.onRequireLazy?.();
     const requireLazy = loader.requireLazy as RequireLazy;
     for (const name of targets) {
       if (captured.has(name)) {

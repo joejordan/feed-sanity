@@ -15,6 +15,10 @@
 //   inactivity by calling its `refreshHandler` prop.
 
 import type { PageToggle, PageToggles } from '../core/page-world';
+import type { AnyFunction, Loose, PageLoader } from '../engines/meta-comet';
+import { isObject, observeModules, readModulesMap } from '../engines/meta-comet';
+
+export type { PageLoader };
 
 /** The toggle that stops Facebook's automatic feed refreshes and return-to-feed redirects. */
 export const STOP_FEED_REFRESH = 'stop-feed-refresh';
@@ -24,15 +28,7 @@ export const STALENESS_MODULE = 'CometFeedStalenessConstantsEntryPointVariables'
 export const RETURN_TO_FEED_MODULE = 'CometReturnToFeedRouteUtils';
 export const GROUPS_REFRESH_MODULE = 'useGroupsCometCrossFeedRefresh';
 
-/**
- * How often to poll Facebook's module loader while waiting for `require` /
- * `requireLazy` or for the three refresh modules to be initialized by Facebook.
- * Once all three modules are captured (or the toggle is turned off), polling
- * stops completely.
- */
-const BOOT_POLL_MS = 50;
-const LAZY_POLL_MS = 500;
-const MAX_LOADER_WAIT_MS = 15_000;
+const WATCHED_MODULES = [STALENESS_MODULE, RETURN_TO_FEED_MODULE, GROUPS_REFRESH_MODULE] as const;
 
 /**
  * The staleness constants overridden while Anti-Zuck is on.
@@ -48,11 +44,6 @@ const STALENESS_OVERRIDES: Readonly<Record<string, number | null>> = {
   FEED_STALE_PUSH_VIEW_TIMEOUT: null,
 };
 
-type Loose = Record<string, unknown>;
-type AnyFunction = (...args: unknown[]) => unknown;
-type RequireLazy = (deps: readonly string[], callback: (...modules: unknown[]) => void) => unknown;
-type RequireModule = (name: string) => unknown;
-
 /** What the stop-feed-refresh toggle sends back. The content side checks it. */
 export interface StopFeedRefreshAnswer {
   enabled: boolean;
@@ -60,12 +51,9 @@ export interface StopFeedRefreshAnswer {
   patched: string[];
 }
 
-export interface PageLoader {
-  readonly require?: unknown;
-  readonly requireLazy?: unknown;
+export interface DisposablePageToggle extends PageToggle {
+  readonly dispose: () => void;
 }
-
-const isObject = (value: unknown): value is Loose => typeof value === 'object' && value !== null;
 
 const canWrite = (target: Loose, key: string): boolean => {
   const descriptor = Object.getOwnPropertyDescriptor(target, key);
@@ -87,20 +75,17 @@ function writeProp(target: Loose, key: string, value: unknown): boolean {
 
 /**
  * Builds one stateful `stop-feed-refresh` toggle bound to `loader` (which
- * defaults to `globalThis`). Turning it on subscribes to Facebook's three
- * refresh modules via `requireLazy` and disables their automatic refreshes;
- * turning it off restores every original value and function immediately.
+ * defaults to `globalThis`). Turning it on passively observes Facebook's three
+ * refresh modules via `engines/meta-comet` and disables their automatic
+ * refreshes; turning it off (or calling `dispose()`) stops observation and
+ * restores every original value and function immediately.
  */
 export function createStopFeedRefreshToggle(
   loader: PageLoader = globalThis as PageLoader,
-): PageToggle {
+): DisposablePageToggle {
   let enabled = false;
-  let usingModulesMap = false;
   let subscribedLazy = false;
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
-  let pollIntervalMs = 0;
-  let loaderDeadline = 0;
-  const wrappedFactories = new WeakSet<Loose>();
+  let stopObserving: (() => void) | undefined;
 
   let stalenessMod: Loose | undefined;
   const originalStaleness = new Map<string, unknown>();
@@ -116,23 +101,8 @@ export function createStopFeedRefreshToggle(
   // not tear down and re-subscribe its effect on every render.
   const gatedHandlers = new WeakMap<AnyFunction, AnyFunction>();
 
-  /** Reads Facebook's internal module registry from `require('__debug').modulesMap`, if available. */
-  const modulesMap = (): Loose | undefined => {
-    if (typeof loader.require !== 'function') {
-      return undefined;
-    }
-    try {
-      const debug = (loader.require as RequireModule)('__debug');
-      const map = isObject(debug) ? debug.modulesMap : undefined;
-      return isObject(map) ? map : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
-  /** Reads one module entry from `require('__debug').modulesMap`, if available. */
   const moduleEntry = (name: string): Loose | undefined => {
-    const map = modulesMap();
+    const map = readModulesMap(loader);
     const entry = map ? map[name] : undefined;
     return isObject(entry) ? entry : undefined;
   };
@@ -231,12 +201,12 @@ export function createStopFeedRefreshToggle(
     return patched;
   };
 
-  const stopPolling = (): void => {
-    if (pollTimer !== undefined) {
-      clearInterval(pollTimer);
-      pollTimer = undefined;
-      pollIntervalMs = 0;
+  const stopPolling = (force = false): void => {
+    if (!force && subscribedLazy) {
+      return;
     }
+    stopObserving?.();
+    stopObserving = undefined;
   };
 
   const allCaptured = (): boolean =>
@@ -281,174 +251,61 @@ export function createStopFeedRefreshToggle(
     }
     if (enabled && (groupsRefreshMod || groupsRefreshEntry)) {
       applyGroupsRefresh();
-    }
-  };
-
-  const captureEntryExports = (name: string, entry: Loose, exportsObj?: unknown): void => {
-    const resolved = exportsObj ?? entry.exports;
-    if (name === STALENESS_MODULE) {
-      captureStaleness(resolved);
-    } else if (name === RETURN_TO_FEED_MODULE) {
-      captureReturnToFeed(resolved);
-    } else if (name === GROUPS_REFRESH_MODULE) {
-      captureGroups(resolved, entry);
-    }
-  };
-
-  const isCaptured = (name: string): boolean => {
-    if (name === STALENESS_MODULE) {
-      return Boolean(stalenessMod);
-    }
-    if (name === RETURN_TO_FEED_MODULE) {
-      return Boolean(returnToFeedMod);
-    }
-    return Boolean(groupsRefreshMod || groupsRefreshEntry);
-  };
-
-  /**
-   * Passively inspects Facebook's `__debug.modulesMap` without ever calling
-   * `requireLazy`, which would force-execute a module's factory before
-   * Facebook's inline `ServerJS` bootstrap has populated `qex` (crashing
-   * `CometFeedStalenessConstantsEntryPointVariables` with invariant #11799).
-   *
-   * Already-finished modules are patched immediately; defined-but-uninitialized
-   * modules have their `factory` wrapped so they are patched the instant
-   * Facebook itself requires them.
-   */
-  const scanModulesMap = (): boolean => {
-    const map = modulesMap();
-    if (!map) {
-      return false;
-    }
-    usingModulesMap = true;
-    for (const name of [STALENESS_MODULE, RETURN_TO_FEED_MODULE, GROUPS_REFRESH_MODULE]) {
-      if (isCaptured(name)) {
-        continue;
-      }
-      const entry = map[name];
-      if (!isObject(entry) || entry.hasError === true) {
-        continue;
-      }
-      const ready =
-        entry.factoryFinished === true ||
-        (entry.factoryFinished === undefined &&
-          (isObject(entry.exports) || typeof entry.defaultExport === 'function'));
-      if (ready) {
-        captureEntryExports(name, entry);
-        continue;
-      }
-      if (
-        entry.factoryFinished === false &&
-        typeof entry.factory === 'function' &&
-        !wrappedFactories.has(entry)
-      ) {
-        const origFactory = entry.factory as AnyFunction;
-        const wrappedFactory: AnyFunction = function (this: unknown, ...args: unknown[]) {
-          const result = origFactory.apply(this, args);
-          // Facebook's factory signature passes `exports` as the 7th argument.
-          // Patch named exports synchronously and re-sync on a microtask once
-          // the loader finishes populating `entry.defaultExport`.
-          const exportsArg = args[6];
-          if (isObject(exportsArg)) {
-            captureEntryExports(name, entry, exportsArg);
+      // Haste may populate `entry.defaultExport` on the microtask after the factory ran.
+      if (groupsRefreshEntry && typeof groupsRefreshEntry.defaultExport !== 'function') {
+        queueMicrotask(() => {
+          if (enabled) {
+            applyGroupsRefresh();
           }
-          queueMicrotask(() => {
-            scanModulesMap();
-          });
-          return result;
-        };
-        if (writeProp(entry, 'factory', wrappedFactory)) {
-          wrappedFactories.add(entry);
-        }
-      }
-    }
-    if (allCaptured()) {
-      stopPolling();
-    }
-    return true;
-  };
-
-  /**
-   * Fallback for loaders that expose only `requireLazy` without
-   * `require('__debug').modulesMap`. Never runs while the document is still
-   * loading or when `require` is present, so a real Facebook page's early
-   * `requireLazy` stub never force-evaluates modules before `ServerJS`
-   * populates `qex`.
-   */
-  const subscribeRequireLazy = (): boolean => {
-    if (
-      subscribedLazy ||
-      usingModulesMap ||
-      typeof loader.require === 'function' ||
-      typeof loader.requireLazy !== 'function' ||
-      (typeof document !== 'undefined' && document.readyState !== 'complete')
-    ) {
-      return subscribedLazy;
-    }
-    subscribedLazy = true;
-    stopPolling();
-    const requireLazy = loader.requireLazy as RequireLazy;
-    const watchModule = (name: string, onLoad: (mod: unknown) => void): void => {
-      try {
-        requireLazy([name], (loaded) => {
-          onLoad(loaded);
         });
-      } catch {
-        // Ignore bootloader rejections; diagnostics and tests see what was patched.
       }
-    };
-    watchModule(STALENESS_MODULE, captureStaleness);
-    watchModule(RETURN_TO_FEED_MODULE, captureReturnToFeed);
-    watchModule(GROUPS_REFRESH_MODULE, (loaded) => captureGroups(loaded));
-    return true;
-  };
-
-  const setPoll = (intervalMs: number): void => {
-    if (pollTimer !== undefined && pollIntervalMs === intervalMs) {
-      return;
     }
-    stopPolling();
-    pollIntervalMs = intervalMs;
-    pollTimer = setInterval(() => {
-      if (!enabled || allCaptured()) {
-        stopPolling();
-        return;
-      }
-      if (scanModulesMap()) {
-        // After the initial boot window, slow down to a lightweight check for
-        // route-lazy modules such as Groups that may load on later navigation.
-        if (Date.now() >= loaderDeadline) {
-          setPoll(LAZY_POLL_MS);
-        }
-        return;
-      }
-      if (subscribeRequireLazy()) {
-        return;
-      }
-      if (Date.now() >= loaderDeadline) {
-        stopPolling();
-      }
-    }, intervalMs);
   };
 
   const startWatching = (): void => {
-    if (allCaptured() || subscribedLazy) {
+    if (allCaptured() || stopObserving || subscribedLazy) {
       return;
     }
-    loaderDeadline = Date.now() + MAX_LOADER_WAIT_MS;
-    if (scanModulesMap()) {
-      if (!allCaptured()) {
-        setPoll(BOOT_POLL_MS);
+    const missing = WATCHED_MODULES.filter((name) => {
+      if (name === STALENESS_MODULE) {
+        return !stalenessMod;
       }
+      if (name === RETURN_TO_FEED_MODULE) {
+        return !returnToFeedMod;
+      }
+      return !(groupsRefreshMod || groupsRefreshEntry);
+    });
+    if (missing.length === 0) {
       return;
     }
-    if (subscribeRequireLazy()) {
-      return;
+    stopObserving = observeModules(
+      loader,
+      missing,
+      ({ name, exports: exp, loaded, entry }) => {
+        const resolved = loaded ?? exp;
+        if (name === STALENESS_MODULE) {
+          captureStaleness(resolved);
+        } else if (name === RETURN_TO_FEED_MODULE) {
+          captureReturnToFeed(resolved);
+        } else if (name === GROUPS_REFRESH_MODULE) {
+          captureGroups(resolved, entry);
+        }
+        if (allCaptured()) {
+          stopPolling(true);
+        }
+      },
+      {
+        onRequireLazy: () => {
+          subscribedLazy = true;
+        },
+      },
+    );
+    if (allCaptured()) {
+      stopPolling(true);
     }
-    setPoll(BOOT_POLL_MS);
   };
 
-  return (next: boolean): StopFeedRefreshAnswer => {
+  const toggle = (next: boolean): StopFeedRefreshAnswer => {
     enabled = next;
     if (enabled) {
       startWatching();
@@ -457,6 +314,15 @@ export function createStopFeedRefreshToggle(
     }
     return { enabled, patched: applyAll() };
   };
+
+  return Object.assign(toggle, {
+    dispose() {
+      enabled = false;
+      subscribedLazy = false;
+      stopPolling(true);
+      applyAll();
+    },
+  });
 }
 
 /** Every toggle the page-world side offers. */
