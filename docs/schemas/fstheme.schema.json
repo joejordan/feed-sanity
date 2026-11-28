@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feed-sanity.ignitesoftware.dev/schemas/fstheme.schema.json",
+  "title": "Feed Sanity Unified Live Theme Specification (ThemeSpec v2)",
+  "description": "Self-contained, Trusted-Types-safe live theme format unifying color palettes, typography, cross-site layout tokens, procedural resources, composable Canvas 2D layers, WebGL 2/1 multi-pass shaders, declarative surface materials, WAAPI interaction emitters, signals, and portable @fs-* CSS.",
+  "type": "object",
+  "required": ["format", "schemaVersion", "id", "meta"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "feed-sanity-theme" },
+    "schemaVersion": { "const": 2 },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Stable kebab-case theme identifier."
+    },
+    "meta": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "author": { "type": "string", "maxLength": 64 },
+        "version": { "type": "string", "maxLength": 24 },
+        "license": { "type": "string", "maxLength": 32 },
+        "homepage": { "type": "string", "format": "uri" },
+        "tags": { "type": "array", "maxItems": 6, "items": { "type": "string", "maxLength": 24 } },
+        "swatches": { "type": "array", "maxItems": 6, "items": { "type": "string" } },
+        "swatchGradient": { "type": "string" }
+      }
+    },
+    "palette": {
+      "description": "Null for native site colors, a built-in preset ID, or a full/inherited palette object.",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "extends": { "type": "string" },
+            "colorScheme": { "enum": ["dark", "light"] },
+            "background": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "surface": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "surfaceAlt": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "text": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "textMuted": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "border": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "accentSecondary": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "accentText": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "danger": { "type": "string", "pattern": "^#[0-9a-fA-F]{3,6}$" },
+            "variants": {
+              "type": "object",
+              "properties": {
+                "dark": { "type": "object" },
+                "light": { "type": "object" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "typography": {
+      "type": "object",
+      "properties": {
+        "preset": { "enum": ["default", "system", "rounded", "serif", "mono"] },
+        "stack": { "type": "string", "maxLength": 200 },
+        "scale": { "type": "number", "minimum": 0.85, "maximum": 1.25 },
+        "lineHeight": { "type": "number", "minimum": 1.15, "maximum": 1.9 }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "description": "Cross-site spatial layout tokens compiled onto semantic site surfaces.",
+      "properties": {
+        "density": { "enum": ["compact", "comfortable", "spacious"] },
+        "cardRadius": { "type": "integer", "minimum": 0, "maximum": 24 },
+        "avatarShape": { "enum": ["circle", "rounded", "square"] },
+        "feedWidth": { "type": "integer", "minimum": 480, "maximum": 960 },
+        "headerStyle": { "enum": ["blended", "solid", "accent"] },
+        "borderWidth": { "type": "integer", "minimum": 0, "maximum": 3 }
+      }
+    },
+    "chrome": {
+      "type": "object",
+      "properties": {
+        "ribbon": {
+          "type": "object",
+          "required": ["enabled", "stops"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "stops": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": { "type": "string" }
+            },
+            "angle": { "type": "number", "minimum": 0, "maximum": 360 },
+            "height": { "type": "number", "minimum": 1, "maximum": 6 },
+            "position": { "enum": ["top", "bottom"] }
+          }
+        }
+      }
+    },
+    "params": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Theme-wide user-tunable parameters shared across backdrop, material, interactions, and signals.",
+      "items": {
+        "type": "object",
+        "required": ["key", "kind", "label", "defaultValue"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,23}$" },
+          "kind": { "enum": ["number", "boolean", "enum", "color", "string"] },
+          "label": { "type": "string" },
+          "ariaLabel": { "type": "string" },
+          "group": { "type": "string" },
+          "defaultValue": {},
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "step": { "type": "number" },
+          "unit": { "type": "string" },
+          "options": { "type": "array", "items": { "type": "string" } },
+          "optionLabels": { "type": "object" },
+          "placeholder": { "type": "string" },
+          "maxLength": { "type": "integer" }
+        }
+      }
+    },
+    "paramValues": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number", "boolean"] }
+    },
+    "signals": {
+      "type": "object",
+      "maxProperties": 16,
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["kind", "expr"],
+            "properties": {
+              "kind": { "const": "expr" },
+              "expr": { "type": "string", "maxLength": 256 },
+              "mod": { "type": "number" },
+              "clamp": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "quantize": { "type": "number" },
+              "unit": { "enum": ["", "deg", "px", "%"] }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["kind", "from", "output", "stops"],
+            "properties": {
+              "kind": { "const": "curve" },
+              "from": { "type": "string" },
+              "output": { "enum": ["number", "color"] },
+              "wrap": { "type": "boolean" },
+              "stops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["at", "value"],
+                  "properties": {
+                    "at": { "type": ["number", "string"] },
+                    "value": { "type": ["number", "string"] }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "resources": {
+      "type": "object",
+      "maxProperties": 6,
+      "description": "Bake-once deterministic procedural resources uploaded as WebGL textures or Canvas 2D patterns.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["noise-atlas", "glyph-atlas", "pattern-tile", "vector-atlas"] },
+          "size": { "type": "integer" },
+          "wrap": { "enum": ["clamp", "repeat"] },
+          "filter": { "enum": ["linear", "nearest"] }
+        }
+      }
+    },
+    "backdrop": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "use": { "type": "string" },
+            "fps": { "type": "integer", "minimum": 0, "maximum": 30 },
+            "intensity": { "type": "number", "minimum": 0.15, "maximum": 1 },
+            "speed": { "type": "number", "minimum": 0.25, "maximum": 2 },
+            "onDemand": { "type": "boolean" },
+            "buffers": {
+              "type": "array",
+              "maxItems": 2,
+              "items": {
+                "type": "object",
+                "required": ["id", "fragment"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,23}$" },
+                  "pingPong": { "type": "boolean" },
+                  "scale": { "type": "number", "minimum": 0.15, "maximum": 0.5 },
+                  "glslVersion": { "enum": [100, 300] },
+                  "fragment": { "type": "string" },
+                  "textures": { "type": "object", "additionalProperties": { "type": "string" } },
+                  "wrap": { "enum": ["clamp", "repeat"] },
+                  "filter": { "enum": ["linear", "nearest"] }
+                }
+              }
+            },
+            "layers": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "gradient",
+                      "pattern",
+                      "particles",
+                      "glyph-rain",
+                      "waves",
+                      "grid",
+                      "rays",
+                      "silhouette",
+                      "shader"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "material": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "extends": { "type": "string" },
+            "glass": {
+              "type": "object",
+              "properties": {
+                "strength": { "type": "number", "minimum": 0, "maximum": 0.65 },
+                "blur": { "type": "number", "minimum": 0, "maximum": 10 },
+                "saturation": { "type": ["number", "string"] }
+              }
+            },
+            "reactiveVars": { "type": "object", "additionalProperties": { "type": "string" } },
+            "cards": { "type": "object" },
+            "softSurfaces": { "type": "object" },
+            "focusRing": { "type": "array" },
+            "feedHover": { "type": "object" },
+            "primaryCta": { "type": "object" },
+            "columns": { "type": "object" },
+            "search": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "interactions": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "extends": { "type": "string" },
+            "cascadeBackdrop": { "type": "boolean" },
+            "click": { "type": "array", "maxItems": 3 },
+            "marginClick": { "type": "object" },
+            "keyPulse": {
+              "type": "object",
+              "properties": {
+                "cascadeBackdrop": { "type": "boolean" },
+                "emitters": { "type": "array", "maxItems": 3 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "css": {
+      "type": "object",
+      "description": "Sanitized scoped CSS supporting portable @fs-* semantic pseudo-targets.",
+      "properties": {
+        "global": { "type": "string", "maxLength": 16384 },
+        "sites": {
+          "type": "object",
+          "properties": {
+            "facebook": { "type": "string" },
+            "x": { "type": "string" },
+            "instagram": { "type": "string" },
+            "reddit": { "type": "string" },
+            "gmail": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
