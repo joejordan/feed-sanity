@@ -1,5 +1,6 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import type { SiteAccessClient } from '../../core/site-access';
 import type { SiteStatus } from '../../core/site-settings';
 import type { ThemeDocumentV1 } from '../../core/theming/document';
 import type { GlobalThemeOverride } from '../../core/theming/library';
@@ -8,6 +9,8 @@ import type { AnalyzedSavedTheme } from './popup-theme-card';
 import { NAME, SUPPORT_URL } from '../../../project';
 import { isSiteVisible } from '../../core/site-settings';
 import { analyzeThemeDocument } from '../../core/theming/document';
+import { extensionPageSiteAccess } from '../../platform/site-access';
+import { APP_STORE_BUILD } from '../../platform/store-policy';
 import {
   Badge,
   BrandMark,
@@ -17,6 +20,7 @@ import {
   Switch,
   UiIcon,
 } from '../primitives';
+import { useSiteGrants } from '../use-site-grants';
 import { SavedThemesStrip } from './popup-theme-card';
 import { SITE_QUICK_CONFIGS } from './starter-modes';
 
@@ -57,9 +61,12 @@ export function PopupBrandBar({
         {asHeading ? <h1 className="qp-title">{wordmark}</h1> : wordmark}
       </div>
       <div className="qp-brand-actions">
-        <button type="button" className="qp-support-btn" onClick={onSupport}>
-          Keep {NAME} Alive
-        </button>
+        {/* No support link in the App Store build (see APP_STORE_BUILD). */}
+        {!APP_STORE_BUILD && (
+          <button type="button" className="qp-support-btn" onClick={onSupport}>
+            Keep {NAME} Alive
+          </button>
+        )}
         {closeButton}
       </div>
     </div>
@@ -81,7 +88,15 @@ interface UnsupportedTabViewProps {
   readonly onApplyAllSites: (doc: ThemeDocumentV1, displayName?: string) => void;
   readonly onOpenSettings: (section?: string) => void;
   readonly onOpenSiteUrl: (url: string) => void;
+  /**
+   * Host grants for sites that ask at runtime. Defaults to the extension page's
+   * client; `null` turns grants off (the userscript has none to ask for).
+   */
+  readonly siteAccess?: SiteAccessClient | null;
 }
+
+// The popup's stylesheet has no rule for a note under a site row.
+const SITE_NOTE_STYLE = { padding: '0 12px 9px' } as const;
 
 export function UnsupportedTabView({
   sites,
@@ -98,10 +113,20 @@ export function UnsupportedTabView({
   onApplyAllSites,
   onOpenSettings,
   onOpenSiteUrl,
+  siteAccess = extensionPageSiteAccess(),
 }: UnsupportedTabViewProps) {
   const siteIdPrefix = useId();
   const [showExperimental, setShowExperimental] = useState(false);
   const [requestingAccess, setRequestingAccess] = useState(false);
+  const grants = useSiteGrants(siteAccess ?? undefined);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   // Keep experimental rows visible for the rest of the current popup session if
   // they were enabled when opened so toggling one off doesn't drop focus or trap undo.
@@ -129,12 +154,68 @@ export function UnsupportedTabView({
     [savedThemes.length, globalTheme],
   );
 
+  const setSiteEnabled = (siteId: string, enabled: boolean): void => {
+    // Ask during the click, then turn the site on at once: the browser's prompt can
+    // close the popup, and the choice should not be lost with it. A declined prompt
+    // turns the site back off while the popup is still open.
+    const grant = enabled ? grants.request(siteId) : undefined;
+    if (!grant) {
+      grants.clearDeclined();
+    }
+    onSetSiteEnabled(siteId, enabled);
+    void grant?.then((granted) => {
+      if (!granted) {
+        onSetSiteEnabled(siteId, false);
+      }
+    });
+  };
+
+  const siteNote = (site: SiteStatus): ReactNode => {
+    // A site granted since, perhaps in the browser's own UI, needs no note.
+    if (!grants.missing.has(site.id)) {
+      return null;
+    }
+    if (grants.declined === site.id) {
+      return (
+        <p className="qp-permission-hint" role="status" style={SITE_NOTE_STYLE}>
+          Access to {site.displayName} was not granted
+          {site.enabled ? '.' : ', so it stays off.'}
+        </p>
+      );
+    }
+    if (!site.enabled) {
+      return null;
+    }
+    return (
+      <p className="qp-permission-hint" role="status" style={SITE_NOTE_STYLE}>
+        {NAME} needs access to {site.displayName} to run there.{' '}
+        {siteAccess?.request && (
+          <button
+            type="button"
+            className="qp-open-link"
+            aria-label={`Grant access to ${site.displayName}`}
+            disabled={grants.granting === site.id}
+            onClick={() => void grants.request(site.id)}
+          >
+            {grants.granting === site.id ? 'Requesting…' : 'Grant access'}
+          </button>
+        )}
+      </p>
+    );
+  };
+
   const handleRequestAccess = (): void => {
     if (!onRequestAccess || requestingAccess) {
       return;
     }
     setRequestingAccess(true);
-    void onRequestAccess().finally(() => setRequestingAccess(false));
+    void onRequestAccess()
+      .catch(() => undefined)
+      .finally(() => {
+        if (aliveRef.current) {
+          setRequestingAccess(false);
+        }
+      });
   };
 
   return (
@@ -210,34 +291,38 @@ export function UnsupportedTabView({
             const cfg = SITE_QUICK_CONFIGS[site.id];
             const switchId = `${siteIdPrefix}-${site.id}`;
             return (
-              <div key={site.id} className="qp-site-row">
-                <div className="qp-site-left">
-                  <span className="qp-site-badge" aria-hidden="true">
-                    {getSiteMark(site.id, site.displayName)}
-                  </span>
-                  <label className="qp-site-name" htmlFor={switchId}>
-                    {site.displayName}
-                  </label>
-                  {site.experimental && <Badge tone="warning">Beta</Badge>}
+              <div key={site.id}>
+                <div className="qp-site-row">
+                  <div className="qp-site-left">
+                    <span className="qp-site-badge" aria-hidden="true">
+                      {getSiteMark(site.id, site.displayName)}
+                    </span>
+                    <label className="qp-site-name" htmlFor={switchId}>
+                      {site.displayName}
+                    </label>
+                    {site.experimental && <Badge tone="warning">Beta</Badge>}
+                  </div>
+                  <div className="qp-site-controls">
+                    <Switch
+                      id={switchId}
+                      checked={site.enabled}
+                      disabled={grants.granting === site.id}
+                      ariaLabel={`Enable ${NAME} on ${site.displayName}`}
+                      onChange={(next) => setSiteEnabled(site.id, next)}
+                    />
+                    {cfg && (
+                      <button
+                        type="button"
+                        className="qp-open-link"
+                        onClick={() => onOpenSiteUrl(cfg.launchUrl)}
+                      >
+                        Open
+                        <UiIcon name="externalLink" size={11} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="qp-site-controls">
-                  <Switch
-                    id={switchId}
-                    checked={site.enabled}
-                    ariaLabel={`Enable ${NAME} on ${site.displayName}`}
-                    onChange={(next) => onSetSiteEnabled(site.id, next)}
-                  />
-                  {cfg && (
-                    <button
-                      type="button"
-                      className="qp-open-link"
-                      onClick={() => onOpenSiteUrl(cfg.launchUrl)}
-                    >
-                      Open
-                      <UiIcon name="externalLink" size={11} />
-                    </button>
-                  )}
-                </div>
+                {siteNote(site)}
               </div>
             );
           })}

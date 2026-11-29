@@ -17,6 +17,7 @@ import { createThemeLibrary } from '../../core/theming/library';
 import { extensionPlatform } from '../../platform/extension';
 import { extensionStore } from '../../platform/extension-store';
 import { parseNavigateOptionsMessage } from '../../platform/messages';
+import { extensionPageSiteAccess } from '../../platform/site-access';
 import {
   EXTENSION_THEME_TOKENS_CSS,
   injectDocumentStyle,
@@ -34,6 +35,8 @@ import { BrandMark, BrandWordmark, primitivesCss } from '../../ui/primitives';
 import baseThemeCss from '../../ui/theme.css?inline';
 
 const log = createLogger('options-page');
+/** Host grants for sites that ask at runtime, or undefined when none do in this build. */
+const siteAccess = extensionPageSiteAccess();
 
 const STANDALONE_LOADING_CSS = `
 .fs-options-loading {
@@ -252,6 +255,7 @@ function StandaloneOptionsApp() {
       storagePrefix,
       store: bootstrap.snapshotStore,
       siteSettings,
+      ...(siteAccess ? { siteAccess } : {}),
       themeLibrary,
       ...(extensionPlatform.fetchThemeUrl
         ? { fetchThemeUrl: extensionPlatform.fetchThemeUrl }
@@ -386,6 +390,21 @@ function StandaloneOptionsApp() {
       const client = siteSettingsRef.current;
       if (!client || !sessionSiteId) {
         return;
+      }
+      // Turning on a site whose hosts are granted at runtime asks for them first,
+      // during the click; `request` resolves at once, with no prompt, for a site
+      // with install-time hosts or hosts already granted. A declined prompt
+      // rejects, which puts the switch back.
+      if (enabled && siteAccess?.request) {
+        return siteAccess.request(sessionSiteId).then((granted) => {
+          if (!granted) {
+            throw new Error('site access was not granted');
+          }
+          return client.setEnabled(sessionSiteId, true).catch((error: unknown) => {
+            log.error('could not toggle site state', error);
+            throw error;
+          });
+        });
       }
       void client.setEnabled(sessionSiteId, enabled).catch((error: unknown) => {
         log.error('could not toggle site state', error);

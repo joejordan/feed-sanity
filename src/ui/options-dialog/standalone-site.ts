@@ -1,5 +1,6 @@
 import type { OptionSpecs } from '../../core/options';
 import type { SavedValue } from '../../core/saved';
+import type { SiteAccessClient } from '../../core/site-access';
 import type { SiteSettingsClient } from '../../core/site-settings';
 import type { Store } from '../../core/storage';
 import type {
@@ -168,6 +169,8 @@ export interface CreateStandaloneSiteSessionArgs {
   readonly storagePrefix: string;
   readonly store: Store;
   readonly siteSettings: SiteSettingsClient;
+  /** Host grants for sites that ask at runtime; omitted where none do. */
+  readonly siteAccess?: SiteAccessClient;
   readonly themeLibrary: ThemeLibraryClient;
   readonly fetchThemeUrl?: ThemeUrlFetcher;
   readonly onUiThemeCss?: (css: string) => void;
@@ -183,6 +186,7 @@ export function createStandaloneSiteSession({
   storagePrefix,
   store,
   siteSettings,
+  siteAccess,
   themeLibrary,
   fetchThemeUrl,
   onUiThemeCss = () => undefined,
@@ -256,7 +260,7 @@ export function createStandaloneSiteSession({
       ...(extra?.readHistory ? { readHistory: extra.readHistory } : {}),
       ...(extra?.videoSpeed ? { videoSpeed: extra.videoSpeed } : {}),
     }),
-    sitesPanel(siteSettings, siteId),
+    sitesPanel(siteSettings, siteId, undefined, siteAccess),
   ];
 
   const ready = Promise.all([options.load(), ...panels.map((panel) => panel.ready)]).then(

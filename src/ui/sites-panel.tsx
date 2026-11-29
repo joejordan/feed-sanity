@@ -1,26 +1,98 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import type { SiteAccessClient } from '../core/site-access';
 import type { SiteSettingsClient, SiteStatus } from '../core/site-settings';
 import type { OptionsPanel } from './options-dialog/panel';
+import { NAME } from '../../project';
 import { isSiteVisible } from '../core/site-settings';
 import { definePanel } from './options-dialog/panel';
 import { Badge, getSiteMark, SettingCard, Switch } from './primitives';
 import css from './sites-panel.css?inline';
+import { useSiteGrants } from './use-site-grants';
 
 interface BusyToggle {
   readonly id: string;
   readonly enabling: boolean;
 }
 
+/** What a site row says about host access (see `SiteAccessClient`). */
+type AccessNote =
+  /** The site is on, but the browser has not granted its hosts. */
+  | 'missing'
+  /** The user declined the browser's prompt for this site. */
+  | 'declined'
+  | null;
+
+function AccessNoteView({
+  site,
+  note,
+  granting,
+  access,
+  onGrant,
+}: {
+  readonly site: SiteStatus;
+  readonly note: AccessNote;
+  readonly granting: boolean;
+  readonly access: SiteAccessClient;
+  readonly onGrant: (site: SiteStatus) => void;
+}) {
+  if (note === 'declined' && !site.enabled) {
+    return (
+      <p className="sites-access-note" role="status">
+        Access to {site.displayName} was not granted, so it stays off.
+      </p>
+    );
+  }
+  let message: string;
+  if (note === 'declined') {
+    message = `Access to ${site.displayName} was not granted.`;
+  } else if (access.request) {
+    message = `Your browser has not given ${NAME} access to ${site.displayName}, so it is not running there.`;
+  } else {
+    message = `${NAME} needs access to ${site.displayName}. You can grant it on the ${NAME} settings page.`;
+  }
+  const canAct = Boolean(access.request || access.openSettings);
+  return (
+    <p className="sites-access-note" role="status">
+      <span>{message}</span>
+      {canAct && (
+        <button
+          className="button sites-access-btn"
+          type="button"
+          aria-label={
+            access.request
+              ? `Grant access to ${site.displayName}`
+              : `Open ${NAME} settings to grant access to ${site.displayName}`
+          }
+          aria-busy={granting || undefined}
+          disabled={granting}
+          onClick={() => onGrant(site)}
+        >
+          {granting && <span className="fs-spinner" aria-hidden="true" />}
+          {access.request ? 'Grant access' : 'Open settings'}
+        </button>
+      )}
+    </p>
+  );
+}
+
 function SiteCard({
   site,
   currentSiteId,
   busyToggle,
+  accessNote,
+  granting,
+  access,
   onToggle,
+  onGrant,
 }: {
   readonly site: SiteStatus;
   readonly currentSiteId?: string;
   readonly busyToggle: BusyToggle | null;
+  readonly accessNote: AccessNote;
+  readonly granting: boolean;
+  readonly access: SiteAccessClient | undefined;
   readonly onToggle: (site: SiteStatus) => void;
+  readonly onGrant: (site: SiteStatus) => void;
 }) {
   const busy = busyToggle?.id === site.id;
   const visualEnabled = busy ? !busyToggle.enabling : site.enabled;
@@ -30,6 +102,15 @@ function SiteCard({
   } else {
     actionLabel = site.enabled ? 'Disable' : 'Enable';
   }
+  const status =
+    // Both notes mean the hosts are still missing (see `accessNoteOf`).
+    site.enabled && accessNote ? (
+      <Badge tone="warning">Needs access</Badge>
+    ) : (
+      <Badge tone={site.enabled ? 'success' : 'neutral'}>
+        {site.enabled ? 'Enabled' : 'Disabled'}
+      </Badge>
+    );
   return (
     <li className="sites-row" data-fs-jump-id={`site:${site.id}`}>
       <span className="sites-mark" aria-hidden="true">
@@ -40,11 +121,18 @@ function SiteCard({
           <span className="sites-name">{site.displayName}</span>
           {site.id === currentSiteId && <Badge tone="accent">Current tab</Badge>}
           {site.experimental && <Badge tone="warning">Experimental</Badge>}
-          <Badge tone={site.enabled ? 'success' : 'neutral'}>
-            {site.enabled ? 'Enabled' : 'Disabled'}
-          </Badge>
+          {status}
         </div>
         <p className="sites-desc">{site.description}</p>
+        {access && accessNote && (
+          <AccessNoteView
+            site={site}
+            note={accessNote}
+            granting={granting}
+            access={access}
+            onGrant={onGrant}
+          />
+        )}
       </div>
       <button
         className={visualEnabled ? 'button sites-toggle-btn' : 'button primary sites-toggle-btn'}
@@ -63,6 +151,7 @@ function SiteCard({
 
 function SitesPanelView({
   client,
+  access,
   currentSiteId,
   waitForSiteSync,
   onSiteListChange,
@@ -70,6 +159,7 @@ function SitesPanelView({
   registerReveal,
 }: {
   client: SiteSettingsClient;
+  access?: SiteAccessClient;
   currentSiteId?: string;
   waitForSiteSync?: (siteId: string) => Promise<void>;
   onSiteListChange: () => void;
@@ -79,6 +169,7 @@ function SitesPanelView({
   const experimentalToggleId = useId();
   const [sites, setSites] = useState<SiteStatus[]>(() => client.list());
   const [busyToggle, setBusyToggle] = useState<BusyToggle | null>(null);
+  const grants = useSiteGrants(access);
   const [showExperimental, setShowExperimental] = useState<boolean>(
     () =>
       consumeRevealPending() ||
@@ -115,6 +206,18 @@ function SitesPanelView({
     };
   }, [client]);
 
+  // Content scripts cannot watch permission changes, so read them when the panel
+  // opens and again when the user comes back from the settings page.
+  const refreshAccess = access?.refresh;
+  useEffect(() => {
+    if (!refreshAccess) {
+      return;
+    }
+    refreshAccess();
+    globalThis.addEventListener('focus', refreshAccess);
+    return () => globalThis.removeEventListener('focus', refreshAccess);
+  }, [refreshAccess]);
+
   const toggleExperimental = (next: boolean): void => {
     lastUnlockedRef.current = next;
     setShowExperimental(next);
@@ -127,10 +230,16 @@ function SitesPanelView({
     });
   };
 
-  const toggle = async (site: SiteStatus): Promise<void> => {
-    const nextEnabled = !site.enabled;
+  const applyToggle = async (
+    site: SiteStatus,
+    nextEnabled: boolean,
+    grant: Promise<boolean> | undefined,
+  ): Promise<void> => {
     setBusyToggle({ id: site.id, enabling: nextEnabled });
     try {
+      if (grant && !(await grant)) {
+        return;
+      }
       await client.setEnabled(site.id, nextEnabled);
       if (site.experimental && nextEnabled && !client.isExperimentalUnlocked()) {
         await client.setExperimentalUnlocked(true);
@@ -147,6 +256,33 @@ function SitesPanelView({
     }
   };
 
+  const toggle = (site: SiteStatus): void => {
+    const nextEnabled = !site.enabled;
+    // Ask before any `await`: the browser shows its prompt only during the click.
+    const grant = nextEnabled ? grants.request(site.id) : undefined;
+    if (!grant) {
+      grants.clearDeclined();
+    }
+    void applyToggle(site, nextEnabled, grant);
+  };
+
+  const grantAccess = (site: SiteStatus): void => {
+    if (!grants.request(site.id)) {
+      access?.openSettings?.();
+    }
+  };
+
+  const accessNoteOf = (site: SiteStatus): AccessNote => {
+    if (!grants.missing.has(site.id)) {
+      // Granted since, perhaps in the browser's own UI: a decline no longer applies.
+      return null;
+    }
+    if (grants.declined === site.id) {
+      return 'declined';
+    }
+    return site.enabled ? 'missing' : null;
+  };
+
   const renderSiteList = (list: readonly SiteStatus[]) => (
     <ul className="sites-list">
       {list.map((site) => (
@@ -155,7 +291,11 @@ function SitesPanelView({
           site={site}
           {...(currentSiteId ? { currentSiteId } : {})}
           busyToggle={busyToggle}
-          onToggle={(target) => void toggle(target)}
+          accessNote={accessNoteOf(site)}
+          granting={grants.granting === site.id}
+          access={access}
+          onToggle={toggle}
+          onGrant={grantAccess}
         />
       ))}
     </ul>
@@ -210,11 +350,16 @@ function SitesPanelView({
   );
 }
 
-/** Per-site enable/disable panel shown identically in Options across every supported site. */
+/**
+ * Per-site enable/disable panel shown identically in Options across every supported site.
+ * With `access`, turning on a site whose hosts are granted at runtime asks the browser
+ * for them first, and a site that is on without them says so and offers a way to grant.
+ */
 export function sitesPanel(
   client: SiteSettingsClient,
   currentSiteId?: string,
   waitForSiteSync?: (siteId: string) => Promise<void>,
+  access?: SiteAccessClient,
 ): OptionsPanel {
   let revealPending = false;
   let revealActive: (() => void) | undefined;
@@ -269,6 +414,7 @@ export function sitesPanel(
     Panel: ({ onChange }) => (
       <SitesPanelView
         client={client}
+        {...(access ? { access } : {})}
         {...(currentSiteId ? { currentSiteId } : {})}
         {...(waitForSiteSync ? { waitForSiteSync } : {})}
         onSiteListChange={() => onChange(null)}

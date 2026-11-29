@@ -136,10 +136,12 @@ test('extension toolbar popup gates Show beta behind Sites tab and opens standal
   await expect(popupAfter.getByText('Reddit')).toBeVisible();
   await expect(popupAfter.getByText('Gmail')).toBeVisible();
 
-  // Enabling Reddit via storage keeps it visible even when collapsing beta.
+  // Enabling Reddit via storage keeps it visible even when collapsing beta. Its hosts
+  // are optional and were never granted, so the row also says it needs access.
   await store({ 'v2/sites': { reddit: true } });
   await popupAfter.getByRole('button', { name: 'Hide beta' }).click();
-  await expect(popupAfter.getByText('Reddit')).toBeVisible();
+  await expect(popupAfter.getByText('Reddit', { exact: true })).toBeVisible();
+  await expect(popupAfter.getByText(/needs access to Reddit/)).toBeVisible();
   await expect(popupAfter.getByText('Instagram')).toHaveCount(0);
   await expect(popupAfter.getByText('Gmail')).toHaveCount(0);
 
@@ -213,7 +215,7 @@ test('extension toolbar popup previews & switches My Themes, pauses live backdro
 
   // Pausing backdrop motion updates the popup label and persists paused state.
   await popup.getByRole('button', { name: 'Pause' }).click();
-  await expect(popup.getByText('Matrix Rain · Paused')).toBeVisible();
+  await expect(popup.getByText('Digital Rain · Paused')).toBeVisible();
 
   // Even with both the active Studio FX bar and My Themes strip visible, the popup fits inside Chrome's 600px cap.
   const fullHeightMetrics = await popup.evaluate(() => {

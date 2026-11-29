@@ -1,8 +1,10 @@
 import { browser } from 'wxt/browser';
 import type { PageWorldSiteId } from '../sites/manifest';
+import type { ContentScriptRegistry } from './content-script-registry';
 import { messageOf } from '../core/log';
 import { isRecord } from '../core/storage';
 import { SITE_MANIFEST } from '../sites/manifest';
+import { upsertContentScripts } from './content-script-registry';
 
 /** Sent from a Safari tab to the background service worker for cold-start MAIN-world injection. */
 export const REQUEST_PAGE_WORLD = 'feed-sanity/request-page-world';
@@ -86,11 +88,7 @@ export interface SafariRegisteredScript {
 }
 
 /** Minimal `browser.scripting` surface used by Safari's hybrid MAIN-world loader. */
-export interface SafariScripting {
-  getRegisteredContentScripts: (filter?: { ids?: string[] }) => Promise<Array<{ id: string }>>;
-  registerContentScripts: (scripts: SafariRegisteredScript[]) => Promise<void>;
-  updateContentScripts: (scripts: SafariRegisteredScript[]) => Promise<void>;
-  unregisterContentScripts?: (filter?: { ids?: string[] }) => Promise<void>;
+export interface SafariScripting extends ContentScriptRegistry<SafariRegisteredScript> {
   executeScript: (details: {
     target: { tabId: number; frameIds?: number[] };
     files: [SafariPageWorldScript];
@@ -125,31 +123,7 @@ async function syncRegistrations(scripting: SafariScripting): Promise<void> {
     return;
   }
 
-  const toUpdate: SafariRegisteredScript[] = [];
-  const toRegister: SafariRegisteredScript[] = [];
-  for (const spec of SAFARI_PAGE_WORLD_SITES) {
-    const entry = toRegistration(spec);
-    if (existingIds.has(spec.id)) {
-      toUpdate.push(entry);
-    } else {
-      toRegister.push(entry);
-    }
-  }
-
-  try {
-    if (toUpdate.length > 0) {
-      await scripting.updateContentScripts(toUpdate);
-    }
-    if (toRegister.length > 0) {
-      await scripting.registerContentScripts(toRegister);
-    }
-  } catch {
-    // Recover from stale or conflicting Safari registration state by replacing cleanly.
-    if (scripting.unregisterContentScripts) {
-      await scripting.unregisterContentScripts({ ids }).catch(() => undefined);
-    }
-    await scripting.registerContentScripts(SAFARI_PAGE_WORLD_SITES.map(toRegistration));
-  }
+  await upsertContentScripts(scripting, SAFARI_PAGE_WORLD_SITES.map(toRegistration), existingIds);
   syncedScripting.add(scripting);
 }
 

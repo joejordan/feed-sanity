@@ -112,8 +112,13 @@ function verifyNoSafariBleed(dir, label, expectedManifestVersion) {
     assert.ok(
       Array.isArray(manifest.host_permissions) &&
         manifest.host_permissions.includes('https://*.facebook.com/*') &&
-        manifest.host_permissions.includes('https://mail.google.com/*'),
-      'Chrome MV3 host_permissions must cover all 5 supported sites',
+        !manifest.host_permissions.includes('https://mail.google.com/*'),
+      'Chrome MV3 host_permissions must cover the required sites and leave out optional ones',
+    );
+    assert.ok(
+      Array.isArray(manifest.optional_host_permissions) &&
+        manifest.optional_host_permissions.includes('https://mail.google.com/*'),
+      'Chrome MV3 optional_host_permissions must list the optional sites',
     );
     assert.equal(
       'browser_specific_settings' in manifest,
@@ -126,8 +131,13 @@ function verifyNoSafariBleed(dir, label, expectedManifestVersion) {
         manifest.permissions.includes('storage') &&
         manifest.permissions.includes('scripting') &&
         manifest.permissions.includes('https://*.facebook.com/*') &&
-        manifest.permissions.includes('https://mail.google.com/*'),
-      'Firefox MV2 permissions must include storage, scripting, and the 5 supported sites',
+        !manifest.permissions.includes('https://mail.google.com/*'),
+      'Firefox MV2 permissions must include storage, scripting and the required sites only',
+    );
+    assert.ok(
+      Array.isArray(manifest.optional_permissions) &&
+        manifest.optional_permissions.includes('https://mail.google.com/*'),
+      'Firefox MV2 optional_permissions must list the optional sites',
     );
     assert.equal(
       'host_permissions' in manifest,
@@ -155,15 +165,13 @@ function verifyNoSafariBleed(dir, label, expectedManifestVersion) {
     false,
     `${label} background.js must dead-code eliminate Safari page-world loader`,
   );
-  assert.equal(
-    bgCode.includes('registerContentScripts'),
-    false,
-    `${label} background.js must not include Safari registerContentScripts`,
-  );
+  // `registerContentScripts` itself is expected here: optional sites (Instagram,
+  // Reddit, Gmail) register their scripts once the user grants access. Their ids
+  // all start with `feed-sanity-optional-`, unlike Safari's page-world specs.
   assert.equal(
     bgCode.includes('feed-sanity-facebook-page-world') ||
       bgCode.includes('/safari-') ||
-      /feed-sanity-.*-page-world/.test(bgCode),
+      /feed-sanity-(?!optional-)[a-z]+-page-world/.test(bgCode),
     false,
     `${label} background.js must tree-shake Safari page-world specs completely`,
   );

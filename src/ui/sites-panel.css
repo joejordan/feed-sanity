@@ -117,3 +117,21 @@
   font-size: 12px;
   line-height: 1.45;
 }
+
+.sites-access-note {
+  margin: 4px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  max-width: 58ch;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fs-text);
+}
+
+.sites-access-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

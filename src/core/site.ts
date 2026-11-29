@@ -2,6 +2,7 @@ import type { OptionsPanel } from '../ui/options-dialog/panel';
 import type { DomEnvironment } from './dom-env';
 import type { Feature, PageFactory } from './feature';
 import type { Badge, Platform } from './platform';
+import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
 import type { SiteThemeMapping, ThemeDocumentV1, ThemeLibraryClient } from './theming';
 import { initSiteTheme, THEME_DATA_KEY } from '../ui/appearance';
@@ -420,6 +421,12 @@ export async function startSite<P, F extends PageFactory<P>>(
     return siteSettings;
   };
 
+  let siteAccess: SiteAccessClient | undefined;
+  const ensureSiteAccess = (): SiteAccessClient | undefined => {
+    siteAccess ??= platform.createSiteAccess?.();
+    return siteAccess;
+  };
+
   const ensureThemeLibrary = (): ThemeLibraryClient | undefined => {
     if (!site.themeMapping) {
       return undefined;
@@ -475,7 +482,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       cachedPanels = [
         ...(theme ? [theme.panel] : []),
         ...sitePanels.slice(0, insertAt),
-        sitesPanel(settings, site.id, waitForSiteSync),
+        sitesPanel(settings, site.id, waitForSiteSync, ensureSiteAccess()),
         ...sitePanels.slice(insertAt),
       ];
       return cachedPanels;

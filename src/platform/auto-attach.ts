@@ -1,7 +1,8 @@
 import type { PageWorldSiteId, SiteId } from '../sites/manifest';
 import { isRecord } from '../core/storage';
 import { isExcludedUrl, matchesMatchPattern } from '../core/urls';
-import { SITE_MANIFEST } from '../sites/manifest';
+import { SITE_MANIFEST, siteContentScriptFile, sitePageWorldScriptFile } from '../sites/manifest';
+import { SAFARI_BUILD } from './build-target';
 import { GET_POPUP_STATE, isPopupTabState } from './messages';
 
 /** Sent by the toolbar popup to attach Feed Sanity to the active supported tab on demand. */
@@ -55,11 +56,7 @@ export interface AttachableSiteSpec {
 }
 
 function pageWorldFile(siteId: PageWorldSiteId): AttachablePageWorldScript {
-  // Guard `import.meta.env` for plain Node runtimes (e.g. Playwright E2E importing shared
-  // message modules) while preserving Vite's literal `import.meta.env.BROWSER` constant folding.
-  return typeof import.meta.env !== 'undefined' && import.meta.env.BROWSER === 'safari'
-    ? `/safari-${siteId}-page-world.js`
-    : `/content-scripts/${siteId}-page-world.js`;
+  return SAFARI_BUILD ? `/safari-${siteId}-page-world.js` : `/${sitePageWorldScriptFile(siteId)}`;
 }
 
 /**
@@ -73,7 +70,7 @@ export const ATTACHABLE_SITES: readonly AttachableSiteSpec[] = SITE_MANIFEST.map
   matches: site.matches,
   excludeMatches: site.excludeMatches,
   excludeGlobs: site.excludeGlobs,
-  contentScript: `/content-scripts/${site.id}.js`,
+  contentScript: `/${siteContentScriptFile(site.id)}`,
   ...(site.hasPageWorld ? { pageWorldScript: pageWorldFile(site.id) } : {}),
 }));
 

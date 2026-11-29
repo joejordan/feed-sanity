@@ -1,3 +1,4 @@
+import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
 import type { Store } from './storage';
 import type { ThemeDocumentV1, ThemeLibraryClient, ThemeUrlFetcher } from './theming';
@@ -81,6 +82,12 @@ export interface Platform {
    * files from CORS-enabled hosts.
    */
   fetchThemeUrl?: ThemeUrlFetcher;
+  /**
+   * Creates the Sites panel's view of host grants for sites that ask for their
+   * hosts at runtime. Absent in the userscript and in builds with no such site,
+   * where every site has access.
+   */
+  createSiteAccess?: () => SiteAccessClient;
   /**
    * Puts the page-world side of the bridge, `startPageWorld` in
    * `src/page-world.ts`, in the page, where it runs with the page's own

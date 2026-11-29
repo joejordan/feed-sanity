@@ -3,7 +3,8 @@
 // loads `.output/firefox-mv2`, and verifies manifest metadata, MAIN-world
 // PageBridge & Network Tap (fetch + XHR), Shadow DOM adoptedStyleSheets across
 // Gecko Xray wrappers, slim Firefox scrollbars + stable gutter, experimental
-// site gating, and zero extension console errors.
+// site gating, the runtime host grant for optional sites through the real
+// settings page (with Firefox's prompt turned off), and zero extension console errors.
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -17,6 +18,10 @@ const EXT_DIR = path.join(ROOT_DIR, '.output', 'firefox-mv2');
 const GECKO_ID = 'feed-sanity@burgtech.com';
 const GECKO_MIN_VERSION = '140.0';
 const GECKO_ANDROID_MIN_VERSION = '142.0';
+// Fixed in the profile (`extensions.webextensions.uuids`) so the test can find the
+// settings page by its moz-extension:// address.
+const EXTENSION_UUID = '5e2c9d3a-7b1f-4c6e-9a8d-0f4b2e6c1a73';
+const SETTINGS_ORIGIN = `moz-extension://${EXTENSION_UUID}/`;
 const BIDI_TIMEOUT_MS = 20_000;
 
 function findFirefoxBinary() {
@@ -67,7 +72,12 @@ function startBiDiFirefox(firefoxBin, profileDir) {
         profileDir,
         '--remote-debugging-port=0',
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MOZ_NO_REMOTE: '1' } },
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // System access lets BiDi script the extension's own settings page, where the
+        // optional-site grant is tested. The browser and its profile are thrown away.
+        env: { ...process.env, MOZ_NO_REMOTE: '1', MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
+      },
     );
     let stderr = '';
     const cleanup = () => {
@@ -408,8 +418,18 @@ function assertManifest() {
       manifest.permissions.includes('storage') &&
       manifest.permissions.includes('scripting') &&
       manifest.permissions.includes('https://*.facebook.com/*') &&
-      manifest.permissions.includes('https://mail.google.com/*'),
-    'Firefox MV2 permissions must include storage, scripting, and supported site host patterns',
+      manifest.permissions.includes('https://x.com/*'),
+    'Firefox MV2 permissions must include storage, scripting, and the required site host patterns',
+  );
+  // Optional sites ask for their hosts at runtime, so installing asks for neither.
+  for (const host of ['https://www.reddit.com/*', 'https://mail.google.com/*']) {
+    assert.equal(manifest.permissions.includes(host), false, `${host} must not be install-time`);
+    assert.ok(manifest.optional_permissions?.includes(host), `${host} must be optional`);
+  }
+  assert.equal(
+    manifest.content_scripts.some((script) => script.js.some((file) => /reddit|gmail/.test(file))),
+    false,
+    'Optional sites must not declare manifest content scripts',
   );
   assert.ok(manifest.icons && Object.keys(manifest.icons).length > 0, 'Manifest icons must be set');
   const defaultIcon = manifest.browser_action?.default_icon;
@@ -536,8 +556,17 @@ async function checkFacebook(bidi, tab) {
     await wait(150);
     const afterBox = fbBtn?.getBoundingClientRect();
     root.querySelector('button[aria-label="Enable Reddit"]')?.click();
-    await wait(200);
-    const redditEnabled = Boolean(root.querySelector('button[aria-label="Disable Reddit"]'));
+    const redditEnabled = Boolean(
+      await waitFor(() => root.querySelector('button[aria-label="Disable Reddit"]')),
+    );
+    // Content scripts cannot prompt: the row asks for the grant on the settings page.
+    const redditNeedsAccess = Boolean(
+      await waitFor(() =>
+        root.querySelector(
+          'button[aria-label="Open Feed Sanity settings to grant access to Reddit"]',
+        ),
+      ),
+    );
 
     const siteToggle = root.querySelector('input[aria-label="Enable Feed Sanity on Facebook"]');
     const statusEl = root.querySelector('.site-status');
@@ -573,6 +602,7 @@ async function checkFacebook(bidi, tab) {
       gutterShiftX: beforeBox && afterBox ? Math.abs(afterBox.x - beforeBox.x) : -1,
       hadRedditBefore,
       redditEnabled,
+      redditNeedsAccess,
       pausedText,
       activeH,
       pausedH,
@@ -601,6 +631,7 @@ async function checkFacebook(bidi, tab) {
   assert.ok(fb.gutterShiftX >= 0 && fb.gutterShiftX <= 0.5, `Gutter shifted ${fb.gutterShiftX}px`);
   assert.equal(fb.hadRedditBefore, false);
   assert.equal(fb.redditEnabled, true);
+  assert.equal(fb.redditNeedsAccess, true, 'Reddit should show it needs access before a grant');
   assert.equal(fb.pausedText, 'Paused here');
   assert.ok(Math.abs(fb.activeH - fb.pausedH) < 1, 'Paused status should stay single-line');
   assert.equal(fb.bridgeConnected, true, 'Facebook world:"MAIN" PageBridge must connect');
@@ -715,6 +746,136 @@ async function checkX(bidi, tab) {
   assert.notEqual(x.cardBg, 'rgb(11, 20, 22)', 'Shadow card background should be themed');
 }
 
+/** Searches `document` and its open shadow roots for `selector`, inside the page. */
+const DEEP_QUERY = `
+  const deepQuery = (root, selector) => {
+    const found = root.querySelector(selector);
+    if (found) return found;
+    for (const el of root.querySelectorAll('*')) {
+      const inner = el.shadowRoot && deepQuery(el.shadowRoot, selector);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (fn, timeoutMs = 6000) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      const val = fn();
+      if (val) return val;
+      await wait(50);
+    }
+    return fn();
+  };
+`;
+
+/**
+ * Reddit is on in settings but its hosts are not granted, so nothing runs on an
+ * open Reddit tab. Granting from the settings page, with a real click, starts it
+ * in that tab without a reload (`permissions.onAdded` registers Reddit's scripts
+ * and attaches open tabs).
+ */
+async function checkRedditGrant(bidi, tab) {
+  await navigate(bidi, tab, 'https://www.reddit.com/', 1400);
+  const before = await bidi.evalIn(
+    tab,
+    `return {
+      ui: document.querySelectorAll('feed-sanity-ui').length,
+      adHidden: document.getElementById('reddit-ad')?.hasAttribute('data-feed-sanity-hidden'),
+    };`,
+  );
+  assert.equal(before.ui, 0, 'Reddit should not run before its hosts are granted');
+  assert.equal(before.adHidden, false, 'Reddit should not filter before its hosts are granted');
+
+  // BiDi may not navigate to an extension page, so open it as a user would: from
+  // the in-page Sites panel on Facebook, which asks the background to open it.
+  const { context: facebook } = await bidi.send('browsingContext.create', { type: 'tab' });
+  await navigate(bidi, facebook, 'https://www.facebook.com/settings/?tab=dark_mode_category', 1400);
+  const opened = await bidi.evalIn(
+    facebook,
+    `${DEEP_QUERY}
+    const noticeBtn = await waitFor(() => {
+      for (const h of document.querySelectorAll('feed-sanity-ui')) {
+        const btn = [...(h.shadowRoot?.querySelectorAll('button') ?? [])].find((b) =>
+          /Appearance|Feed Sanity/i.test(b.textContent ?? ''),
+        );
+        if (btn) return btn;
+      }
+      return null;
+    });
+    noticeBtn?.click();
+    const root = await waitFor(() =>
+      [...document.querySelectorAll('feed-sanity-ui')].find((h) => h.shadowRoot?.querySelector('dialog'))
+        ?.shadowRoot,
+    );
+    if (!root) return 'no dialog; notice=' + Boolean(noticeBtn) + '; hosts=' + document.querySelectorAll('feed-sanity-ui').length;
+    [...root.querySelectorAll('button.section')].find((b) => b.textContent?.includes('Sites'))?.click();
+    const open = await waitFor(() =>
+      root.querySelector('button[aria-label="Open Feed Sanity settings to grant access to Reddit"]'),
+    );
+    open?.click();
+    return open ? true : 'no button: ' + (root.querySelector('.sites-panel')?.textContent ?? 'no panel').slice(0, 600);`,
+  );
+  assert.equal(opened, true, 'The in-page Sites panel should offer to open settings for Reddit');
+  let settings;
+  for (let i = 0; i < 100 && !settings; i++) {
+    const { contexts } = await bidi.send('browsingContext.getTree', { maxDepth: 0 });
+    settings = contexts.find((entry) => entry.url.startsWith(SETTINGS_ORIGIN))?.context;
+    if (!settings) {
+      await sleep(100);
+    }
+  }
+  assert.ok(settings, 'Open settings should open the settings page');
+  await sleep(1200);
+  const box = await bidi.evalIn(
+    settings,
+    `${DEEP_QUERY}
+    const btn = await waitFor(() => deepQuery(document, 'button[aria-label="Grant access to Reddit"]'));
+    if (!btn) return null;
+    btn.scrollIntoView({ block: 'center' });
+    await wait(100);
+    const r = btn.getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };`,
+  );
+  assert.ok(box, 'Settings should offer Grant access for Reddit');
+  // `permissions.request` needs real user input, which `input.performActions` gives.
+  await bidi.send('input.performActions', {
+    context: settings,
+    actions: [
+      {
+        type: 'pointer',
+        id: 'mouse',
+        parameters: { pointerType: 'mouse' },
+        actions: [
+          { type: 'pointerMove', x: box.x, y: box.y },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      },
+    ],
+  });
+  const granted = await bidi.evalIn(
+    settings,
+    `${DEEP_QUERY}
+    return Boolean(await waitFor(() =>
+      !deepQuery(document, 'button[aria-label="Grant access to Reddit"]') &&
+      !/Needs access/.test(deepQuery(document, '.sites-panel')?.textContent ?? 'Needs access'),
+    ));`,
+  );
+  assert.equal(granted, true, 'Granting from settings should clear Needs access');
+  await bidi.send('browsingContext.close', { context: settings });
+  await bidi.send('browsingContext.close', { context: facebook });
+
+  const after = await bidi.evalIn(
+    tab,
+    `${DEEP_QUERY}
+    return (await waitFor(
+      () => document.getElementById('reddit-ad')?.getAttribute('data-feed-sanity-hidden') ?? null,
+    )) ?? null;`,
+  );
+  assert.equal(after, 'none', 'A granted Reddit should start in the open tab without a reload');
+}
+
 async function checkRedditEnabled(bidi, tab) {
   await navigate(bidi, tab, 'https://www.reddit.com/', 1400);
   const reddit = await bidi.evalIn(
@@ -766,6 +927,11 @@ async function main() {
         'user_pref("browser.shell.checkDefaultBrowser", false);',
         'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
         'user_pref("webgl.force-enabled", true);',
+        // Grants optional permissions without the doorhanger, which BiDi cannot press.
+        'user_pref("extensions.webextOptionalPermissionPrompts", false);',
+        `user_pref("extensions.webextensions.uuids", ${JSON.stringify(
+          JSON.stringify({ [GECKO_ID]: EXTENSION_UUID }),
+        )});`,
       ].join('\n'),
     );
 
@@ -832,6 +998,7 @@ async function main() {
     await checkRedditDisabledByDefault(bidi, tab);
     await checkFacebook(bidi, tab);
     await checkX(bidi, tab);
+    await checkRedditGrant(bidi, tab);
     await checkRedditEnabled(bidi, tab);
 
     const errors = bidi.logs.filter((entry) => entry.level === 'error');
@@ -849,7 +1016,12 @@ async function main() {
       proc.kill();
       await waitForExit(proc);
     }
-    fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (error) {
+      // Firefox can hold the profile a little longer on Windows. Do not let that hide the result.
+      console.warn(`Could not remove the Firefox profile ${profileDir}: ${error.message}`);
+    }
   }
 }
 

@@ -1,14 +1,17 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { ToolbarButton } from '../platform/badge';
+import { createLogger } from '../core/log';
 import { fetchThemeTextFromUrl } from '../core/theming/url-import';
 import { attachExistingTabs, attachTabListener } from '../platform/auto-attach';
 import { badgeListener } from '../platform/badge';
 import { PING_RUNTIME, parseFetchThemeUrlMessage } from '../platform/messages';
+import { syncOptionalSiteScripts } from '../platform/optional-sites';
 import {
   ensureSafariPageWorldScripts,
   safariPageWorldListener,
 } from '../platform/safari-page-world';
+import { SITE_SETTINGS_PATH, siteAccessListener } from '../platform/site-access';
 
 const BOOT_ATTACH_SESSION_KEY = 'feed-sanity/boot-attached';
 
@@ -66,12 +69,37 @@ export default defineBackground(() => {
   // extension installs, updates, reloads, starts up, or receives host permissions.
   if (browser.scripting && browser.tabs) {
     const autoAttachApi = { tabs: browser.tabs, scripting: browser.scripting };
+    const { permissions } = browser;
+    const optionalSitesLog = createLogger('optional-sites');
+    // Optional sites (`access: 'optional'`) have no manifest content scripts:
+    // register the granted ones before sweeping tabs so new loads get them too.
+    // `HAS_OPTIONAL_SITES` is a build constant, so builds without one drop this code.
+    const syncOptionalSites = (): Promise<void> =>
+      import.meta.env.HAS_OPTIONAL_SITES && permissions
+        ? syncOptionalSiteScripts({ permissions, scripting: browser.scripting }).catch(
+            (error: unknown) => optionalSitesLog.error('could not register optional sites', error),
+          )
+        : Promise.resolve();
     const syncOpenTabs = (): void => {
-      void attachExistingTabs(autoAttachApi).catch(() => undefined);
+      void syncOptionalSites()
+        .then(() => attachExistingTabs(autoAttachApi))
+        .catch(() => undefined);
     };
     browser.runtime.onInstalled.addListener(syncOpenTabs);
     browser.runtime.onStartup.addListener(syncOpenTabs);
-    browser.permissions?.onAdded?.addListener(syncOpenTabs);
+    permissions?.onAdded?.addListener(syncOpenTabs);
+    if (import.meta.env.HAS_OPTIONAL_SITES && permissions) {
+      permissions.onRemoved?.addListener(() => void syncOptionalSites());
+      // The in-page Sites panel asks here which sites still need their hosts,
+      // and opens the settings page, where the browser can prompt for them.
+      browser.runtime.onMessage.addListener(
+        siteAccessListener({
+          permissions,
+          openSettings: () =>
+            browser.tabs.create({ url: browser.runtime.getURL(SITE_SETTINGS_PATH) }),
+        }),
+      );
+    }
     browser.runtime.onMessage.addListener(
       attachTabListener(autoAttachApi, { ownOrigin: browser.runtime.getURL('') }),
     );

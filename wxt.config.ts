@@ -8,7 +8,7 @@ import {
   NAME,
   OPTIONS_TITLE,
 } from './project';
-import { ALL_SITE_HOST_PERMISSIONS as SITE_HOST_PERMISSIONS } from './src/sites/manifest';
+import { splitSiteHostPermissions, withoutOptionalSiteScripts } from './src/sites/manifest';
 
 const MANIFEST_ICONS = {
   ...ACTIVE_ICON_PATHS,
@@ -26,10 +26,23 @@ export default defineConfig({
   // Every import is written out, so the linter and the type checker see
   // the same names as the bundler.
   imports: false,
-  vite: () => ({ resolve: { alias: PREACT_ALIAS } }),
+  vite: ({ browser }) => ({
+    resolve: { alias: PREACT_ALIAS },
+    // Lets the background drop the optional-site registration code (see
+    // `src/platform/optional-sites.ts`) from builds where no site is optional.
+    define: {
+      'import.meta.env.HAS_OPTIONAL_SITES': JSON.stringify(
+        splitSiteHostPermissions(browser).optional.length > 0,
+      ),
+    },
+  }),
   manifest: ({ browser, manifestVersion }) => {
     const firefox = browser === 'firefox';
     const safari = browser === 'safari';
+    // Optional sites' hosts (the experimental ones) are requested at runtime, when the
+    // user turns the site on, so they stay out of the install warning, and adding one
+    // in an update does not make Chrome disable the extension until users accept it.
+    const hosts = splitSiteHostPermissions(browser);
     const toolbarAction = {
       default_title: OPTIONS_TITLE,
       default_icon: firefox ? FIREFOX_TOOLBAR_ICON : ACTIVE_ICON_PATHS,
@@ -40,9 +53,13 @@ export default defineConfig({
       description: DESCRIPTION,
       permissions:
         manifestVersion === 2
-          ? ['storage', 'scripting', ...SITE_HOST_PERMISSIONS]
+          ? ['storage', 'scripting', ...hosts.required]
           : ['storage', 'scripting'],
-      ...(manifestVersion === 3 && { host_permissions: SITE_HOST_PERMISSIONS }),
+      ...(manifestVersion === 3 && { host_permissions: hosts.required }),
+      ...(hosts.optional.length > 0 &&
+        (manifestVersion === 2
+          ? { optional_permissions: hosts.optional }
+          : { optional_host_permissions: hosts.optional })),
       icons: MANIFEST_ICONS,
       // Fallback toolbar title and icon; clicking opens `src/entrypoints/popup/index.html`.
       // Firefox MV2 reads `browser_action` and scales the small-cut SVG across arbitrary HiDPI factors.
@@ -89,6 +106,20 @@ export default defineConfig({
       }
     },
     'build:manifestGenerated': (wxt, manifest) => {
+      const optionalHosts = new Set(splitSiteHostPermissions(wxt.config.browser).optional);
+      if (optionalHosts.size > 0) {
+        // Keep optional sites out of install-time access: WXT lists every content
+        // script in `content_scripts`, and in dev mode adds their matches to
+        // `host_permissions`. The background registers them once granted.
+        if (manifest.content_scripts) {
+          manifest.content_scripts = withoutOptionalSiteScripts(manifest.content_scripts);
+        }
+        if (manifest.host_permissions) {
+          manifest.host_permissions = manifest.host_permissions.filter(
+            (host: string) => !optionalHosts.has(host),
+          );
+        }
+      }
       if (wxt.config.browser !== 'safari' || !manifest.content_scripts) {
         return;
       }

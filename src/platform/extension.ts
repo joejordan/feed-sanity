@@ -13,6 +13,7 @@ import {
   THEME_PREVIEW_PORT,
 } from './messages';
 import { requestSafariPageWorld } from './safari-page-world';
+import { createMessagedSiteAccess, RUNTIME_GRANT_SITES } from './site-access';
 
 const BUILDS: Record<string, string> = {
   firefox: 'Firefox extension',
@@ -206,6 +207,13 @@ export const extensionPlatform: Platform = {
       };
     }
   },
+  // Content scripts have no permissions API, so the background reads the grants.
+  ...(RUNTIME_GRANT_SITES.length > 0 && {
+    createSiteAccess: () =>
+      createMessagedSiteAccess((message) =>
+        Promise.resolve().then(() => browser.runtime.sendMessage(message)),
+      ),
+  }),
   // Chrome and Firefox register each site's `*-page-world.content.ts` with
   // `world: 'MAIN'` in the manifest. Safari uses dynamic `registerContentScripts`
   // at `document_start`, with this on-demand `executeScript` fallback for
