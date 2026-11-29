@@ -39,6 +39,7 @@ import {
   updateThemeEngineParams,
   updateThemeTypography,
 } from '../../core/theming';
+import { isPlainHttpsUrl } from '../../core/urls';
 import { CUSTOM_STYLESHEET_URL_KEY } from '../../features/custom-stylesheet/model';
 import { definePanel } from '../options-dialog/panel';
 import {
@@ -222,6 +223,12 @@ function AppearancePanelView({
       return;
     }
     const nextUrl = raw.trim();
+    // The stylesheet feature loads only plain https: addresses; say so rather than
+    // save one that would silently never load.
+    if (nextUrl && !isPlainHttpsUrl(nextUrl)) {
+      notify?.('Custom stylesheet needs an https:// address.');
+      return;
+    }
     if (nextUrl === savedStylesheetUrl) {
       setStylesheetDraft(nextUrl);
       return;
@@ -954,7 +961,7 @@ export function appearancePanel(
         id: 'creative-studio',
         title: 'Creative Studio (Backgrounds, Glass, Prism & Click FX)',
         description:
-          'Add Luminous Tide glowing surf, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Matrix Rain, Vice City sunset, Aurora, Silk, Prism sheen, and click effects.',
+          'Add Luminous Tide glowing surf, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Digital Rain, Neon Horizon sunset, Aurora, Silk, Prism sheen, and click effects.',
         keywords: [
           'luminous tide',
           'ocean',
@@ -983,9 +990,8 @@ export function appearancePanel(
           'shader',
           'prism',
           'supernova',
-          'matrix',
-          'gta',
-          'vice',
+          'digital rain',
+          'neon horizon',
           'rain',
           'aurora',
           'silk',

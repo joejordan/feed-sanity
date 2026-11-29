@@ -263,8 +263,8 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
   },
   {
     id: 'cyber-neon',
-    name: 'Cyberpunk Neon',
-    description: 'Night-city indigo with laser cyan highlights and electric magenta edge glow.',
+    name: 'Cyber Neon',
+    description: 'Late-night indigo with laser cyan highlights and electric magenta edge glow.',
     palette: {
       colorScheme: 'dark',
       background: '#060913',

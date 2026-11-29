@@ -146,7 +146,7 @@ describe('QuickPopup', () => {
 
     renderXPopup(store);
 
-    await vi.waitFor(() => expect(screen.getByText('Enter the Matrix')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.getByText('Phosphor Rain')).toBeTruthy());
 
     // Pausing background motion flips effects.backdrop.paused without losing the vibe.
     await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
@@ -154,7 +154,7 @@ describe('QuickPopup', () => {
       expect((await readSavedXTheme(store)).effects?.backdrop?.paused).toBe(true);
     });
 
-    // Picking a light Quick Theme clears Studio effects AND resets Enter the Matrix's mono font.
+    // Picking a light Quick Theme clears Studio effects AND resets Phosphor Rain's mono font.
     await userEvent.click(screen.getByRole('button', { name: 'Warm Paper theme' }));
     await vi.waitFor(async () => {
       const saved = await readSavedXTheme(store);
@@ -422,7 +422,7 @@ describe('QuickPopup', () => {
 
     // Pausing motion keeps the backdrop name visible alongside Paused status.
     await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
-    await vi.waitFor(() => expect(screen.getByText('Matrix Rain · Paused')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.getByText('Digital Rain · Paused')).toBeTruthy());
 
     // Polarity flip toggles dark -> light with full Undo support.
     await userEvent.click(screen.getByRole('button', { name: 'Switch to light palette' }));

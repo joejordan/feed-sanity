@@ -375,7 +375,7 @@ describe('appearancePanel & initSiteTheme', () => {
     expect(screen.queryByText(/no unhealed contrast or surface issues found/)).toBeNull();
   });
 
-  it('applies Studio Vibes (Enter the Matrix, Vice City VI), exposes Matrix Rain tuners, and resets effects cleanly', async () => {
+  it('applies Studio Vibes (Phosphor Rain, Neon Coast), exposes Digital Rain tuners, and resets effects cleanly', async () => {
     const store = inMemoryStore();
     const options = new Options(store, 'test/options');
     await options.load();
@@ -393,10 +393,10 @@ describe('appearancePanel & initSiteTheme', () => {
     expect(screen.queryByText(/Studio Vibes/i)).toBeNull();
     expect(screen.queryByText(/Live preview/i)).toBeNull();
 
-    // One-click Enter the Matrix live theme applies Hacker Terminal + Matrix Digital Rain + Glass + Glyphs.
-    await userEvent.click(screen.getByRole('button', { name: /Enter the Matrix/i }));
+    // One-click Phosphor Rain live theme applies Hacker Terminal + Digital Rain + Glass + Glyphs.
+    await userEvent.click(screen.getByRole('button', { name: /Phosphor Rain/i }));
     await vi.waitFor(() => {
-      expect(screen.getByText('Enter the Matrix theme applied')).toBeTruthy();
+      expect(screen.getByText('Phosphor Rain theme applied')).toBeTruthy();
       expect(saved.get().id).toBe('enter-the-matrix');
       expect(saved.get().typography?.preset).toBe('mono');
       expect(saved.get().effects?.backdrop?.id).toBe('digital-rain');
@@ -405,7 +405,7 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().effects?.click?.id).toBe('matrix-burst');
     });
 
-    // Matrix Rain tuner controls (including Rain intro & Custom glyphs) appear automatically and save live.
+    // Digital Rain tuner controls (including Rain intro & Custom glyphs) appear automatically and save live.
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Glyph charset' }), 'hex');
     await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.charset).toBe('hex'));
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Rain intro' }), 'filled');
@@ -426,8 +426,8 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().typography).toBeUndefined();
     });
 
-    // Switching to Vice City VI vibe activates GTA VI Vice Horizon + Gradient + Sparks.
-    await userEvent.click(screen.getByRole('button', { name: /Vice City VI/i }));
+    // Switching to Neon Coast vibe activates Neon Horizon + Gradient + Sparks.
+    await userEvent.click(screen.getByRole('button', { name: /Neon Coast/i }));
     await vi.waitFor(() => {
       expect(saved.get().id).toBe('vice-city-vi');
       expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon');
@@ -882,8 +882,8 @@ describe('appearancePanel & initSiteTheme', () => {
       render(<OptionsDialog options={options} panels={[panel]} onClose={onDialogClose} />);
       await userEvent.click(screen.getByRole('button', { name: 'Appearance' }));
 
-      // Apply Enter the Matrix vibe and save it to My Themes with a custom name.
-      await userEvent.click(screen.getByRole('button', { name: /Enter the Matrix/i }));
+      // Apply Phosphor Rain vibe and save it to My Themes with a custom name.
+      await userEvent.click(screen.getByRole('button', { name: /Phosphor Rain/i }));
       await vi.waitFor(() => expect(saved.get().id).toBe('enter-the-matrix'));
 
       await userEvent.click(screen.getByRole('button', { name: 'Save current' }));
@@ -896,7 +896,7 @@ describe('appearancePanel & initSiteTheme', () => {
       const matrixCardBtn = await screen.findByRole('button', { name: /^Night Matrix/i });
       expect(matrixCardBtn).toBeTruthy();
       // Redesigned card renders human-readable backdrop name (not raw slug) and palette stage vars.
-      expect(within(matrixCardBtn).getByText('Matrix Rain')).toBeTruthy();
+      expect(within(matrixCardBtn).getByText('Digital Rain')).toBeTruthy();
       expect(within(matrixCardBtn).getByText('Dark · Glass · Glyphs')).toBeTruthy();
       const stageEl = matrixCardBtn.querySelector<HTMLElement>('.theme-library-stage');
       expect(stageEl?.style.getPropertyValue('--stage-bg')).toMatch(/^#[0-9a-f]{6}$/i);
@@ -1215,8 +1215,8 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().chrome?.ambientGlow?.enabled).toBe(true);
     });
 
-    // Selecting Vice City VI automatically renders Vice Horizon's declarative plugin controls.
-    await userEvent.click(screen.getByRole('button', { name: /Vice City VI/i }));
+    // Selecting Neon Coast automatically renders Neon Horizon's declarative plugin controls.
+    await userEvent.click(screen.getByRole('button', { name: /Neon Coast/i }));
     await vi.waitFor(() => expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon'));
     const palmsSwitch = screen.getByRole('checkbox', { name: 'Palm silhouettes' });
     await userEvent.click(palmsSwitch);

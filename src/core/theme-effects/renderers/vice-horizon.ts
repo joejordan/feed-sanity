@@ -1,4 +1,4 @@
-// Vice Horizon: a GTA VI-inspired Vice City dusk. Layered twilight sky with
+// Neon Horizon: a retro coastal dusk. Layered twilight sky with
 // lit tropical cloud banks, a retro sliced sunset disc with horizon bloom, a
 // hazy Art Deco skyline with window glints and neon trim, a shimmering ocean
 // with perspective-compressed reflections, palms framing only the outer

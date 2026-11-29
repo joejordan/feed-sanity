@@ -274,14 +274,14 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
   },
   {
     id: 'digital-rain',
-    name: 'Matrix Rain',
+    name: 'Digital Rain',
     tagline: 'Interactive falling glyphs & cascades',
     preview: 'linear-gradient(180deg, #031508 0%, #0a3d1c 55%, #1fdf64 100%)',
   },
   {
     id: 'vice-horizon',
-    name: 'Vice Horizon',
-    tagline: 'GTA VI dusk, Deco skyline, ocean & palms',
+    name: 'Neon Horizon',
+    tagline: 'Retro dusk, Deco skyline, ocean & palms',
     preview:
       'radial-gradient(circle at 50% 62%, #ffd056 0 16%, transparent 17%), linear-gradient(180deg, #1f0e45 0%, #5a1a62 38%, #f0625a 60%, #ffa24f 66%, #3a1252 67%, #080411 100%)',
   },
@@ -518,7 +518,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
   },
   {
     id: 'enter-the-matrix',
-    name: 'Enter the Matrix',
+    name: 'Phosphor Rain',
     tagline: 'Phosphor rain, frosted glass & glyph bursts',
     preset: 'terminal-phosphor',
     font: 'mono',
@@ -542,7 +542,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
   },
   {
     id: 'vice-city-vi',
-    name: 'Vice City VI',
+    name: 'Neon Coast',
     tagline: 'Sliced sunset, Deco skyline, palms & sparks',
     preset: 'sunset-vapor',
     swatch: 'linear-gradient(135deg, #1f0e45 0%, #b3306c 45%, #ff6b4a 75%, #ffc46b 100%)',
@@ -595,7 +595,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
   },
   {
     id: 'night-city',
-    name: 'Night City Grid',
+    name: 'Midnight Grid',
     tagline: 'Outrun horizon grid, neon rims & ripples',
     preset: 'cyber-neon',
     swatch: 'linear-gradient(135deg, #060913 0%, #00f0ff 50%, #ff2a85 100%)',

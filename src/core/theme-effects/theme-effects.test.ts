@@ -415,7 +415,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     );
   });
 
-  it('resolves Studio Vibes (Enter the Matrix & Vice City VI) and compiles backdrop reveal + surface finishes', () => {
+  it('resolves Studio Vibes (Phosphor Rain & Neon Coast) and compiles backdrop reveal + surface finishes', () => {
     const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
     const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
     expect(matrixVibe).toBeDefined();
@@ -909,7 +909,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     fx.setEffect('none', null);
     expect(removeSpy).toHaveBeenCalledWith('pointerdown', expect.any(Function), { capture: true });
 
-    // Glyphs alongside Matrix Rain: margins cascade the rain without spraying particles.
+    // Glyphs alongside Digital Rain: margins cascade the rain without spraying particles.
     fx.setEffect('matrix-burst', null, { cascade: true });
     fire(postText, 'click');
     expect(bursts.length).toBe(1);
@@ -956,7 +956,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     // No particles for margin clicks; only the rain reacts.
     expect(clickParticles()).toBe(0);
 
-    // Sparks over Matrix Rain stay gated: margins never cascade.
+    // Sparks over Digital Rain stay gated: margins never cascade.
     layer.sync(
       { ...DEFAULT_THEME_EFFECTS, backdrop: 'digital-rain', click: 'spark' },
       null,

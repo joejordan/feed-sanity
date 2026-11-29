@@ -1,4 +1,4 @@
-// Pluggable live backdrop registry: Matrix Digital Rain, Vice City VI Horizon,
+// Pluggable live backdrop registry: Digital Rain, Neon Horizon,
 // Aurora, Silk, Constellations, Cyber Grid, Prism Beams, Dot Spotlight,
 // Jungle Canopy, and Coral Shoreline.
 //
@@ -42,7 +42,7 @@ export interface BackdropPlugin {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Matrix Digital Rain (`@ignitesoftware/digital-rain` engine)                */
+/* Digital Rain (`@ignitesoftware/digital-rain` engine)                       */
 /* -------------------------------------------------------------------------- */
 
 function buildDigitalRainOptions(ctx: BackdropContext): DigitalRainOptions {

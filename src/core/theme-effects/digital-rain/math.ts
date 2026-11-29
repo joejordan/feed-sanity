@@ -1,5 +1,5 @@
 // Adapted from `@ignitesoftware/digital-rain` (Joe Jordan / Ignite Software).
-// Pure math and seeded PRNG utilities for the Matrix Digital Rain backdrop engine.
+// Pure math and seeded PRNG utilities for the Digital Rain backdrop engine.
 
 export type RandomSource = () => number;
 

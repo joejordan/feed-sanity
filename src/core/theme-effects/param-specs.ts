@@ -143,7 +143,7 @@ export const DIGITAL_RAIN_PARAM_SPECS: readonly EffectParamSpec[] = [
     options: RAIN_LOOK_NAMES,
     optionLabels: {
       theme: 'Match active theme',
-      phosphor: 'Matrix Phosphor',
+      phosphor: 'Green Phosphor',
       ultraviolet: 'Ultraviolet',
       ember: 'Solar Ember',
       glacier: 'Arctic Glacier',
@@ -158,7 +158,7 @@ export const DIGITAL_RAIN_PARAM_SPECS: readonly EffectParamSpec[] = [
     label: 'Glyph charset',
     options: RAIN_CHARSET_NAMES,
     optionLabels: {
-      matrix: 'Classic Matrix (Katakana + Digits)',
+      matrix: 'Classic Rain (Katakana + Digits)',
       katakana: 'Half-width Katakana',
       binary: 'Binary (0 / 1)',
       decimal: 'Decimal (0–9)',

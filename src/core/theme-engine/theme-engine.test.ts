@@ -808,7 +808,7 @@ describe('Theme Engine: Coalesced Backdrop Graph & Full Flagship ThemeSpec Compi
       format: THEME_SPEC_FORMAT,
       schemaVersion: THEME_SPEC_VERSION,
       id: 'enter-the-matrix',
-      meta: { name: 'Enter the Matrix' },
+      meta: { name: 'Phosphor Rain' },
       palette: 'midnight',
       typography: { preset: 'mono' },
       params: [

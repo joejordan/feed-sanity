@@ -1,5 +1,5 @@
 // Adapted from `@ignitesoftware/digital-rain` (Joe Jordan / Ignite Software).
-// Glyph charsets and grapheme splitting for Matrix Digital Rain.
+// Glyph charsets and grapheme splitting for Digital Rain.
 
 function codePointRange(first: number, last: number): string {
   return String.fromCodePoint(

@@ -597,7 +597,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
         )
         .toBeCloseTo(1.17, 2);
 
-      // 4. Creative Studio: Enter the Matrix & Vice City VI live backdrops + click effects on X.
+      // 4. Creative Studio: Phosphor Rain & Neon Coast live backdrops + click effects on X.
       // Mount a tall spacer, an X search typeahead popup, and a "For you" dropdown trigger + #layers menu.
       await page.evaluate(() => {
         const root = document.querySelector('#react-root')!;
@@ -648,7 +648,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
       });
 
       const studioDialog = await openAppearance(page);
-      await studioDialog.getByRole('button', { name: /Enter the Matrix/i }).click();
+      await studioDialog.getByRole('button', { name: /Phosphor Rain/i }).click();
 
       // Dialog stays fixed in the viewport even when the underlying page scrolls.
       const dialogRectBefore = await studioDialog.boundingBox();
@@ -666,7 +666,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
       await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'digital-rain');
       await expect(backdrop.locator('canvas')).toBeVisible();
 
-      // Root shell becomes transparent so Matrix Rain shines through the page margins,
+      // Root shell becomes transparent so Digital Rain shines through the page margins,
       // while the X search typeahead popup & its wrapper stay opaque and readable.
       await expect
         .poll(() =>
@@ -684,8 +684,8 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           wrapperBg: expect.not.stringMatching(/^rgba?\(0,\s*0,\s*0,\s*0\)$/),
         });
 
-      // Switch to Vice City VI (GTA VI horizon sunset + neon palms + spark click FX).
-      await studioDialog.getByRole('button', { name: /Vice City VI/i }).click();
+      // Switch to Neon Coast (retro horizon sunset + neon palms + spark click FX).
+      await studioDialog.getByRole('button', { name: /Neon Coast/i }).click();
       await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'vice-horizon');
       await expect(backdrop.locator('canvas')).toBeVisible();
       await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
