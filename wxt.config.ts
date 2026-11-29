@@ -71,7 +71,7 @@ export default defineConfig({
           // Firefox stays on MV2 intentionally so content-script host matches apply
           // automatically on install (MV3 makes host permissions opt-in per site).
           gecko: {
-            id: 'feed-sanity@burgtech.com',
+            id: 'feed-sanity@feed-sanity.com',
             // Matches Firefox 140 ESR, which supports data_collection_permissions,
             // content_scripts[].world: "MAIN", popover="manual", @layer, and scrollbar-gutter.
             strict_min_version: '140.0',

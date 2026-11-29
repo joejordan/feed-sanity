@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXT_DIR = path.join(ROOT_DIR, '.output', 'firefox-mv2');
-const GECKO_ID = 'feed-sanity@burgtech.com';
+const GECKO_ID = 'feed-sanity@feed-sanity.com';
 const GECKO_MIN_VERSION = '140.0';
 const GECKO_ANDROID_MIN_VERSION = '142.0';
 // Fixed in the profile (`extensions.webextensions.uuids`) so the test can find the

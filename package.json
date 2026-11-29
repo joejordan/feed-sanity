@@ -19,6 +19,7 @@
     "safari:update": "node scripts/build-safari-xcode.mjs --sync",
     "build:userscript": "vite build -c vite.userscript.config.ts",
     "zip": "wxt zip -b firefox && wxt zip -b chrome && wxt zip -b safari --mv3",
+    "package": "pnpm zip && pnpm build:userscript",
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
     "format": "biome check --write",

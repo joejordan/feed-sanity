@@ -4,7 +4,7 @@
 // macOS), and optionally registers + opens the built app.
 //
 // Usage:
-//   node scripts/build-safari-xcode.mjs [--sync] [--all-platforms] [--release] [--archive] [--no-sign] [--open] [--skip-build] [--skip-wxt] [--ios-sim]
+//   node scripts/build-safari-xcode.mjs [--sync] [--all-platforms] [--release] [--archive] [--upload] [--no-sign] [--open] [--skip-build] [--skip-wxt] [--ios-sim]
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,7 +20,8 @@ const BUILD_DIR = path.join(XCODE_OUT_DIR, 'build');
 const APP_NAME = 'Feed Sanity';
 // Match `--app-name` casing so `safari-web-extension-converter` keeps the parent
 // app and `.appex` bundle identifiers aligned for Xcode's ValidateEmbeddedBinary.
-const BUNDLE_ID = 'com.burgtech.Feed-Sanity';
+// Permanent once the App Store app record exists: never change it after that.
+const BUNDLE_ID = 'com.feed-sanity.Feed-Sanity';
 
 const MAC_ICON_SOURCE = path.join(ROOT_DIR, 'assets', 'safari', 'macos-app-icon-1024.png');
 const IOS_ICON_SOURCE = path.join(ROOT_DIR, 'assets', 'safari', 'ios-app-icon-1024.png');
@@ -509,6 +510,7 @@ const KNOWN_FLAGS = new Set([
   '--all-platforms',
   '--release',
   '--archive',
+  '--upload',
   '--no-sign',
   '--open',
   '--skip-build',
@@ -528,6 +530,7 @@ function printUsage() {
       '  --all-platforms  Generate universal macOS + iOS Xcode targets',
       '  --release        Build in Release configuration (Automatic signing by default)',
       '  --archive        Build a Release .xcarchive at .output/safari-xcode/Feed Sanity.xcarchive',
+      '  --upload         Archive, then export and upload the macOS app to App Store Connect',
       '  --no-sign        Build unsigned (CODE_SIGNING_ALLOWED=NO)',
       '  --open           Open the built macOS container app after building',
       '  --skip-build     Generate the Xcode project without running xcodebuild',
@@ -538,6 +541,9 @@ function printUsage() {
       'Environment:',
       '  SAFARI_TEAM_ID        Override Apple Development Team ID (otherwise auto-detected)',
       '  SAFARI_SIGN_IDENTITY  Override CODE_SIGN_IDENTITY (e.g. "Developer ID Application")',
+      '  SAFARI_BUILD_NUMBER   CURRENT_PROJECT_VERSION; App Store Connect needs a new one per upload',
+      '  ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID',
+      '                        App Store Connect API key (.p8) for cloud signing and --upload',
     ].join('\n'),
   );
 }
@@ -576,6 +582,64 @@ function resolveSigningArgs({ teamId, release, signIdentity, noSign }) {
   };
 }
 
+/** `xcodebuild` flags that authenticate with an App Store Connect API key, or `null`. */
+function resolveAppStoreKeyArgs() {
+  const keyPath = process.env.ASC_KEY_PATH?.trim();
+  const keyId = process.env.ASC_KEY_ID?.trim();
+  const issuerId = process.env.ASC_ISSUER_ID?.trim();
+  if (!keyPath && !keyId && !issuerId) {
+    return null;
+  }
+  if (!keyPath || !keyId || !issuerId) {
+    throw new Error('Set all of ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID, or none of them.');
+  }
+  return [
+    '-allowProvisioningUpdates',
+    '-authenticationKeyPath',
+    keyPath,
+    '-authenticationKeyID',
+    keyId,
+    '-authenticationKeyIssuerID',
+    issuerId,
+  ];
+}
+
+/** Exports the archive for App Store Connect and uploads it in the same step. */
+function uploadArchive(archivePath, teamId, appStoreKeyArgs) {
+  const exportOptions = path.join(XCODE_OUT_DIR, 'ExportOptions.plist');
+  fs.writeFileSync(
+    exportOptions,
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      '<dict>',
+      '  <key>method</key><string>app-store-connect</string>',
+      '  <key>destination</key><string>upload</string>',
+      '  <key>signingStyle</key><string>automatic</string>',
+      `  <key>teamID</key><string>${teamId}</string>`,
+      '</dict>',
+      '</plist>',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  console.log('Exporting and uploading the archive to App Store Connect...');
+  run('xcodebuild', [
+    '-exportArchive',
+    '-archivePath',
+    archivePath,
+    '-exportOptionsPlist',
+    exportOptions,
+    '-exportPath',
+    path.join(XCODE_OUT_DIR, 'export'),
+    ...appStoreKeyArgs,
+  ]);
+  console.log(
+    'Uploaded. The build appears in App Store Connect once Apple finishes processing it.',
+  );
+}
+
 function main() {
   const rawArgs = process.argv.slice(2);
   if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
@@ -596,7 +660,8 @@ function main() {
   const args = new Set(rawArgs);
   const syncOnly = args.has('--sync');
   const allPlatforms = args.has('--all-platforms');
-  const archive = args.has('--archive');
+  const upload = args.has('--upload');
+  const archive = args.has('--archive') || upload;
   const release = args.has('--release') || archive;
   const configuration = release ? 'Release' : 'Debug';
   const noSign = args.has('--no-sign');
@@ -621,6 +686,17 @@ function main() {
   }
   if (signIdentity && noSign) {
     throw new Error('SAFARI_SIGN_IDENTITY cannot be combined with --no-sign.');
+  }
+  const appStoreKeyArgs = resolveAppStoreKeyArgs();
+  if (upload && (noSign || !appStoreKeyArgs)) {
+    throw new Error('--upload needs signing and ASC_KEY_PATH, ASC_KEY_ID and ASC_ISSUER_ID.');
+  }
+  if (upload && (syncOnly || skipBuild)) {
+    throw new Error('--upload cannot be combined with --sync or --skip-build.');
+  }
+  const buildNumber = process.env.SAFARI_BUILD_NUMBER?.trim();
+  if (buildNumber && !/^\d+(\.\d+){0,2}$/.test(buildNumber)) {
+    throw new Error('SAFARI_BUILD_NUMBER must be up to three dot-separated integers.');
   }
 
   const teamId = noSign ? null : detectAppleDevelopmentTeam();
@@ -683,6 +759,10 @@ function main() {
     '-configuration',
     configuration,
     ...signing.args,
+    ...(buildNumber ? [`CURRENT_PROJECT_VERSION=${buildNumber}`] : []),
+    // With an App Store Connect API key, Xcode fetches cloud-managed certificates and
+    // profiles itself, so CI needs no .p12 or provisioning profile.
+    ...(appStoreKeyArgs ?? []),
   ];
 
   if (archive) {
@@ -690,6 +770,9 @@ function main() {
     console.log(`Archiving macOS app (${macScheme}, ${configuration}, ${signing.label})...`);
     run('xcodebuild', [...macXcodeBaseArgs, '-archivePath', archivePath, 'archive']);
     console.log(`Created Safari archive at ${archivePath}`);
+    if (upload) {
+      uploadArchive(archivePath, teamId, appStoreKeyArgs);
+    }
     return;
   }
 

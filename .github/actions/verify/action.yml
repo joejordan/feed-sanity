@@ -1,14 +1,22 @@
 name: Verify Build & Tests
 description: Install dependencies, run static/unit checks, build & package Chrome/Firefox/Safari/userscript artifacts, lint Firefox AMO & Safari MV3 packages, and run Chromium + Firefox E2E suites.
 
+inputs:
+  cache:
+    description: >-
+      Restore and save the pnpm store cache. Release builds turn this off so a cache
+      written by another workflow run can never reach a published package.
+    default: 'true'
+
 runs:
   using: composite
   steps:
-    - uses: pnpm/action-setup@v6
-    - uses: actions/setup-node@v7
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version: 26
-        cache: pnpm
+        node-version-file: .nvmrc
+        cache: ${{ inputs.cache == 'true' && 'pnpm' || '' }}
+        package-manager-cache: ${{ inputs.cache }}
     - name: Install dependencies
       shell: bash
       run: pnpm install --frozen-lockfile
@@ -17,10 +25,10 @@ runs:
       run: pnpm check
     - name: Build and zip extensions + userscript
       shell: bash
-      # `pnpm zip` runs `wxt zip` for Firefox, Chrome, and Safari (which builds
-      # `.output/firefox-mv2`, `.output/chrome-mv3`, and `.output/safari-mv3`
-      # before zipping), avoiding a redundant double WXT build.
-      run: pnpm zip && pnpm build:userscript
+      # `pnpm run package` is `pnpm zip` (which builds and zips Firefox, Chrome and
+      # Safari in one pass) plus the userscript. The release workflow's rebuild
+      # check runs the same script, so both always produce the same set of files.
+      run: pnpm run package
     - name: Verify Safari MV3 manifest and cross-browser isolation
       shell: bash
       run: pnpm test:safari:manifest
@@ -36,7 +44,7 @@ runs:
       run: pnpm test:e2e:only
     - name: Upload Playwright report and traces on failure
       if: failure() && steps.e2e.outcome == 'failure'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: playwright-report
         path: |
@@ -44,7 +52,7 @@ runs:
           test-results/
         retention-days: 14
     - name: Install Firefox for BiDi smoke test
-      uses: browser-actions/setup-firefox@v1
+      uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
       with:
         firefox-version: latest
     - name: Firefox MV2 BiDi smoke test

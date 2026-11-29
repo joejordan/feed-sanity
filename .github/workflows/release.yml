@@ -1,19 +1,46 @@
 name: Release
 
+# A `v*` tag builds every package, proves it rebuilds byte-for-byte from the sources
+# zip, attests it, and publishes an immutable GitHub Release. Store submission waits
+# for a manual approval on the `stores` environment, which holds every store secret.
+#
+# Manual runs build and test only. With `stores_dry_run`, they also check that every
+# store credential still works, without uploading anything.
+#
+# Versions below 1.0.0 (0.x.y) are the beta channel: a GitHub prerelease, the unlisted
+# Chrome Web Store beta item (CWS_BETA_EXTENSION_ID), and TestFlight. Firefox and Edge
+# get stable versions only. Store version numbers can never be reused, so betas stay
+# on 0.x and the first stable release is 1.0.0.
+
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      stores_dry_run:
+        description: Check store credentials after the build (uploads nothing)
+        type: boolean
+        default: false
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.channel.outputs.channel }}
+    permissions:
+      contents: read
+      # Sigstore signing for the build provenance attestation.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify tag matches package.json version
@@ -25,7 +52,15 @@ jobs:
             echo "Tag v${TAG_VER} does not match package.json version ${PKG_VER}" >&2
             exit 1
           fi
+      - name: Release channel
+        id: channel
+        run: |
+          CHANNEL=$(node -p "require('./package.json').version.startsWith('0.') ? 'beta' : 'stable'")
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "Release channel: $CHANNEL"
       - uses: ./.github/actions/verify
+        with:
+          cache: 'false'
       - name: Stage release artifacts and checksums
         run: |
           mkdir -p release-assets
@@ -35,29 +70,218 @@ jobs:
           cp .output/feed-sanity-*-sources.zip release-assets/
           cp .output/userscript/feed-sanity.user.js release-assets/
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
-          ls -lh release-assets
+          cat release-assets/SHA256SUMS.txt
+      - name: Rebuild from the sources zip and compare
+        # The same check an AMO reviewer runs by hand: a clean build from the
+        # published sources must give the exact bytes we ship. WXT leaves the
+        # Safari-only entrypoints out of the sources zip (it is Firefox's source
+        # package), so Safari is checked against the tag build alone.
+        run: |
+          REBUILD="$RUNNER_TEMP/rebuild"
+          mkdir -p "$REBUILD"
+          unzip -q release-assets/feed-sanity-*-sources.zip -d "$REBUILD"
+          cd "$REBUILD"
+          # The verify step already filled the local pnpm store with these exact packages.
+          pnpm install --frozen-lockfile --offline
+          pnpm run package
+          cd "$GITHUB_WORKSPACE/release-assets"
+          for f in feed-sanity-*-chrome.zip feed-sanity-*-firefox.zip; do
+            cmp "$f" "$REBUILD/.output/$f"
+          done
+          cmp feed-sanity.user.js "$REBUILD/.output/userscript/feed-sanity.user.js"
+          echo "Rebuild from sources matches the release packages byte-for-byte."
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release-assets/SHA256SUMS.txt
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: feed-sanity-release-assets
           path: release-assets/
           retention-days: 30
 
-  publish:
+  github-release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only a tag push publishes; a manual run started from a tag builds and tests only.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: feed-sanity-release-assets
           path: release-assets
       - name: Publish GitHub Release
+        # Draft first, then publish: with immutable releases turned on, assets and
+        # the tag are locked once the release is published, so all of them must be
+        # attached before that.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE_FLAG: ${{ needs.build.outputs.channel == 'beta' && '--prerelease' || '' }}
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -e "s/{{VERSION}}/${VERSION}/g" -e "s/{{TAG}}/${GITHUB_REF_NAME}/g" \
+            docs/release/release-notes-header.md > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" release-assets/* \
+            --draft $PRERELEASE_FLAG \
+            --verify-tag \
             --title "Feed Sanity $GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  stores:
+    needs: [build, github-release]
+    # Runs after a tagged release, or for a credential check from a manual run.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.github-release.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.stores_dry_run))
+    runs-on: ubuntu-latest
+    environment: stores
+    permissions:
+      contents: read
+      # Workload Identity Federation: GitHub's OIDC token buys a short-lived Google
+      # access token, so no long-lived Chrome Web Store key has to be stored.
+      id-token: write
+    env:
+      DRY_RUN_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--dry-run' || '' }}
+      # Betas go to the separate unlisted Chrome item and skip Firefox and Edge.
+      CWS_ITEM: ${{ needs.build.outputs.channel == 'beta' && vars.CWS_BETA_EXTENSION_ID || vars.CWS_EXTENSION_ID }}
+      STABLE: ${{ needs.build.outputs.channel == 'stable' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # Only `wxt submit` (Firefox and Edge) needs npm packages. The Chrome steps use
+      # Node built-ins, so a Chrome-only run installs nothing next to the secrets.
+      - name: Install dependencies
+        if: env.STABLE == 'true' && (vars.AMO_ENABLED == 'true' || vars.EDGE_PRODUCT_ID != '')
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: feed-sanity-release-assets
+          path: release-assets
+      - name: Check downloaded packages against the attested checksums
+        id: checksums
+        working-directory: release-assets
+        run: sha256sum --check SHA256SUMS.txt
+
+      - name: Sign the Chrome package for verified uploads
+        if: env.CWS_ITEM != ''
+        id: chrome-package
+        env:
+          CRX_SIGNING_KEY: ${{ secrets.CRX_SIGNING_KEY }}
+        run: |
+          ZIP="$(ls release-assets/feed-sanity-*-chrome.zip)"
+          if [ -n "$CRX_SIGNING_KEY" ]; then
+            CRX="$RUNNER_TEMP/$(basename "$ZIP" .zip).crx"
+            node scripts/release/pack-crx.mjs "$ZIP" "$CRX"
+            echo "path=$CRX" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::CRX_SIGNING_KEY is not set; uploading the unsigned zip."
+            echo "path=$ZIP" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Authenticate to Google (Workload Identity Federation)
+        if: env.CWS_ITEM != ''
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Chrome Web Store
+        if: env.CWS_ITEM != ''
+        env:
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ env.CWS_ITEM }}
+          CWS_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          # Stable releases are staged until CWS_PUBLISH_IMMEDIATELY is true: the version
+          # is reviewed, then waits for a click on Publish, so all stores can go live
+          # together on launch day. Betas reach testers as soon as review passes.
+          STAGED_FLAG: ${{ env.STABLE == 'true' && vars.CWS_PUBLISH_IMMEDIATELY != 'true' && '--staged' || '' }}
+          PACKAGE: ${{ steps.chrome-package.outputs.path }}
+        run: node scripts/release/chrome-webstore.mjs "$PACKAGE" $STAGED_FLAG $DRY_RUN_FLAG
+
+      - name: Firefox Add-ons
+        # `!cancelled()` lets this run after a failed Chrome upload, but never after a
+        # failed checksum check.
+        if: ${{ !cancelled() && steps.checksums.outcome == 'success' && env.STABLE == 'true' && vars.AMO_ENABLED == 'true' }}
+        env:
+          FIREFOX_EXTENSION_ID: feed-sanity@feed-sanity.com
+          FIREFOX_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          FIREFOX_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          FIREFOX_CHANNEL: listed
+          FIREFOX_AMO_METADATA_FILE: store/firefox/amo-metadata.json
+        run: |
+          pnpm wxt submit $DRY_RUN_FLAG \
+            --firefox-zip release-assets/feed-sanity-*-firefox.zip \
+            --firefox-sources-zip release-assets/feed-sanity-*-sources.zip
+
+      - name: Microsoft Edge Add-ons
+        if: ${{ !cancelled() && steps.checksums.outcome == 'success' && env.STABLE == 'true' && vars.EDGE_PRODUCT_ID != '' }}
+        env:
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: pnpm wxt submit $DRY_RUN_FLAG --edge-zip release-assets/feed-sanity-*-chrome.zip
+
+  safari:
+    needs: github-release
+    if: >-
+      !cancelled() && needs.github-release.result == 'success' && vars.ASC_ENABLED == 'true'
+    runs-on: macos-latest
+    environment: stores
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Xcode wrapper script needs only Node built-ins, so this job installs no
+      # npm packages next to the App Store Connect key.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: feed-sanity-release-assets
+          path: release-assets
+      - name: Use the attested Safari package
+        # Wrap the exact bytes the build job attested instead of building again.
+        run: |
+          (cd release-assets && shasum -a 256 --check SHA256SUMS.txt)
+          rm -rf .output/safari-mv3
+          mkdir -p .output/safari-mv3
+          unzip -q release-assets/feed-sanity-*-safari.zip -d .output/safari-mv3
+      - name: Archive and upload to App Store Connect
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          SAFARI_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          # A re-run keeps run_number, so run_attempt keeps each upload's build number new.
+          SAFARI_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          printf '%s' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+          node scripts/build-safari-xcode.mjs --upload --skip-wxt

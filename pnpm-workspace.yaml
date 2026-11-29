@@ -1,0 +1,11 @@
+# pnpm settings only; this repository has a single package.
+
+# Supply-chain guards. Most malicious npm releases are found and pulled within a day
+# or two, so new versions wait three days before pnpm will resolve them.
+minimumReleaseAge: 4320
+# Refuse a version that was published with weaker provenance than earlier versions
+# of the same package (for example, a token upload after trusted publishing),
+# which is what a hijacked maintainer account usually looks like.
+trustPolicy: no-downgrade
+# Dependencies may not run install scripts unless they are listed here.
+strictDepBuilds: true
