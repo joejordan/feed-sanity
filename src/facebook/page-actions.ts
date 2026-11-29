@@ -2,10 +2,13 @@
 // world, as part of the page-world side of the bridge (see `src/page-world.ts`),
 // so this file imports only small page-world helpers and types.
 
-import type { PageAction, PageActions } from '../core/page-world';
+import type { DisposablePageAction, PageAction, PageActions } from '../core/page-world';
 import type { AnyFunction, Loose, PageLoader } from './module-hook';
+import { createKeepFeedPostsAction, KEEP_FEED_POSTS } from './keep-feed-posts-page';
 import { isObject, observeModules, readModulesMap } from './module-hook';
 import { findContextValue, findMountAnchor, loadModule, resolveDefaultExport } from './react-host';
+
+export type { DisposablePageAction };
 
 /** The action that opens Facebook's native "Create post" composer dialog. */
 export const OPEN_POST_COMPOSER = 'open-post-composer';
@@ -136,8 +139,6 @@ function isPlainHomeLocation(): boolean {
  * live `CometHomeRefreshContext.refreshHandler('MANUAL')` to switch feeds
  * immediately.
  */
-export type DisposablePageAction = PageAction & { readonly dispose: () => void };
-
 export function createSetHomeFeedAction(
   loader: PageLoader = globalThis as PageLoader,
 ): DisposablePageAction {
@@ -262,6 +263,7 @@ export function createSetHomeFeedAction(
 
 /** Every action the page-world side offers. */
 export const PAGE_ACTIONS: PageActions = {
+  [KEEP_FEED_POSTS]: createKeepFeedPostsAction(),
   [OPEN_POST_COMPOSER]: createOpenPostComposerAction(),
   [SET_HOME_FEED]: createSetHomeFeedAction(),
 };

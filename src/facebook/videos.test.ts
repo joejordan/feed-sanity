@@ -102,6 +102,8 @@ describe('Videos', () => {
     expect(added.map((video) => video.surface)).toEqual(['feed', 'reel', 'feed', 'other']);
     history.replaceState({}, '', '/reel/123');
     expect(added[3]?.surface).toBe('reel');
+    history.replaceState({}, '', '/reels/123');
+    expect(added[3]?.surface).toBe('reel');
   });
 
   it('climbs above sibling cover links and classifies shared reels in feed posts as feed videos', async () => {

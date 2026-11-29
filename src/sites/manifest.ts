@@ -115,6 +115,10 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   },
 ];
 
+export const SITE_DISPLAY_NAME_BY_ID: ReadonlyMap<string, string> = /* @__PURE__ */ new Map(
+  SITE_MANIFEST.map((site) => [site.id, site.displayName]),
+);
+
 export const ALL_SITE_HOST_PERMISSIONS: string[] = /* @__PURE__ */ (() =>
   SITE_MANIFEST.flatMap((site) => [...site.matches]))();
 

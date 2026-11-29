@@ -23,6 +23,7 @@ import {
   readLocatorOverrides,
 } from '../../core/locator';
 import { createLogger } from '../../core/log';
+import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { readSiteEnabledHint } from '../../core/site-hint';
 import { isObject } from '../../engines/react';
 import { XFeed } from './feed';
@@ -89,6 +90,12 @@ export function createXPage(
     pinOnSetActive: true,
     onDeactivate: () => {
       stripPromoted = false;
+    },
+    onStatsAdvance: (next, prev) => {
+      const strippedDelta = next.strippedPromoted - prev.strippedPromoted;
+      if (strippedDelta > 0) {
+        getNerdStatsRecorder(data).recordPreRenderAds(strippedDelta);
+      }
     },
     parseStats: (payload) => {
       if (

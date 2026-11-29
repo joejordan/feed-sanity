@@ -29,10 +29,31 @@ describe('placeButton', () => {
     expect(placeButton(VIDEO, [])).toEqual({ left: 8, top: 8, tip: 'below-start' });
   });
 
-  it('takes the top edge when both are as near the corner, as in the reel viewer', () => {
-    // Facebook's 44 pixel button in the reel viewer's corner.
+  it('takes the top edge when both are as near the corner by default, and stacks down the left edge when preferEdge is left', () => {
+    // Facebook's 44 pixel corner button (e.g. expanding volume button on Reels).
     expect(placeButton(VIDEO, [control(108, 58, 44, 44)])).toEqual({
       left: 56,
+      top: 8,
+      tip: 'below-start',
+    });
+    expect(placeButton(VIDEO, [control(108, 58, 44, 44)], { preferEdge: 'left' })).toEqual({
+      left: 8,
+      top: 56,
+      tip: 'below-start',
+    });
+    // Two top-left controls (e.g. Play/Pause + Volume) still stack cleanly down the left edge.
+    expect(
+      placeButton(VIDEO, [control(108, 58, 40, 40), control(152, 58, 40, 40)], {
+        preferEdge: 'left',
+      }),
+    ).toEqual({
+      left: 8,
+      top: 52,
+      tip: 'below-start',
+    });
+    // Falls back to the top edge when the left edge has no room.
+    expect(placeButton(VIDEO, [control(100, 50, 60, 400)], { preferEdge: 'left' })).toEqual({
+      left: 64,
       top: 8,
       tip: 'below-start',
     });

@@ -627,18 +627,27 @@ function extractParsedPaintAndFont(
   return { paint, ...(boxShadow ? { boxShadow } : {}), hasNonIconFont };
 }
 
-function normalizeExtraRootSelectors(rootSelectors: readonly string[] | undefined): string[] {
+function normalizeExtraRootSelectors(rootSelectors: readonly string[] | undefined): {
+  readonly set: Set<string>;
+  readonly key: string;
+} {
+  const set = new Set<string>();
   if (!rootSelectors || rootSelectors.length === 0) {
-    return [];
+    return { set, key: '' };
   }
-  const extra: string[] = [];
   for (const sel of rootSelectors) {
     const trimmed = sel.trim();
     if (trimmed && trimmed !== ':root') {
-      extra.push(trimmed);
+      set.add(trimmed);
+      // When a site anchors root overrides to `:root.<cls>` (e.g. `:root.__fb-dark-mode`)
+      // so nested `<div class="__fb-dark-mode">` media theaters stay untouched, still match
+      // host stylesheet blocks declared on `.<cls>` or `.<cls>:root` during token discovery.
+      if (trimmed.startsWith(':root')) {
+        set.add(trimmed.slice(5));
+      }
     }
   }
-  return extra;
+  return { set, key: [...set].join('\0') };
 }
 
 const DARK_ROOT_TOKEN_RE = /(?:^|[-_.[="'\s])(?:dark|dim)(?:mode|theme)?(?:$|[-_.\]"'\s)])/i;
@@ -983,9 +992,9 @@ export function compileAdaptiveRootCss(
   const win = isShadow ? root.ownerDocument?.defaultView : (root as Document).defaultView;
   const mediaMatchesCache = new Map<string, boolean>();
   const skipIds = options.skipStyleIds;
-  const extraRootList = normalizeExtraRootSelectors(options.rootSelectors);
-  const extraRootSelectors = new Set(extraRootList);
-  const rootSelectorsKey = extraRootList.join('\0');
+  const { set: extraRootSelectors, key: rootSelectorsKey } = normalizeExtraRootSelectors(
+    options.rootSelectors,
+  );
   const brandOklch = parseBrandColorsOklch(options.brandColors);
 
   const excludeItems = [
@@ -1039,7 +1048,7 @@ export function compileAdaptiveRootCss(
         targetMap.set(block, set);
       }
       for (const sel of entry.groupableRaw) {
-        set.add(`${sel}${excludeClause}`);
+        set.add(sel);
       }
     }
     for (const sel of entry.isolated) {
@@ -1150,7 +1159,7 @@ export function compileAdaptiveRootCss(
       }
       if (fontFamily && entry.hasNonIconFont) {
         for (const sel of entry.groupableRaw) {
-          fontSelectors.add(`${sel}${FONT_EXCLUDE_CLAUSE}`);
+          fontSelectors.add(sel);
         }
       }
     }
@@ -1218,13 +1227,16 @@ export function compileAdaptiveRootCss(
     }
   }
 
+  const joinWithSuffix = (selectors: ReadonlySet<string>, suffix: string): string =>
+    `${[...selectors].join(`${suffix}, `)}${suffix}`;
+
   const flushRuleBuckets = (
     target: string[],
     decls: ReadonlyMap<string, ReadonlySet<string>>,
     isolated: Iterable<string>,
   ): void => {
     for (const [block, selectors] of decls) {
-      target.push(`${[...selectors].join(', ')} { ${block} }`);
+      target.push(`${joinWithSuffix(selectors, excludeClause)} { ${block} }`);
     }
     for (const rule of isolated) {
       target.push(rule);
@@ -1242,7 +1254,9 @@ export function compileAdaptiveRootCss(
   }
   flushRuleBuckets(chunks, declToSelectors, isolatedRules);
   if (fontFamily && fontSelectors.size > 0) {
-    chunks.push(`${[...fontSelectors].join(', ')} { font-family: ${fontFamily} !important; }`);
+    chunks.push(
+      `${joinWithSuffix(fontSelectors, FONT_EXCLUDE_CLAUSE)} { font-family: ${fontFamily} !important; }`,
+    );
   }
   const brandChunks: string[] = [];
   flushRuleBuckets(brandChunks, brandDeclToSelectors, brandIsolatedRules);

@@ -834,6 +834,7 @@ describe('OptionsDialog panels', () => {
     expect(session.panels.map((p) => p.section)).toEqual([
       'Appearance',
       'Filtering',
+      'Stats for Nerds',
       'Backup & Reset',
       'Sites',
     ]);

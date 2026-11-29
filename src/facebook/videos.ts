@@ -3,7 +3,7 @@ import type { PageWatcher } from '../core/page-watcher';
 import { callSafely, Listeners } from '../core/listeners';
 import { createLogger } from '../core/log';
 import { pageWatcher } from '../core/page-watcher';
-import { pageContext } from './page';
+import { isReelPageType, pageContext } from './page';
 import {
   REEL_CARD,
   VIDEO,
@@ -162,17 +162,16 @@ class TrackedVideo implements Video {
     if (this.#storyCard()) {
       return 'story';
     }
-    const inPost = Boolean(this.#locate(VIDEO_POST).closest(this.element));
-    if (inPost && pageContext().type !== 'reel') {
+    if (isReelPageType(pageContext().type)) {
+      if (this.#locate(REEL_CARD).closest(this.element)) {
+        return 'reel';
+      }
+      return this.#locate(VIDEO_POST).closest(this.element) ? 'feed' : 'reel';
+    }
+    if (this.#locate(VIDEO_POST).closest(this.element)) {
       return 'feed';
     }
-    if (this.#locate(REEL_CARD).closest(this.element)) {
-      return 'reel';
-    }
-    if (inPost) {
-      return 'feed';
-    }
-    return pageContext().type === 'reel' ? 'reel' : 'other';
+    return this.#locate(REEL_CARD).closest(this.element) ? 'reel' : 'other';
   }
 
   /** The story card the video is in, on a stories page. */

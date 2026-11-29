@@ -66,6 +66,12 @@ const SVG_SHAPE_TAGS = new Set([
 const SVG_SHAPE_SELECTOR = 'path, circle, rect, polygon, polyline, ellipse, line';
 const SVG_NON_RENDERED_DESCENDANT = 'defs *, clipPath *, mask *, symbol *';
 const INTERACTIVE_CONTROL_SELECTOR = 'button, a, [role="button"]';
+const OWN_UI_SELECTOR = `[${OWN_ATTR}], ${OWN_UI_TAG}`;
+
+function isDirectInteractiveControl(el: Element): boolean {
+  const tag = el.localName;
+  return tag === 'button' || tag === 'a' || el.getAttribute('role') === 'button';
+}
 const BLOCK_CONTENT_SELECTOR = 'article, p, h1, h2, h3, h4, h5, h6, ul, ol, table, form';
 const DISABLED_CONTROL_SELECTOR = '[aria-disabled="true"], [disabled]';
 const MAX_ICON_SHAPES = 12;
@@ -110,6 +116,7 @@ const PRIORITY_LANDMARK_SELECTORS = [
   '[role="dialog"]',
   '[role="menu"]',
   'main, [role="main"]',
+  '[role="navigation"]',
   'aside',
 ] as const;
 
@@ -543,8 +550,7 @@ export function isIntentionalInvertedPill(
   if (hostScheme !== undefined && colorSchemeOf(bg) === hostScheme) {
     return false;
   }
-  const tag = el.localName;
-  const isDirectControl = tag === 'button' || tag === 'a' || el.getAttribute('role') === 'button';
+  const isDirectControl = isDirectInteractiveControl(el);
   const hasText = hasDirectText(el);
   if (!isDirectControl && el.childElementCount === 0 && !hasText) {
     return false;
@@ -814,7 +820,21 @@ export function createThemeHealer(
   const brandRecheckQueue = new Set<Element>();
   const pendingQueue = new Set<Element>();
   const dynamicRings = new Map<string, string>();
-  const mediaSelector = options.mediaPreserveSelectors?.join(', ') ?? '';
+  const mediaList = options.mediaPreserveSelectors ?? [];
+  const mediaSelector = mediaList.join(', ');
+  // Only root/document-scoped media selectors (`html[...]`, `:root`) can flip
+  // exclusion status on SPA route changes without DOM mutations.
+  const hasRootScopedMediaPreserve = mediaList.some((sel) =>
+    /(?:^|[\s,(])(?:html|:root)\b/i.test(sel),
+  );
+  // For `el.closest(...)`, any `S *` entry whose base `S` is also listed is redundant.
+  const mediaSet = new Set(mediaList.map((s) => s.trim()));
+  const mediaClosestSelector = mediaList
+    .filter((sel) => {
+      const trimmed = sel.trim();
+      return !(trimmed.endsWith(' *') && mediaSet.has(trimmed.slice(0, -2)));
+    })
+    .join(', ');
   const shellSelectors = options.transparentShellSelectors ?? [];
   const brandOklch = parseBrandColorsOklch(options.brandColors);
 
@@ -874,12 +894,13 @@ export function createThemeHealer(
     return false;
   };
 
+  const isBaseExcluded = (el: Element): boolean =>
+    (el.namespaceURI === SVG_NS && el.localName !== 'svg') ||
+    HEAL_SKIP_TAGS.has(el.localName) ||
+    isOwnUiElement(el);
+
   const isSelfExcluded = (el: Element): boolean => {
-    if (
-      (el.namespaceURI === SVG_NS && el.localName !== 'svg') ||
-      HEAL_SKIP_TAGS.has(el.localName) ||
-      isOwnUiElement(el)
-    ) {
+    if (isBaseExcluded(el)) {
       return true;
     }
     if (mediaSelector) {
@@ -894,20 +915,23 @@ export function createThemeHealer(
     return false;
   };
 
+  const isMediaPreserved = (el: Element): boolean => {
+    if (!mediaClosestSelector) {
+      return false;
+    }
+    try {
+      return el.closest(mediaClosestSelector) !== null;
+    } catch {
+      // Ignore invalid custom media preserve selector.
+      return false;
+    }
+  };
+
   const isEntryExcluded = (el: Element): boolean => {
-    if (isSelfExcluded(el) || el.closest(`[${OWN_ATTR}], ${OWN_UI_TAG}`)) {
+    if (isBaseExcluded(el) || el.closest(OWN_UI_SELECTOR)) {
       return true;
     }
-    if (mediaSelector) {
-      try {
-        if (el.closest(mediaSelector)) {
-          return true;
-        }
-      } catch {
-        // Ignore invalid custom media preserve selector.
-      }
-    }
-    return false;
+    return isMediaPreserved(el);
   };
 
   const clearElementHeal = (el: Element): void => {
@@ -1024,6 +1048,11 @@ export function createThemeHealer(
   const isAlreadyActiveAccent = (col: RgbaColor): boolean =>
     sameRgbaApprox(col, bgRoleRgba.accent, 12) ||
     sameRgbaApprox(col, bgRoleRgba['accent-soft'], 12);
+
+  const isPaletteSurfaceBg = (col: RgbaColor, tolerance: number): boolean =>
+    sameRgbaApprox(col, bgRoleRgba.canvas, tolerance) ||
+    sameRgbaApprox(col, bgRoleRgba.surface, tolerance) ||
+    sameRgbaApprox(col, bgRoleRgba['surface-alt'], tolerance);
 
   const matchBrand = (col: RgbaColor, oklch?: OklchColor) =>
     matchUnmappedBrand(
@@ -1173,8 +1202,15 @@ export function createThemeHealer(
         fg !== null &&
         sameRgbaApprox(fg, paletteBgRgba, 2) &&
         isIntentionalInvertedPill(el, bg, fg, undefined, undefined, view);
-      if (alreadyInvertedHeal || alreadyMappedInvertedPill) {
-        desiredBgRole = alreadyInvertedHeal ? 'inverted' : undefined;
+      const isTranslucentDarkOverlayControl =
+        palette.colorScheme === 'light' &&
+        bg.a < 0.72 &&
+        colorSchemeOf(bg, bgOklch) === 'dark' &&
+        (isDirectInteractiveControl(el) ||
+          el.getAttribute('role') === 'slider' ||
+          el.closest(INTERACTIVE_CONTROL_SELECTOR) !== null);
+      if (alreadyInvertedHeal || alreadyMappedInvertedPill || isTranslucentDarkOverlayControl) {
+        desiredBgRole = undefined;
       } else if (
         !isAlreadyActiveAccent(bg) &&
         isOppositePolarityNeutral(bg, palette.colorScheme, bgOklch) &&
@@ -1205,9 +1241,7 @@ export function createThemeHealer(
           isNeutralColor(inlineBg, 0.045) &&
           colorSchemeOf(inlineBg) !== activeHostScheme;
         const isAlreadyPaletteSurface =
-          (sameRgbaApprox(bg, bgRoleRgba.canvas, 6) ||
-            sameRgbaApprox(bg, bgRoleRgba.surface, 6) ||
-            sameRgbaApprox(bg, bgRoleRgba['surface-alt'], 6)) &&
+          isPaletteSurfaceBg(bg, 6) &&
           (!fg ||
             sameRgbaApprox(fg, paletteTextRgba, 6) ||
             sameRgbaApprox(fg, paletteMutedRgba, 6));
@@ -1226,9 +1260,7 @@ export function createThemeHealer(
           bg.a >= 0.95 &&
           el.hasAttribute('style') &&
           isNeutralColor(bg, 0.045, bgOklch) &&
-          !sameRgbaApprox(bg, bgRoleRgba.canvas, 10) &&
-          !sameRgbaApprox(bg, bgRoleRgba.surface, 10) &&
-          !sameRgbaApprox(bg, bgRoleRgba['surface-alt'], 10)
+          !isPaletteSurfaceBg(bg, 10)
         ) {
           // Same-polarity inline neutral surfaces (e.g. raw `#000` / `#fff` inline styles under a
           // tinted theme) remap via `mapHostNeutralToPalette` without touching themed elements.
@@ -1544,6 +1576,7 @@ export function createThemeHealer(
       readonly visitedShadows?: Set<ShadowRoot>;
       readonly completedSubtrees?: Set<Element>;
       readonly delayMs?: number;
+      readonly skipHealed?: boolean;
     },
   ): boolean => {
     if (!activePalette || disposed || pendingQueue.size >= MAX_PENDING_QUEUE) {
@@ -1551,6 +1584,7 @@ export function createThemeHealer(
     }
     const visitedShadows = opts?.visitedShadows;
     const completedSubtrees = opts?.completedSubtrees;
+    const skipHealed = opts?.skipHealed === true;
     let added = 0;
     let truncated = false;
     const visit = (node: ParentNode): void => {
@@ -1567,7 +1601,7 @@ export function createThemeHealer(
           if (isSelfExcluded(el)) {
             return;
           }
-          if (!pendingQueue.has(el)) {
+          if (!pendingQueue.has(el) && !(skipHealed && healedElements.has(el))) {
             pendingQueue.add(el);
             added++;
           }
@@ -1685,6 +1719,51 @@ export function createThemeHealer(
     const ws = scope.child();
     watcherScope = ws;
     ws.add(env.watcher.watchTree({ added: enqueueAddedElement }));
+    if (mediaClosestSelector && hasRootScopedMediaPreserve) {
+      let urlRecheckQueued = false;
+      let routeRequeueTimer: ReturnType<typeof setTimeout> | undefined;
+      ws.add(() => {
+        if (routeRequeueTimer !== undefined) {
+          clearTimeout(routeRequeueTimer);
+          routeRequeueTimer = undefined;
+        }
+      });
+      ws.add(
+        env.watcher.onUrlChange(() => {
+          if (urlRecheckQueued) {
+            return;
+          }
+          urlRecheckQueued = true;
+          queueMicrotask(() => {
+            urlRecheckQueued = false;
+            if (disposed || !activePalette) {
+              return;
+            }
+            for (const el of healedElements) {
+              if (!el.isConnected) {
+                healedElements.delete(el);
+                continue;
+              }
+              if (isMediaPreserved(el)) {
+                clearElementHeal(el);
+                healedElements.delete(el);
+              }
+            }
+            // Coalesce rapid route transitions (e.g. Story/Reel advances) and skip already-healed
+            // nodes while still healing subtrees mounted before `pushState` or un-excluded on exit.
+            if (routeRequeueTimer !== undefined) {
+              clearTimeout(routeRequeueTimer);
+            }
+            routeRequeueTimer = setTimeout(() => {
+              routeRequeueTimer = undefined;
+              if (!disposed && activePalette) {
+                enqueueDocumentPrioritized({ skipHealed: true });
+              }
+            }, MUTATION_HEAL_DELAY_MS);
+          });
+        }),
+      );
+    }
     let replaying = true;
     ws.add(
       env.onShadowRoot((shadow, rootScope) => {
@@ -1759,6 +1838,7 @@ export function createThemeHealer(
         walkAndPlan(shadow);
       }
     }
+    cancelScheduled();
     pendingQueue.clear();
     return applyPlans(plans);
   };
@@ -1771,29 +1851,50 @@ export function createThemeHealer(
     clearAllHeals();
   });
 
-  const enqueueDocumentPrioritized = (): void => {
+  const enqueueDocumentPrioritized = (opts?: { readonly skipHealed?: boolean }): void => {
     const visitedShadows = new Set<ShadowRoot>();
     const completedSubtrees = new Set<Element>();
+    const subtreeOpts = {
+      visitedShadows,
+      completedSubtrees,
+      ...(opts?.skipHealed ? { skipHealed: true } : {}),
+    };
     if (env.doc.body) {
-      // Queue primary content, sidebars, and active overlays FIRST so visible surfaces
-      // heal in the very first 4ms idle slice on already-loaded tabs, then cover the
-      // remainder of the document cleanly in subsequent budgeted slices.
-      for (const selector of PRIORITY_LANDMARK_SELECTORS) {
-        const landmark = env.doc.querySelector(selector);
-        if (
-          landmark &&
-          !completedSubtrees.has(landmark) &&
-          enqueueSubtree(landmark, 1200, { visitedShadows, completedSubtrees })
-        ) {
+      // Queue visible priority landmarks in two passes: first the newest (last in DOM)
+      // visible match for every landmark role so late-mounted SPA push-views (both their
+      // `[role="main"]` and `[role="navigation"]` sidebar) heal in the very first slice
+      // ahead of large earlier background feeds, then any earlier matching landmarks.
+      const earlierLandmarks: Element[] = [];
+      const enqueueLandmark = (landmark: Element): void => {
+        if (!completedSubtrees.has(landmark) && enqueueSubtree(landmark, 800, subtreeOpts)) {
           completedSubtrees.add(landmark);
         }
+      };
+      for (const selector of PRIORITY_LANDMARK_SELECTORS) {
+        const landmarks = env.doc.querySelectorAll(selector);
+        let pickedTopmost = false;
+        for (let i = landmarks.length - 1; i >= 0; i--) {
+          const landmark = landmarks[i];
+          if (!landmark || landmark.closest('[hidden], [aria-hidden="true"]') !== null) {
+            continue;
+          }
+          if (pickedTopmost) {
+            earlierLandmarks.push(landmark);
+          } else {
+            pickedTopmost = true;
+            enqueueLandmark(landmark);
+          }
+        }
       }
-      enqueueSubtree(env.doc.body, MAX_PENDING_QUEUE, { visitedShadows, completedSubtrees });
+      for (const landmark of earlierLandmarks) {
+        enqueueLandmark(landmark);
+      }
+      enqueueSubtree(env.doc.body, MAX_PENDING_QUEUE, subtreeOpts);
     }
     for (const shadow of env.shadowRoots) {
       if (shadow.host.isConnected && !isOwnUiElement(shadow.host) && !visitedShadows.has(shadow)) {
         visitedShadows.add(shadow);
-        enqueueSubtree(shadow, 400, { visitedShadows, completedSubtrees });
+        enqueueSubtree(shadow, 400, subtreeOpts);
       }
     }
   };

@@ -8,4 +8,10 @@ export type {
   PageLoader,
   RequireLazy,
 } from '../engines/meta-comet';
-export { isObject, observeModules, readModulesMap } from '../engines/meta-comet';
+export {
+  isObject,
+  observeModules,
+  readModuleEntry,
+  readModulesMap,
+  writeProp,
+} from '../engines/meta-comet';

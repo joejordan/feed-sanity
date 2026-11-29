@@ -6,7 +6,7 @@ import type { ThemeDocumentV1 } from '../../core/theming/document';
 import type { GlobalThemeOverride } from '../../core/theming/library';
 import type { DragHandleProps } from '../primitives';
 import type { AnalyzedSavedTheme } from './popup-theme-card';
-import { NAME, SUPPORT_URL } from '../../../project';
+import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
 import { isSiteVisible } from '../../core/site-settings';
 import { analyzeThemeDocument } from '../../core/theming/document';
 import { extensionPageSiteAccess } from '../../platform/site-access';
@@ -38,6 +38,7 @@ export interface PopupBrandBarProps {
   };
   readonly showGrip?: boolean;
   readonly closeButton: ReactNode;
+  readonly onOpenWebsite: () => void;
   readonly onSupport: () => void;
 }
 
@@ -46,9 +47,23 @@ export function PopupBrandBar({
   dragAttrs,
   showGrip = false,
   closeButton,
+  onOpenWebsite,
   onSupport,
 }: PopupBrandBarProps) {
   const wordmark = <BrandWordmark height={17} {...(asHeading ? { label: NAME } : {})} />;
+  const brandButton = (
+    <button
+      type="button"
+      className="qp-brand-link"
+      title={`Visit ${WEBSITE_URL.replace(/^https?:\/\//, '')}`}
+      aria-label={`Visit ${NAME} website`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={onOpenWebsite}
+    >
+      <BrandMark size={22} />
+      {wordmark}
+    </button>
+  );
   return (
     <div className="qp-brand-bar" {...dragAttrs}>
       <div className="qp-brand-lockup">
@@ -57,8 +72,14 @@ export function PopupBrandBar({
             <UiIcon name="grip" size={12} />
           </span>
         )}
-        <BrandMark size={22} />
-        {asHeading ? <h1 className="qp-title">{wordmark}</h1> : wordmark}
+        {/* The button's aria-label would otherwise become the heading's name. */}
+        {asHeading ? (
+          <h1 className="qp-title" aria-label={NAME}>
+            {brandButton}
+          </h1>
+        ) : (
+          brandButton
+        )}
       </div>
       <div className="qp-brand-actions">
         {/* No support link in the App Store build (see APP_STORE_BUILD). */}
@@ -70,6 +91,46 @@ export function PopupBrandBar({
         {closeButton}
       </div>
     </div>
+  );
+}
+
+export interface PopupFooterProps {
+  readonly settingsLabel: string;
+  readonly settingsSection?: string;
+  readonly onOpenSettings: (section?: string) => void;
+}
+
+export function PopupFooter({ settingsLabel, settingsSection, onOpenSettings }: PopupFooterProps) {
+  return (
+    <footer className="qp-footer">
+      <button
+        type="button"
+        className="qp-btn qp-btn-ghost"
+        onClick={() => onOpenSettings('Appearance')}
+      >
+        <UiIcon name="sparkles" size={13} />
+        Theme Studio
+      </button>
+      <button
+        type="button"
+        className="qp-btn qp-btn-ghost qp-btn-icon-only"
+        aria-label="Stats for Nerds"
+        title="Stats for Nerds"
+        onClick={() => onOpenSettings('Stats for Nerds')}
+      >
+        <UiIcon name="barChart" size={14} />
+      </button>
+      <button
+        type="button"
+        className="qp-btn primary qp-btn-grow"
+        // No argument at all when there is no section, as callers and tests expect.
+        onClick={() =>
+          settingsSection === undefined ? onOpenSettings() : onOpenSettings(settingsSection)
+        }
+      >
+        {settingsLabel}
+      </button>
+    </footer>
   );
 }
 
@@ -224,6 +285,7 @@ export function UnsupportedTabView({
         <PopupBrandBar
           asHeading
           closeButton={closeButton}
+          onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
           onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
         />
         <div className="qp-unsupported-bar">
@@ -344,23 +406,7 @@ export function UnsupportedTabView({
 
       {toastEl}
 
-      <footer className="qp-footer">
-        <button
-          type="button"
-          className="qp-btn qp-btn-ghost"
-          onClick={() => onOpenSettings('Appearance')}
-        >
-          <UiIcon name="sparkles" size={13} />
-          Theme Studio
-        </button>
-        <button
-          type="button"
-          className="qp-btn primary qp-btn-grow"
-          onClick={() => onOpenSettings()}
-        >
-          All settings →
-        </button>
-      </footer>
+      <PopupFooter settingsLabel="All settings →" onOpenSettings={onOpenSettings} />
     </div>
   );
 }

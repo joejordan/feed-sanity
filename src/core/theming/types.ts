@@ -55,16 +55,25 @@ export function formatRootSelectors(
     fallback = ':root',
   }: { readonly shadow?: boolean; readonly fallback?: string } = {},
 ): string {
-  if (shadow) {
-    const mapped = (rootSelectors && rootSelectors.length > 0 ? rootSelectors : [':root']).map(
-      (sel) => (sel.trim() === ':root' ? ':host' : sel),
-    );
-    if (!mapped.includes(':host')) {
-      mapped.unshift(':host');
-    }
-    return mapped.join(', ');
+  if (!shadow) {
+    return rootSelectors && rootSelectors.length > 0 ? rootSelectors.join(', ') : fallback;
   }
-  return rootSelectors && rootSelectors.length > 0 ? rootSelectors.join(', ') : fallback;
+  const mapped = (rootSelectors && rootSelectors.length > 0 ? rootSelectors : [':root']).map(
+    (sel) => {
+      const trimmed = sel.trim();
+      if (trimmed === ':root') {
+        return ':host';
+      }
+      if (trimmed.startsWith(':root')) {
+        return `:host(${trimmed.slice(5)})`;
+      }
+      return trimmed;
+    },
+  );
+  if (!mapped.includes(':host')) {
+    mapped.unshift(':host');
+  }
+  return mapped.join(', ');
 }
 
 /**

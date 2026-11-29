@@ -4,17 +4,20 @@
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Filter } from '../../core/filter-types';
+import type { HiddenCategory } from '../../core/nerd-stats';
 import type { FeatureData } from '../../core/saved';
 import type { Scope } from '../../core/scope';
 import type { AppliedFilterState } from './apply-filter-outcome';
 import { EMPTY_OUTCOME, runFilters } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
+import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { concealPending, markElement } from '../../core/surface';
 import { applyFilterOutcome } from './apply-filter-outcome';
 
 export interface FilterableItem {
   readonly element: HTMLElement;
+  readonly id?: string | null;
   readonly pending?: boolean;
   readonly readFields?: () => FilterFields;
 }
@@ -50,6 +53,8 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem> {
   readonly fallbackFields: (item: Item) => FilterFields;
   /** Optional side effect run when an item is hidden (e.g. pausing `<video>`/`<audio>`). */
   readonly onHide?: (element: HTMLElement) => void;
+  /** Optional hidden-item classifier for Stats for Nerds (`'ad' | 'suggested' | 'custom' | 'other'`). */
+  readonly classifyHidden?: (item: Item) => HiddenCategory;
   /** Optional zero-flash pre-paint concealment config. */
   readonly conceal?: ConcealConfig;
 }
@@ -71,10 +76,12 @@ export function createItemFilterController<Item extends FilterableItem>({
   shouldBuiltInHide,
   fallbackFields,
   onHide,
+  classifyHidden,
   conceal,
 }: ItemFilterControllerConfig<Item>): { readonly sync: () => void } {
   const customSaved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
+  const statsRecorder = getNerdStatsRecorder(data);
 
   let customFilters: readonly Filter[] = customSaved.get().filter(isRunnable);
   let activeScope: Scope | undefined;
@@ -151,17 +158,25 @@ export function createItemFilterController<Item extends FilterableItem>({
         hitTracker.forgetItem(item.element);
       }
       const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
-      if (conceal && (willHide || item.pending !== true) && !checkedRemovers.has(item.element)) {
+      const settled = willHide || item.pending !== true;
+      if (conceal && settled && !checkedRemovers.has(item.element)) {
         checkedRemovers.set(
           item.element,
           markElement(subScope, item.element, conceal.checkedAttr, '1'),
         );
       }
       const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, onHide);
+      if (next?.hidden) {
+        hiddenCount++;
+        statsRecorder.recordHidden(
+          item.element,
+          classifyHidden ? classifyHidden(item) : 'custom',
+          item.id,
+        );
+      } else if (settled) {
+        statsRecorder.recordSeen(item.element, item.id);
+      }
       if (next) {
-        if (next.hidden) {
-          hiddenCount++;
-        }
         applied.set(item.element, next);
       }
     };

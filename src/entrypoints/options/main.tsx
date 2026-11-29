@@ -7,6 +7,7 @@ import type { SiteId } from '../../sites/manifest';
 import type { StandaloneSiteSession } from '../../ui/options-dialog/standalone-site';
 import { OPTIONS_TITLE } from '../../../project';
 import { createLogger } from '../../core/log';
+import { createNerdStatsClient } from '../../core/nerd-stats';
 import { createSiteSettings, isSiteVisible } from '../../core/site-settings';
 import {
   readSiteAccountsFromSnapshot,
@@ -179,6 +180,7 @@ function StandaloneOptionsApp() {
 
   const siteSettingsRef = useRef<ReturnType<typeof createSiteSettings> | null>(null);
   const themeLibraryRef = useRef<ReturnType<typeof createThemeLibrary> | null>(null);
+  const nerdStatsRef = useRef<ReturnType<typeof createNerdStatsClient> | null>(null);
   const activeSessionRef = useRef<StandaloneSiteSession | null>(null);
   const sectionJumpRef = useRef<((section: string) => void) | undefined>(undefined);
   const currentSectionRef = useRef<string | undefined>(initial.section);
@@ -199,6 +201,7 @@ function StandaloneOptionsApp() {
     let stopSites: (() => void) | undefined;
     let siteSettings: ReturnType<typeof createSiteSettings> | undefined;
     let themeLibrary: ReturnType<typeof createThemeLibrary> | undefined;
+    let nerdStats: ReturnType<typeof createNerdStatsClient> | undefined;
 
     void loadStorageBootstrap().then(async (loaded) => {
       if (!alive) {
@@ -206,8 +209,10 @@ function StandaloneOptionsApp() {
       }
       siteSettings = createSiteSettings(loaded.snapshotStore);
       themeLibrary = createThemeLibrary(loaded.snapshotStore);
+      nerdStats = createNerdStatsClient(loaded.snapshotStore);
       siteSettingsRef.current = siteSettings;
       themeLibraryRef.current = themeLibrary;
+      nerdStatsRef.current = nerdStats;
 
       const syncSites = (): void => {
         if (!alive || !siteSettings) {
@@ -217,7 +222,7 @@ function StandaloneOptionsApp() {
         setExperimentalUnlocked(siteSettings.isExperimentalUnlocked());
       };
       stopSites = siteSettings.onChange(syncSites);
-      await Promise.all([siteSettings.ready, themeLibrary.ready]);
+      await Promise.all([siteSettings.ready, themeLibrary.ready, nerdStats.load()]);
       if (!alive) {
         return;
       }
@@ -230,8 +235,10 @@ function StandaloneOptionsApp() {
       stopSites?.();
       siteSettings?.dispose?.();
       themeLibrary?.dispose();
+      nerdStats?.dispose();
       siteSettingsRef.current = null;
       themeLibraryRef.current = null;
+      nerdStatsRef.current = null;
     };
   }, []);
 
@@ -241,7 +248,8 @@ function StandaloneOptionsApp() {
   useEffect(() => {
     const siteSettings = siteSettingsRef.current;
     const themeLibrary = themeLibraryRef.current;
-    if (!bootstrap || !siteSettings || !themeLibrary) {
+    const nerdStats = nerdStatsRef.current;
+    if (!bootstrap || !siteSettings || !themeLibrary || !nerdStats) {
       return;
     }
     let alive = true;
@@ -257,6 +265,7 @@ function StandaloneOptionsApp() {
       siteSettings,
       ...(siteAccess ? { siteAccess } : {}),
       themeLibrary,
+      nerdStats,
       ...(extensionPlatform.fetchThemeUrl
         ? { fetchThemeUrl: extensionPlatform.fetchThemeUrl }
         : {}),

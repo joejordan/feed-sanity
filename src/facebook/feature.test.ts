@@ -5,6 +5,7 @@ import type { FacebookPage } from './feature';
 import type { Post } from './posts';
 import { FeatureRunner } from '../core/app';
 import { PageBridge } from '../core/bridge';
+import { createDomEnvironment } from '../core/dom-env';
 import { Listeners } from '../core/listeners';
 import { Locators, readLocatorOverrides } from '../core/locator';
 import { createLogger } from '../core/log';
@@ -13,7 +14,14 @@ import { PageWatcher } from '../core/page-watcher';
 import { SavedData } from '../core/saved';
 import { sleep } from '../core/timing';
 import { extensionStore } from '../platform/extension-store';
-import { bindPage, createPage, defineFeature, LOCATOR_OVERRIDES } from './feature';
+import {
+  bindPage,
+  createPage,
+  defineFeature,
+  FB_STORIES_ATTR,
+  FB_THEATER_ATTR,
+  LOCATOR_OVERRIDES,
+} from './feature';
 import { POST_HEADER } from './selectors';
 import { fakeLocate, installReaders, testBridge } from './testing';
 import { Videos } from './videos';
@@ -225,5 +233,45 @@ describe('createPage', () => {
 
     await extensionStore.set(`u/${LOCATOR_OVERRIDES}`, {});
     await vi.waitFor(() => expect(header()).toBeUndefined());
+  });
+
+  it('stamps FB_THEATER_ATTR on reel routes and FB_STORIES_ATTR on stories routes, tracking SPA navigation and cleaning up on disposal', () => {
+    const data = new SavedData(extensionStore, 'u');
+    const env = createDomEnvironment();
+    const navigate = (path: string): void => {
+      history.pushState({}, '', path);
+      globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    };
+    try {
+      history.replaceState({}, '', '/');
+      createPage(data, installReaders(), env);
+      expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
+      expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
+
+      navigate('/reel/12345');
+      expect(document.documentElement.getAttribute(FB_THEATER_ATTR)).toBe('1');
+      expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
+
+      navigate('/reels/67890');
+      expect(document.documentElement.getAttribute(FB_THEATER_ATTR)).toBe('1');
+      expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
+
+      navigate('/');
+      expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
+      expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
+
+      navigate('/stories/67890');
+      expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
+      expect(document.documentElement.getAttribute(FB_STORIES_ATTR)).toBe('1');
+
+      env.dispose();
+      expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
+      expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
+    } finally {
+      env.dispose();
+      history.replaceState({}, '', '/');
+      document.documentElement.removeAttribute(FB_THEATER_ATTR);
+      document.documentElement.removeAttribute(FB_STORIES_ATTR);
+    }
   });
 });

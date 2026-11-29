@@ -745,4 +745,99 @@ describe('core/theming/healer', () => {
     scope.dispose();
     env.dispose();
   });
+
+  it('preserves translucent dark on-video control buttons under light themes and clears stale heals on route exclusion', async () => {
+    document.body.innerHTML = `
+      <header>
+        <svg id="brand-logo" width="24" height="24" viewBox="0 0 24 24">
+          <path id="brand-arc" fill="rgb(8, 102, 255)" d="M0 0h24v24H0z"></path>
+          <path fill="rgb(255, 255, 255)" d="M2 2h4v4H2z"></path>
+        </svg>
+      </header>
+      <main id="stage" role="main" style="background-color: rgb(24, 25, 26);">
+        <button id="vol-btn" type="button" style="background-color: rgba(0, 0, 0, 0.45); color: rgb(255, 255, 255);">Mute</button>
+      </main>
+    `;
+    const brandLogo = document.querySelector('#brand-logo') as SVGSVGElement;
+    brandLogo.getBoundingClientRect = () => new DOMRect(0, 0, 24, 24);
+    const brandArc = document.querySelector('#brand-arc') as SVGPathElement;
+    const stage = document.querySelector('#stage') as HTMLElement;
+    const volBtn = document.querySelector('#vol-btn') as HTMLElement;
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope, {
+      brandColors: ['#0866ff'],
+      mediaPreserveSelectors: [
+        'html[data-fs-fb-theater="1"] [role="main"]',
+        'html[data-fs-fb-theater="1"] [role="main"] *',
+      ],
+    });
+
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+    // Translucent dark overlay button stays dark (never washed out to white surface),
+    // while opaque stage heals before entering theater mode and header brand SVG heals.
+    expect(volBtn.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(stage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(brandArc.getAttribute(HEAL_SVG_ATTR)).toBe('brand-f');
+
+    // Entering a theater route stamps the attribute and triggers URL-change cleanup of stale
+    // media-preserved heals without stripping persistent brand-healed SVG child shapes outside it.
+    document.documentElement.setAttribute('data-fs-fb-theater', '1');
+    history.pushState({}, '', '/reel/12345');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await Promise.resolve();
+    expect(stage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(brandArc.getAttribute(HEAL_SVG_ATTR)).toBe('brand-f');
+
+    // Leaving the theater route re-enqueues previously excluded landmarks automatically without a hard refresh.
+    document.documentElement.removeAttribute('data-fs-fb-theater');
+    // Touch a harmless attribute on `stage` to invalidate Happy-DOM's stale ancestor-attribute `matches()` cache.
+    stage.setAttribute('data-route', 'stories');
+    history.pushState({}, '', '/stories/67890');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => expect(stage.getAttribute(HEAL_BG_ATTR)).toBe('surface'));
+    expect(volBtn.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+
+    document.documentElement.removeAttribute('data-fs-fb-theater');
+    history.replaceState({}, '', '/');
+    healer.setPalette(null);
+    scope.dispose();
+    env.dispose();
+  });
+
+  it('prioritizes late-mounted SPA push-view landmarks ahead of large background feeds', async () => {
+    const bgFeed = document.createElement('div');
+    bgFeed.setAttribute('role', 'main');
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 4100; i++) {
+      frag.append(document.createElement('div'));
+    }
+    bgFeed.append(frag);
+
+    const pushView = document.createElement('div');
+    pushView.innerHTML = `
+      <nav id="stories-nav" role="navigation" style="background-color: rgb(36, 37, 38);">All stories</nav>
+      <main id="stories-main" role="main" style="background-color: rgb(24, 25, 26);">Story</main>
+    `;
+    document.body.append(bgFeed, pushView);
+
+    const storiesNav = document.querySelector('#stories-nav') as HTMLElement;
+    const storiesMain = document.querySelector('#stories-main') as HTMLElement;
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope);
+
+    healer.setPalette(warmPaper, 'dark');
+    await vi.waitFor(() => {
+      expect(storiesMain.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+      expect(storiesNav.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    });
+
+    healer.setPalette(null);
+    scope.dispose();
+    env.dispose();
+  });
 });

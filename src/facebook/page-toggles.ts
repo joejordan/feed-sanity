@@ -15,8 +15,8 @@
 //   inactivity by calling its `refreshHandler` prop.
 
 import type { PageToggle, PageToggles } from '../core/page-world';
-import type { AnyFunction, Loose, PageLoader } from '../engines/meta-comet';
-import { isObject, observeModules, readModulesMap } from '../engines/meta-comet';
+import type { AnyFunction, Loose, PageLoader } from './module-hook';
+import { isObject, observeModules, readModuleEntry, writeProp } from './module-hook';
 
 export type { PageLoader };
 
@@ -55,24 +55,6 @@ export interface DisposablePageToggle extends PageToggle {
   readonly dispose: () => void;
 }
 
-const canWrite = (target: Loose, key: string): boolean => {
-  const descriptor = Object.getOwnPropertyDescriptor(target, key);
-  return descriptor !== undefined && descriptor.writable === true;
-};
-
-/** Writes `value` onto `target[key]` when writable, returning whether the write took effect. */
-function writeProp(target: Loose, key: string, value: unknown): boolean {
-  if (!canWrite(target, key)) {
-    return false;
-  }
-  try {
-    target[key] = value;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Builds one stateful `stop-feed-refresh` toggle bound to `loader` (which
  * defaults to `globalThis`). Turning it on passively observes Facebook's three
@@ -100,12 +82,6 @@ export function createStopFeedRefreshToggle(
   // React Compiler's memoization inside `useGroupsCometCrossFeedRefresh` does
   // not tear down and re-subscribe its effect on every render.
   const gatedHandlers = new WeakMap<AnyFunction, AnyFunction>();
-
-  const moduleEntry = (name: string): Loose | undefined => {
-    const map = readModulesMap(loader);
-    const entry = map ? map[name] : undefined;
-    return isObject(entry) ? entry : undefined;
-  };
 
   const gateHandler = (handler: AnyFunction): AnyFunction => {
     let gated = gatedHandlers.get(handler);
@@ -152,6 +128,9 @@ export function createStopFeedRefreshToggle(
   const applyGroupsRefresh = (): boolean => {
     if (!groupsRefreshMod && !groupsRefreshEntry) {
       return false;
+    }
+    if (!groupsRefreshMod && groupsRefreshEntry && isObject(groupsRefreshEntry.exports)) {
+      groupsRefreshMod = groupsRefreshEntry.exports;
     }
     if (!originalGroupsHook) {
       if (groupsRefreshEntry && typeof groupsRefreshEntry.defaultExport === 'function') {
@@ -237,11 +216,13 @@ export function createStopFeedRefreshToggle(
       groupsRefreshEntry = entry;
       if (isObject(entry.exports)) {
         groupsRefreshMod = entry.exports;
+      } else if (isObject(loaded)) {
+        groupsRefreshMod = loaded;
       }
     } else if (isObject(loaded)) {
       groupsRefreshMod = loaded;
     } else if (typeof loaded === 'function') {
-      const found = moduleEntry(GROUPS_REFRESH_MODULE);
+      const found = readModuleEntry(loader, GROUPS_REFRESH_MODULE);
       if (found) {
         groupsRefreshEntry = found;
         if (isObject(found.exports)) {

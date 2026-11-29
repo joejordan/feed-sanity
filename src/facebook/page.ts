@@ -60,6 +60,9 @@ export function mayBeName(type: string): boolean {
   return !FIXED_PAGE_TYPES.has(type);
 }
 
+/** True when `type` is Facebook's Reels viewer (`/reel/` or `/reels/`). */
+export const isReelPageType = (type: string): boolean => type === 'reel' || type === 'reels';
+
 /** The page type of a path's first segment and its single-post flag. */
 function pageType(first: string, singlePost: boolean): string {
   switch (first) {

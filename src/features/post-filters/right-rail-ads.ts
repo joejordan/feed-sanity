@@ -13,6 +13,7 @@ import { rightRailSponsoredHeadings, rightRailUnits } from '../../facebook/spons
 export function watchRightRailAds(
   page: Pick<FacebookPage, 'bridge' | 'locate' | 'watch'>,
   scope: Scope,
+  onAdHidden?: (unit: Element) => void,
 ): void {
   const settled = new WeakSet<Element>();
   const inFlight = new WeakSet<Element>();
@@ -40,6 +41,7 @@ export function watchRightRailAds(
         if (sponsored === true) {
           settled.add(unit);
           hideElement(scope, unit);
+          onAdHidden?.(unit);
           return;
         }
         if (sponsored === false) {

@@ -141,6 +141,15 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords),
         fallbackFields,
         onHide: pauseMediaIn,
+        classifyHidden: (item) => {
+          if (item.isAd === true) {
+            return 'ad';
+          }
+          if (item.isSuggested === true) {
+            return 'suggested';
+          }
+          return 'custom';
+        },
         conceal: {
           doc: page.doc,
           ...(page.env ? { env: page.env } : {}),

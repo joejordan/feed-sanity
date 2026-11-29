@@ -31,7 +31,7 @@ export type RequireLazy = (
   callback: (...modules: unknown[]) => void,
 ) => unknown;
 
-const BOOT_POLL_MS = 50;
+const BOOT_POLL_MS = 10;
 const LAZY_POLL_MS = 500;
 const MAX_LOADER_WAIT_MS = 15_000;
 
@@ -40,6 +40,30 @@ export function readModulesMap(loader: PageLoader): Loose | undefined {
   const debug = loadModule(loader, '__debug');
   const map = isObject(debug) ? debug.modulesMap : undefined;
   return isObject(map) ? map : undefined;
+}
+
+/** Reads one module entry object from `require('__debug').modulesMap[name]`, if present. */
+export function readModuleEntry(loader: PageLoader, name: string): Loose | undefined {
+  const map = readModulesMap(loader);
+  const entry = map ? map[name] : undefined;
+  return isObject(entry) ? entry : undefined;
+}
+
+/** Writes `value` onto `target[key]` when writable, returning whether the property holds `value`. */
+export function writeProp(target: Loose, key: string, value: unknown): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  if (descriptor === undefined || descriptor.writable !== true) {
+    return false;
+  }
+  if (target[key] === value) {
+    return true;
+  }
+  try {
+    target[key] = value;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export interface ObserveModulesOptions {

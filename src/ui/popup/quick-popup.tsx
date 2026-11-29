@@ -15,7 +15,7 @@ import type { DragHandleProps } from '../primitives';
 import type { AnalyzedSavedTheme } from './popup-theme-card';
 import type { SiteQuickConfig, StarterModeId } from './starter-modes';
 import type { UnattachedSupportedTab } from './unsupported-tab-view';
-import { NAME, SUPPORT_URL } from '../../../project';
+import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
 import { CUSTOM_FILTERS_KEY, readFilters } from '../../core/filter-types';
 import { createLogger } from '../../core/log';
 import { createSiteSettings } from '../../core/site-settings';
@@ -61,7 +61,7 @@ import {
   getSiteQuickConfig,
   isCustomizedSetup,
 } from './starter-modes';
-import { PopupBrandBar, UnsupportedTabView } from './unsupported-tab-view';
+import { PopupBrandBar, PopupFooter, UnsupportedTabView } from './unsupported-tab-view';
 
 export type { UnattachedSupportedTab } from './unsupported-tab-view';
 
@@ -673,6 +673,7 @@ function ActiveTabView({
       <PopupBrandBar
         {...(dragAttrs ? { dragAttrs, showGrip: true } : {})}
         closeButton={closeButton}
+        onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
         onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
       />
 
@@ -819,23 +820,11 @@ function ActiveTabView({
 
       {toastEl}
 
-      <footer className="qp-footer">
-        <button
-          type="button"
-          className="qp-btn qp-btn-ghost"
-          onClick={() => onOpenSettings('Appearance')}
-        >
-          <UiIcon name="sparkles" size={13} />
-          Theme Studio
-        </button>
-        <button
-          type="button"
-          className="qp-btn primary qp-btn-grow"
-          onClick={() => onOpenSettings(siteConfig.filterSection)}
-        >
-          All {activeTab.displayName} settings →
-        </button>
-      </footer>
+      <PopupFooter
+        settingsLabel={`All ${activeTab.displayName} settings →`}
+        settingsSection={siteConfig.filterSection}
+        onOpenSettings={onOpenSettings}
+      />
     </div>
   );
 }

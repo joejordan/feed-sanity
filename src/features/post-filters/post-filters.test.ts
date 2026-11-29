@@ -575,6 +575,45 @@ describe('post_filters', () => {
       await options.set('hide_sponsored_posts', false);
       expect(ad.hasAttribute(HIDDEN_ATTR)).toBe(false);
     });
+
+    it('remembers ad status and Show/Hide state across remounts until the feed resets', async () => {
+      const ask = vi.fn<() => Promise<unknown>>(() => Promise.resolve(SPONSORED_ANSWER));
+      await start(
+        { hide_sponsored_posts: true, post_filters_notes: true },
+        askingBridge(ask as PageWorld['ask']),
+      );
+
+      const first = posts.add(makePost('<p>Sponsored post</p>'), '1001');
+      await vi.waitFor(() => expect(filtered(first)).toBe('hidden'));
+      expect(ask).toHaveBeenCalledTimes(1);
+
+      // User reveals the filtered ad via its note.
+      note(first)?.click();
+      expect(filtered(first)).toBe('shown');
+
+      // Slot is detached and later remounted with the same post ID in the same feed session.
+      posts.remove(first);
+      const remounted = posts.add(makePost('<p>Sponsored post</p>', { id: '1001' }), '1001');
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(filtered(remounted)).toBe('shown');
+
+      // Also restores ad & revealed state even if a pending `postSponsored` resolves null after `onAdd(id)`.
+      posts.remove(remounted);
+      const pending = Promise.withResolvers<unknown>();
+      ask.mockReturnValueOnce(pending.promise);
+      const twoStep = posts.add(makePost('<p>Sponsored post</p>'), '1001');
+      expect(filtered(twoStep)).toBe('shown');
+      pending.resolve(null);
+      await Promise.resolve();
+      posts.update(twoStep);
+      expect(filtered(twoStep)).toBe('shown');
+
+      // After a feed reset (switching feeds), remembered session state is cleared.
+      posts.reset();
+      const afterReset = posts.add(makePost('<p>Sponsored post</p>', { id: '1001' }), '1001');
+      await vi.waitFor(() => expect(filtered(afterReset)).toBe('hidden'));
+      expect(ask).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe('no flash', () => {

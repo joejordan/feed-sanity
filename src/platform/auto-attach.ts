@@ -1,3 +1,4 @@
+import type { PopupTabState } from '../core/platform';
 import type { PageWorldSiteId, SiteId } from '../sites/manifest';
 import { isRecord } from '../core/storage';
 import { isExcludedUrl, matchesMatchPattern } from '../core/urls';
@@ -11,11 +12,17 @@ export const ATTACH_TAB = 'feed-sanity/attach-tab';
 export interface AttachTabMessage {
   readonly type: typeof ATTACH_TAB;
   readonly tabId: number;
+  /** True when the caller already confirmed the tab has no live listener (`tabs.sendMessage` rejected). */
+  readonly skipProbe?: boolean;
 }
 
-export const attachTabMessage = (tabId: number): AttachTabMessage => ({
+export const attachTabMessage = (
+  tabId: number,
+  options?: { readonly skipProbe?: boolean },
+): AttachTabMessage => ({
   type: ATTACH_TAB,
   tabId,
+  ...(options?.skipProbe ? { skipProbe: true } : {}),
 });
 
 export function isAttachTabMessage(value: unknown): value is AttachTabMessage {
@@ -24,7 +31,8 @@ export function isAttachTabMessage(value: unknown): value is AttachTabMessage {
     value.type === ATTACH_TAB &&
     typeof value.tabId === 'number' &&
     Number.isInteger(value.tabId) &&
-    value.tabId >= 0
+    value.tabId >= 0 &&
+    (value.skipProbe === undefined || typeof value.skipProbe === 'boolean')
   );
 }
 
@@ -48,6 +56,7 @@ export type AttachableScriptFile = AttachableContentScript | AttachablePageWorld
 
 export interface AttachableSiteSpec {
   readonly siteId: AttachableSiteId;
+  readonly displayName: string;
   readonly matches: readonly string[];
   readonly excludeMatches: readonly string[];
   readonly excludeGlobs: readonly string[];
@@ -67,6 +76,7 @@ function pageWorldFile(siteId: PageWorldSiteId): AttachablePageWorldScript {
  */
 export const ATTACHABLE_SITES: readonly AttachableSiteSpec[] = SITE_MANIFEST.map((site) => ({
   siteId: site.id,
+  displayName: site.displayName,
   matches: site.matches,
   excludeMatches: site.excludeMatches,
   excludeGlobs: site.excludeGlobs,
@@ -121,29 +131,50 @@ export interface AutoAttachApi {
 
 const PING_TIMEOUT_MS = 1200;
 
-type TabProbeResult = 'attached' | 'timeout' | 'unattached';
+export type PopupTabProbeResult =
+  | { readonly kind: 'ok'; readonly state: PopupTabState }
+  | { readonly kind: 'unattached' }
+  | { readonly kind: 'timeout' };
 
-async function probeTabAttached(
-  tabs: AutoAttachTabsApi,
+/**
+ * Probes `tabId` for a live Feed Sanity content script with a bounded timeout and
+ * optional abort signal, distinguishing immediate rejection (`'unattached'`) from
+ * a slow/throttled tab (`'timeout'`).
+ */
+export async function queryTabPopupState(
+  tabs: Pick<AutoAttachTabsApi, 'sendMessage'>,
   tabId: number,
   timeoutMs = PING_TIMEOUT_MS,
-): Promise<TabProbeResult> {
+  signal?: AbortSignal,
+): Promise<PopupTabProbeResult> {
+  if (signal?.aborted) {
+    return { kind: 'timeout' };
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
-    return await Promise.race([
+    return await Promise.race<PopupTabProbeResult>([
       Promise.resolve()
         .then(() => tabs.sendMessage(tabId, GET_POPUP_STATE))
         .then(
-          (reply): TabProbeResult => (isPopupTabState(reply) ? 'attached' : 'unattached'),
-          (): TabProbeResult => 'unattached',
+          (reply): PopupTabProbeResult =>
+            isPopupTabState(reply) ? { kind: 'ok', state: reply } : { kind: 'unattached' },
+          (): PopupTabProbeResult => ({ kind: 'unattached' }),
         ),
-      new Promise<TabProbeResult>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+      new Promise<PopupTabProbeResult>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        if (signal) {
+          onAbort = () => resolve({ kind: 'timeout' });
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
       }),
     ]);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
     }
   }
 }
@@ -152,6 +183,8 @@ export interface AttachTabOptions {
   readonly sites?: readonly AttachableSiteSpec[];
   /** Skip tabs whose `status` is `'loading'` (default `true` for background sweeps). */
   readonly skipLoading?: boolean;
+  /** Skip the pre-injection `GET_POPUP_STATE` probe when the caller already observed an unattached rejection. */
+  readonly skipProbe?: boolean;
 }
 
 const inFlightTabs = new Map<number, Promise<boolean>>();
@@ -170,7 +203,7 @@ export function attachTab(
   tab: AutoAttachTab,
   options: AttachTabOptions = {},
 ): Promise<boolean> {
-  const { sites = ATTACHABLE_SITES, skipLoading = true } = options;
+  const { sites = ATTACHABLE_SITES, skipLoading = true, skipProbe = false } = options;
   const tabId = tab.id;
   if (
     tabId === undefined ||
@@ -189,11 +222,13 @@ export function attachTab(
     return existing;
   }
   const task = (async (): Promise<boolean> => {
-    const probe = await probeTabAttached(api.tabs, tabId);
-    // Do not destructively re-inject tabs that are either already attached or
-    // merely slow/throttled to respond.
-    if (probe !== 'unattached') {
-      return false;
+    if (!skipProbe) {
+      const probe = await queryTabPopupState(api.tabs, tabId);
+      // Do not destructively re-inject tabs that are either already attached or
+      // merely slow/throttled to respond.
+      if (probe.kind !== 'unattached') {
+        return false;
+      }
     }
     try {
       await api.scripting.executeScript({
@@ -312,7 +347,7 @@ export function attachTabListener(
     if (!isAttachTabMessage(message) || !isTrustedExtensionSender(sender, ownOrigin)) {
       return;
     }
-    const { tabId } = message;
+    const { tabId, skipProbe } = message;
     const resolveTab = async (): Promise<AutoAttachTab | undefined> => {
       if (api.tabs.get) {
         try {
@@ -325,7 +360,11 @@ export function attachTabListener(
       return tabs.find((tab) => tab.id === tabId);
     };
     void resolveTab()
-      .then((tab) => (tab ? attachTab(api, tab, { sites, skipLoading: false }) : false))
+      .then((tab) =>
+        tab
+          ? attachTab(api, tab, { sites, skipLoading: false, skipProbe: Boolean(skipProbe) })
+          : false,
+      )
       .then(
         (attached) => sendResponse({ attached }),
         () => sendResponse({ attached: false }),

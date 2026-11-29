@@ -258,3 +258,47 @@ test('extension toolbar popup previews & switches My Themes, pauses live backdro
     )
     .toEqual({ backdrop: true, accent: '#22c55e' });
 });
+
+test('Stats for Nerds tracks blocked ads and scroll mileage live and opens from the toolbar popup', async ({
+  page,
+  openPopup,
+}) => {
+  await page.goto(FEED);
+  await expect(page.locator('[aria-posinset]').first()).toBeVisible();
+
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Focus', exact: true }).click();
+  const adPost = page
+    .locator('[aria-posinset]')
+    .filter({ has: page.locator('h4', { hasText: 'Sourdough School' }) });
+  await expect(adPost).toHaveAttribute(FILTERED_ATTR, FILTERED_HIDDEN);
+
+  // Scroll the feed to register real scroll mileage on the odometer.
+  const scrolledPx = await page.evaluate(() => {
+    window.scrollTo(0, 480);
+    document.dispatchEvent(new Event('scroll'));
+    return Math.round(window.scrollY);
+  });
+  expect(scrolledPx).toBeGreaterThan(0);
+  await page.waitForTimeout(250);
+
+  // Clicking the Stats for Nerds button in the popup footer deep-links directly to Stats for Nerds.
+  await popup.getByRole('button', { name: 'Stats for Nerds' }).click();
+  const dialog = page.getByRole('dialog', { name: OPTIONS_TITLE });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Stats for Nerds' })).toBeVisible();
+  await expect(dialog.locator('.ns-trophy', { hasText: 'First Blood' })).toHaveAttribute(
+    'data-unlocked',
+    'true',
+  );
+  await expect(dialog.getByText(/Noisiest: Facebook/)).toBeVisible();
+  await expect(dialog.getByText(`${scrolledPx.toLocaleString()} px`)).toBeVisible();
+
+  // Absurd unit converter (Titanics & Raccoons) and Metric toggle respond live.
+  await dialog.getByRole('button', { name: /Titanics/ }).click();
+  await expect(dialog.locator('.ns-odometer-absurd')).toContainText(/Titanic/);
+  await dialog.getByRole('button', { name: /Raccoons/ }).click();
+  await expect(dialog.locator('.ns-odometer-absurd')).toContainText(/raccoons/);
+  await dialog.getByRole('button', { name: 'km / m' }).click();
+  await expect(dialog.locator('.ns-odometer-digits')).toHaveText(/\b(cm|m|km)$/);
+});

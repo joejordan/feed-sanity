@@ -1,0 +1,1482 @@
+/* Every class here starts with ns-, because all panels share the dialog's shadow root. */
+
+.ns-panel {
+  --ns-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ns-panel p {
+  margin: 0;
+}
+
+/* Top toolbar: scope selector, unit toggle, and receipt copy */
+.ns-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ns-toolbar-left,
+.ns-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ns-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Retro-lab Hero Rank & Telemetry Deck */
+.ns-hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 15px 16px;
+  border: 1px solid color-mix(in srgb, var(--fs-accent) 26%, var(--fs-divider));
+  border-radius: 12px;
+  background:
+    radial-gradient(
+      circle at 1px 1px,
+      color-mix(in srgb, var(--fs-accent) 11%, transparent) 1px,
+      transparent 0
+    )
+    0 0 / 16px 16px,
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--fs-accent) 9%, var(--fs-card-bg)) 0%,
+      var(--fs-card-bg) 58%
+    );
+}
+
+.ns-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ns-rank-identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.ns-rank-glyph {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--fs-accent) 34%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-accent) 12%, var(--fs-control-bg));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  line-height: 1;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%);
+}
+
+.ns-rank-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ns-lab-kicker {
+  font-family: var(--ns-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fs-accent);
+}
+
+.ns-rank-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ns-rank-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--fs-text);
+  line-height: 1.2;
+}
+
+.ns-level-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--fs-accent) 42%, var(--fs-divider));
+  background: var(--fs-accent-surface);
+  color: var(--fs-accent);
+  font-family: var(--ns-mono);
+  font-size: 11px;
+  font-weight: 780;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-rank-tagline {
+  font-size: 12px;
+  color: var(--fs-text-secondary);
+  line-height: 1.4;
+}
+
+.ns-hero-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ns-xp-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ns-xp-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--fs-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-xp-score {
+  font-family: var(--ns-mono);
+  font-weight: 700;
+  color: var(--fs-text);
+}
+
+.ns-progress-track {
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fs-divider) 65%, transparent);
+  overflow: hidden;
+}
+
+.ns-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    var(--fs-accent) 0%,
+    color-mix(in srgb, var(--fs-accent) 68%, var(--fs-success)) 100%
+  );
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 4-up KPI grid */
+.ns-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px;
+}
+
+.ns-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 10px;
+  background: var(--fs-card-bg);
+  min-width: 0;
+}
+
+.ns-kpi-accent {
+  border-color: color-mix(in srgb, var(--fs-accent) 34%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-accent) 6%, var(--fs-card-bg));
+}
+
+.ns-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fs-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ns-kpi-value {
+  font-size: 20px;
+  font-weight: 780;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fs-text);
+  line-height: 1.15;
+}
+
+.ns-kpi-sub {
+  font-size: 11px;
+  color: var(--fs-text-secondary);
+  line-height: 1.35;
+}
+
+/* Shared padded body for cards without their own layout */
+.ns-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+
+/*
+ * Scroll-Odometer: drum bezel, absurd scale stage, unit keys, and gauge pods.
+ * Every colour is mixed from --fs-* tokens. Plain black and white appear only as
+ * translucent light and shadow on the moulded parts, and as the dark well behind the drums.
+ */
+.ns-odo {
+  --ns-glint: rgb(255 255 255 / 14%);
+  --ns-shade: rgb(0 0 0 / 30%);
+  --ns-edge: color-mix(in srgb, var(--fs-text) 14%, var(--fs-divider));
+  --ns-part: color-mix(in srgb, var(--fs-text) 4%, var(--fs-card-bg));
+  --ns-swing: cubic-bezier(0.22, 1, 0.36, 1);
+  gap: 14px;
+}
+
+.ns-odo-deck {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* Drum odometer bezel: a riveted plate around a dark well of counter wheels */
+.ns-bezel {
+  --ns-rivet: color-mix(in srgb, var(--fs-text) 34%, transparent);
+  flex: 1 0 auto;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 9px;
+  padding: 12px 18px 16px;
+  border: 1px solid var(--ns-edge);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 9px 9px, var(--ns-rivet) 0 1.5px, transparent 2.2px),
+    radial-gradient(circle at calc(100% - 9px) 9px, var(--ns-rivet) 0 1.5px, transparent 2.2px),
+    radial-gradient(circle at 9px calc(100% - 9px), var(--ns-rivet) 0 1.5px, transparent 2.2px),
+    radial-gradient(
+      circle at calc(100% - 9px) calc(100% - 9px),
+      var(--ns-rivet) 0 1.5px,
+      transparent 2.2px
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--fs-text) 10%, var(--fs-card-bg)) 0%,
+      var(--ns-part) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 var(--ns-glint),
+    inset 0 -2px 0 color-mix(in srgb, var(--fs-text) 7%, transparent);
+}
+
+.ns-bezel-plates {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fs-text-secondary);
+}
+
+.ns-bezel-raw {
+  padding: 1px 6px;
+  border: 1px solid var(--ns-edge);
+  border-radius: 4px;
+  background: var(--fs-control-bg);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fs-text) 10%, transparent);
+  color: var(--fs-text);
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-odo-window {
+  display: flex;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #000 84%, var(--fs-card-bg));
+  box-shadow:
+    inset 0 2px 5px rgb(0 0 0 / 55%),
+    0 1px 0 var(--ns-glint);
+}
+
+.ns-odometer-digits {
+  --ns-drum-face: color-mix(in srgb, var(--fs-text) 82%, var(--fs-card-bg));
+  display: inline-flex;
+  flex-wrap: nowrap;
+  margin-inline: auto;
+  gap: 2px;
+  color: var(--fs-card-bg);
+  font-family: var(--ns-mono);
+  font-size: 30px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ns-odometer-digits[data-compact="true"] {
+  font-size: 22px;
+}
+
+/* One counter wheel: shaded top and bottom so the face reads as a curved drum */
+.ns-drum {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 46px;
+  border-radius: 5px;
+  overflow: hidden;
+  background:
+    linear-gradient(
+      180deg,
+      rgb(0 0 0 / 40%) 0%,
+      transparent 24%,
+      rgb(255 255 255 / 10%) 46%,
+      transparent 68%,
+      rgb(0 0 0 / 44%) 100%
+    ),
+    var(--ns-drum-face);
+}
+
+.ns-odometer-digits[data-compact="true"] .ns-drum {
+  width: 22px;
+  height: 38px;
+}
+
+.ns-odometer-digits[data-compact="true"] .ns-drum[data-kind="mark"] {
+  width: 11px;
+}
+
+.ns-odometer-digits[data-compact="true"] .ns-drum[data-kind="unit"] {
+  width: auto;
+  padding: 0 7px;
+  font-size: 14px;
+}
+
+/* Split-flap seam across the middle of the wheel */
+.ns-drum::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 1px;
+  background: rgb(0 0 0 / 32%);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 9%);
+}
+
+.ns-drum[data-kind="mark"] {
+  width: 14px;
+}
+
+.ns-drum[data-kind="gap"] {
+  width: 4px;
+  background: none;
+}
+
+.ns-drum[data-kind="gap"]::after {
+  content: none;
+}
+
+/* The unit rides on its own accent wheel, like the odd-coloured tenths wheel of a car odometer */
+.ns-drum[data-kind="unit"] {
+  --ns-drum-face: var(--fs-accent);
+  width: auto;
+  padding: 0 9px;
+  color: var(--fs-accent-text, var(--fs-card-bg));
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}
+
+.ns-drum-glyph {
+  display: block;
+  animation: ns-drum-roll 420ms var(--ns-swing) both;
+  animation-delay: calc((var(--ns-slot, 1) - 1) * 32ms);
+}
+
+@keyframes ns-drum-roll {
+  from {
+    transform: translateY(-90%);
+    opacity: 0.15;
+  }
+}
+
+/* Absurd scale stage: the chosen specimen under a spotlight, measured against a tape */
+.ns-stage {
+  flex: 3 1 300px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 12px;
+  background:
+    radial-gradient(
+      130px 96px at 38px 36px,
+      color-mix(in srgb, var(--fs-accent) 17%, transparent),
+      transparent
+    ),
+    var(--fs-control-bg);
+}
+
+.ns-stage-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 13px;
+}
+
+.ns-specimen {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 3px;
+  border: 1px solid color-mix(in srgb, var(--fs-accent) 42%, var(--fs-divider));
+  border-radius: 50%;
+  outline: 1px dashed color-mix(in srgb, var(--fs-accent) 48%, var(--fs-divider));
+  outline-offset: 3px;
+  background:
+    radial-gradient(circle at 32% 24%, var(--ns-glint), transparent 58%),
+    color-mix(in srgb, var(--fs-accent) 10%, var(--fs-card-bg));
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--fs-text) 12%, transparent);
+  font-size: 25px;
+  line-height: 1;
+  animation: ns-specimen-pop 380ms var(--ns-swing) both;
+}
+
+@keyframes ns-specimen-pop {
+  from {
+    transform: scale(0.55) rotate(-16deg);
+  }
+
+  62% {
+    transform: scale(1.1) rotate(5deg);
+  }
+}
+
+.ns-stage-copy {
+  flex: 1 1 150px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ns-odometer-absurd {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--fs-text);
+}
+
+.ns-absurd-approx {
+  font-weight: 500;
+  color: var(--fs-text-secondary);
+}
+
+.ns-absurd-count {
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fs-accent);
+}
+
+.ns-odometer-quip {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fs-text-secondary);
+}
+
+/* Tape measure: amber tape, ticks every 2% and 10%, and a hairline cursor carrying the specimen */
+.ns-ruler {
+  position: relative;
+  height: 26px;
+  margin-top: 22px;
+  border: 1px solid var(--ns-edge);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fs-warning) 11%, var(--fs-card-bg));
+  box-shadow:
+    inset 0 1px 0 var(--ns-glint),
+    0 2px 0 color-mix(in srgb, var(--fs-text) 9%, transparent);
+}
+
+.ns-ruler::after {
+  --ns-tick: color-mix(in srgb, var(--fs-text) 62%, transparent);
+  --ns-tick-soft: color-mix(in srgb, var(--fs-text) 34%, transparent);
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(90deg, var(--ns-tick) 0 1.5px, transparent 1.5px 10%) 0 0 / 100% 54%
+    no-repeat,
+    repeating-linear-gradient(90deg, var(--ns-tick-soft) 0 1px, transparent 1px 2%) 0 0 / 100% 27%
+    no-repeat;
+}
+
+.ns-ruler-fill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--fs-warning) 36%, transparent);
+  transform: scaleX(var(--ns-progress, 0));
+  transform-origin: 0 50%;
+  transition: transform 520ms var(--ns-swing);
+}
+
+.ns-ruler-cursor {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  transform: translateX(calc(var(--ns-progress, 0) * 100%));
+  transition: transform 520ms var(--ns-swing);
+}
+
+.ns-ruler-cursor::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  bottom: -3px;
+  left: -1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--fs-accent);
+}
+
+.ns-ruler-rider {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  transform: translateX(-50%);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.ns-ruler-scale {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--fs-text-secondary);
+}
+
+.ns-ruler-end {
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-ruler-note {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+/* Unit keys: chunky preset buttons that sink when chosen and light a small lamp */
+.ns-unit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 6px;
+}
+
+.ns-unit-chip {
+  --ns-key-side: color-mix(in srgb, var(--fs-text) 20%, var(--fs-card-bg));
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid var(--ns-edge);
+  border-radius: 8px;
+  background: linear-gradient(180deg, var(--fs-card-bg) 0%, var(--fs-control-bg) 100%);
+  box-shadow:
+    inset 0 1px 0 var(--ns-glint),
+    0 2px 0 var(--ns-key-side);
+  color: var(--fs-text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition:
+    transform 90ms ease,
+    box-shadow 90ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.ns-unit-chip::before {
+  content: "";
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fs-text-secondary) 34%, transparent);
+  box-shadow: inset 0 1px 1px var(--ns-shade);
+}
+
+.ns-unit-chip:hover {
+  border-color: color-mix(in srgb, var(--fs-accent) 48%, var(--fs-divider));
+  color: var(--fs-text);
+}
+
+.ns-unit-chip[aria-pressed="true"] {
+  border-color: var(--fs-accent);
+  background:
+    linear-gradient(var(--fs-accent-surface), var(--fs-accent-surface)), var(--fs-control-bg);
+  box-shadow:
+    inset 0 2px 3px color-mix(in srgb, var(--fs-accent) 24%, transparent),
+    0 1px 0 var(--ns-key-side);
+  color: var(--fs-accent);
+  transform: translateY(1px);
+}
+
+.ns-unit-chip[aria-pressed="true"]::before {
+  background: var(--fs-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fs-accent) 26%, transparent);
+}
+
+.ns-unit-chip:focus-visible {
+  outline: 2px solid var(--fs-accent);
+  outline-offset: 2px;
+}
+
+.ns-unit-chip:active {
+  box-shadow: inset 0 2px 3px var(--ns-shade);
+  transform: translateY(2px);
+}
+
+/* Gauge pods: tachometer, mouse wheel, and ad spacing */
+.ns-pods {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(178px, 1fr));
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--fs-divider);
+}
+
+.ns-pod {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "label label"
+    "dial value"
+    "note note";
+  align-items: center;
+  gap: 5px 10px;
+  padding: 9px 11px 10px;
+  border: 1px solid var(--fs-divider-subtle);
+  border-radius: 10px;
+  background: var(--ns-part);
+  box-shadow: inset 0 1px 0 var(--ns-glint);
+}
+
+.ns-pod-label {
+  grid-area: label;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fs-text-secondary);
+}
+
+.ns-pod-dial {
+  grid-area: dial;
+  display: block;
+}
+
+.ns-pod-value {
+  grid-area: value;
+  font-family: var(--ns-mono);
+  font-size: 16px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  color: var(--fs-text);
+}
+
+.ns-pod-note {
+  grid-area: note;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fs-text-secondary);
+}
+
+.ns-gauge {
+  width: 56px;
+  height: 33px;
+  overflow: visible;
+}
+
+/* Each arc keeps a faint tint of its zone so the redline shows before the needle gets there */
+.ns-gauge-seg {
+  --ns-zone: var(--fs-success);
+  fill: none;
+  stroke: color-mix(in srgb, var(--ns-zone) 26%, var(--fs-divider));
+  stroke-width: 6;
+}
+
+.ns-gauge-seg:nth-of-type(n + 3) {
+  --ns-zone: var(--fs-warning);
+}
+
+.ns-gauge-seg:nth-of-type(n + 5) {
+  --ns-zone: var(--fs-error, #dc2626);
+}
+
+.ns-gauge-seg[data-lit="true"] {
+  stroke: var(--ns-zone);
+}
+
+.ns-gauge-needle {
+  stroke: var(--fs-text);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(var(--ns-needle, -90deg));
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  transition: transform 620ms cubic-bezier(0.34, 1.45, 0.5, 1);
+}
+
+.ns-gauge-hub,
+.ns-wheel-axle {
+  fill: var(--fs-text);
+}
+
+/* Notched desktop mouse-wheel dial: rotates to the current fractional turn */
+.ns-wheel {
+  width: 40px;
+  height: 40px;
+}
+
+.ns-wheel-rotor {
+  transform: rotate(var(--ns-wheel-rot, 0deg));
+  transform-box: view-box;
+  transform-origin: 22px 22px;
+  transition: transform 520ms var(--ns-swing);
+}
+
+.ns-wheel-rim {
+  fill: var(--fs-control-bg);
+  stroke: var(--ns-edge);
+  stroke-width: 1.8;
+}
+
+/* 24 detents around r=15.5 (circumference ≈ 97.39, pitch ≈ 4.058) */
+.ns-wheel-notches {
+  fill: none;
+  stroke: color-mix(in srgb, var(--fs-text-secondary) 52%, transparent);
+  stroke-width: 3;
+  stroke-dasharray: 1.5 2.558;
+}
+
+.ns-wheel-core {
+  fill: var(--fs-card-bg);
+  stroke: var(--fs-divider);
+  stroke-width: 1.2;
+}
+
+.ns-wheel-marker {
+  stroke: var(--fs-accent);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.ns-wheel[data-empty="true"] {
+  opacity: 0.65;
+}
+
+/* Trip-economy ring gauge for average scroll distance between ads */
+.ns-economy {
+  --ns-eco-tone: var(--fs-text-secondary);
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: conic-gradient(
+    var(--ns-eco-tone) calc(var(--ns-fill, 0) * 1turn),
+    color-mix(in srgb, var(--fs-text) 14%, transparent) 0
+  );
+}
+
+.ns-economy[data-tone="success"] {
+  --ns-eco-tone: var(--fs-success);
+}
+
+.ns-economy[data-tone="warning"] {
+  --ns-eco-tone: var(--fs-warning);
+}
+
+.ns-economy[data-tone="error"] {
+  --ns-eco-tone: var(--fs-error, #dc2626);
+}
+
+.ns-economy::before {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: var(--fs-card-bg);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--fs-text) 10%, transparent);
+}
+
+.ns-economy-dot {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ns-eco-tone);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ns-eco-tone) 22%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ns-drum-glyph,
+  .ns-specimen {
+    animation: none;
+  }
+
+  .ns-progress-fill,
+  .ns-ruler-fill,
+  .ns-ruler-cursor,
+  .ns-gauge-needle,
+  .ns-wheel-rotor,
+  .ns-stack-seg,
+  .ns-unit-chip {
+    transition: none;
+  }
+}
+
+/* Platform Showdown Leaderboard */
+.ns-platform-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ns-platform-item {
+  position: relative;
+}
+
+.ns-platform-item + .ns-platform-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--fs-divider-subtle);
+}
+
+.ns-platform-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.ns-platform-btn:hover {
+  background: color-mix(in srgb, var(--fs-hover) 58%, transparent);
+}
+
+.ns-platform-btn:focus-visible {
+  outline: 2px solid var(--fs-accent);
+  outline-offset: -2px;
+}
+
+.ns-platform-btn[data-active="true"] {
+  background: color-mix(in srgb, var(--fs-accent) 8%, transparent);
+}
+
+.ns-platform-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ns-platform-identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ns-platform-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--fs-divider);
+  background: var(--fs-control-bg);
+  color: var(--fs-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ns-platform-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fs-text);
+}
+
+.ns-platform-nums {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--fs-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-platform-nums strong {
+  color: var(--fs-text);
+  font-weight: 700;
+}
+
+.ns-stack-bar-wrap {
+  position: relative;
+  width: 100%;
+  padding: 4px 0;
+  margin: -4px 0;
+}
+
+.ns-stack-bar {
+  display: flex;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fs-divider) 55%, transparent);
+  overflow: hidden;
+  gap: 1px;
+}
+
+.ns-stack-seg {
+  height: 100%;
+  min-width: 4px;
+  transition:
+    filter 110ms ease,
+    opacity 110ms ease;
+}
+
+.ns-stack-bar[data-hovering="true"] .ns-stack-seg:not([data-hovered="true"]) {
+  opacity: 0.55;
+}
+
+.ns-stack-seg[data-hovered="true"] {
+  filter: brightness(1.12);
+}
+
+.ns-bar-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 9px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 7px;
+  background: var(--fs-card-bg);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 22%);
+  color: var(--fs-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ns-bar-tooltip strong {
+  color: var(--fs-text);
+  font-weight: 700;
+}
+
+.ns-bar-tooltip[data-align="left"] {
+  left: 0;
+}
+
+.ns-bar-tooltip[data-align="center"] {
+  transform: translateX(-50%);
+}
+
+.ns-bar-tooltip[data-align="right"] {
+  right: 0;
+}
+
+.ns-bar-ads {
+  background: var(--fs-accent);
+}
+
+.ns-bar-suggested {
+  background: var(--fs-warning);
+}
+
+.ns-bar-custom {
+  background: var(--fs-success);
+}
+
+.ns-bar-other {
+  background: var(--fs-text-secondary);
+}
+
+.ns-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--fs-divider-subtle);
+  font-size: 11px;
+  color: var(--fs-text-secondary);
+}
+
+.ns-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ns-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* 14-day Sanity EKG chart */
+.ns-ekg-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ns-ekg-svg {
+  width: 100%;
+  height: 112px;
+  display: block;
+}
+
+.ns-ekg-gridline {
+  stroke: var(--fs-divider-subtle);
+  stroke-dasharray: 3 3;
+  stroke-width: 1;
+}
+
+.ns-ekg-bar-other {
+  fill: color-mix(in srgb, var(--fs-text-secondary) 42%, transparent);
+}
+
+.ns-ekg-bar-ads {
+  fill: var(--fs-accent);
+}
+
+.ns-ekg-bar-empty {
+  fill: color-mix(in srgb, var(--fs-divider) 60%, transparent);
+}
+
+.ns-ekg-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--fs-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-empty-note {
+  font-size: 12px;
+  color: var(--fs-text-secondary);
+  line-height: 1.45;
+}
+
+/* Evolving Mastery Trophy Case */
+.ns-trophy-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ns-next-milestone {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--fs-divider-subtle);
+  background: color-mix(in srgb, var(--fs-accent) 6%, var(--fs-card-bg));
+}
+
+.ns-next-glyph {
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ns-next-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ns-next-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+}
+
+.ns-next-kicker {
+  font-family: var(--ns-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fs-accent);
+}
+
+.ns-next-title {
+  color: var(--fs-text);
+  font-weight: 700;
+}
+
+.ns-next-status {
+  margin-left: auto;
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fs-text-secondary);
+}
+
+.ns-trophy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+
+.ns-trophy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 10px;
+  background: var(--fs-control-bg);
+  transition: border-color 140ms ease;
+}
+
+.ns-trophy[data-unlocked="true"][data-tier="bronze"] {
+  border-color: color-mix(in srgb, var(--fs-warning) 34%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-warning) 5%, var(--fs-card-bg));
+}
+
+.ns-trophy[data-unlocked="true"][data-tier="silver"] {
+  border-color: color-mix(in srgb, var(--fs-accent) 40%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-accent) 7%, var(--fs-card-bg));
+}
+
+.ns-trophy[data-unlocked="true"][data-tier="gold"] {
+  border-color: color-mix(in srgb, var(--fs-warning) 56%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-warning) 10%, var(--fs-card-bg));
+}
+
+.ns-trophy[data-unlocked="true"][data-tier="mythic"] {
+  border-color: color-mix(in srgb, var(--fs-accent) 62%, var(--fs-warning));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--fs-accent) 12%, var(--fs-card-bg)) 0%,
+    color-mix(in srgb, var(--fs-warning) 10%, var(--fs-card-bg)) 100%
+  );
+}
+
+.ns-trophy[data-prestige="true"] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fs-accent) 32%, transparent);
+}
+
+.ns-trophy[data-unlocked="false"] {
+  opacity: 0.76;
+}
+
+.ns-trophy-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ns-trophy-track {
+  font-family: var(--ns-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--fs-text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ns-trophy-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ns-trophy-glyph {
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.ns-trophy[data-unlocked="false"] .ns-trophy-glyph {
+  filter: grayscale(0.85);
+}
+
+.ns-trophy-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fs-text);
+  line-height: 1.25;
+  flex: 1;
+  min-width: 0;
+}
+
+.ns-trophy-tier {
+  font-family: var(--ns-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--fs-divider);
+  color: var(--fs-text-secondary);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-trophy-tier[data-tier="bronze"] {
+  border-color: color-mix(in srgb, var(--fs-warning) 36%, var(--fs-divider));
+  color: color-mix(in srgb, var(--fs-warning) 80%, var(--fs-text));
+}
+
+.ns-trophy-tier[data-tier="silver"] {
+  border-color: color-mix(in srgb, var(--fs-accent) 42%, var(--fs-divider));
+  color: var(--fs-accent);
+}
+
+.ns-trophy-tier[data-tier="gold"] {
+  border-color: color-mix(in srgb, var(--fs-warning) 55%, var(--fs-divider));
+  color: var(--fs-warning);
+}
+
+.ns-trophy-tier[data-tier="mythic"] {
+  border-color: color-mix(in srgb, var(--fs-accent) 55%, var(--fs-warning));
+  color: var(--fs-accent);
+}
+
+.ns-trophy-tier[data-prestige="true"] {
+  background: var(--fs-accent-surface);
+}
+
+.ns-trophy-desc {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--fs-text-secondary);
+  flex: 1;
+}
+
+.ns-trophy-pips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ns-trophy-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fs-divider) 80%, transparent);
+}
+
+.ns-trophy-pip[data-filled="true"][data-rank="0"] {
+  background: color-mix(in srgb, var(--fs-warning) 75%, var(--fs-text-secondary));
+}
+
+.ns-trophy-pip[data-filled="true"][data-rank="1"] {
+  background: var(--fs-accent);
+}
+
+.ns-trophy-pip[data-filled="true"][data-rank="2"] {
+  background: var(--fs-warning);
+}
+
+.ns-trophy-pip[data-filled="true"][data-rank="3"] {
+  background: linear-gradient(135deg, var(--fs-accent), var(--fs-warning));
+}
+
+.ns-trophy-endless {
+  margin-left: auto;
+  font-family: var(--ns-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fs-text-secondary);
+}
+
+.ns-trophy[data-prestige="true"] .ns-trophy-endless {
+  color: var(--fs-accent);
+}
+
+.ns-trophy-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ns-trophy-status-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ns-trophy-status {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--fs-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ns-trophy[data-unlocked="true"] .ns-trophy-status {
+  color: var(--fs-accent);
+}
+
+.ns-trophy-next {
+  font-size: 10px;
+  color: var(--fs-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ns-trophy-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fs-divider) 65%, transparent);
+  overflow: hidden;
+}
+
+.ns-trophy-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fs-accent);
+}
+
+/* Thermal Receipt drawer & Reset section */
+.ns-receipt-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 9px;
+  border: 1px dashed var(--fs-divider);
+  background: var(--fs-control-bg);
+  color: var(--fs-text);
+  font-family: var(--ns-mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.ns-reset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ns-reset-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ns-reset-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--fs-error, #dc2626) 35%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-error, #dc2626) 8%, transparent);
+}
+
+.ns-danger {
+  border-color: color-mix(in srgb, var(--fs-error, #dc2626) 55%, var(--fs-divider));
+  color: var(--fs-error, #dc2626);
+}
+
+.ns-danger:hover {
+  background: color-mix(in srgb, var(--fs-error, #dc2626) 14%, transparent);
+}

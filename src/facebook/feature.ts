@@ -5,6 +5,7 @@ import type { OptionSpecs } from '../core/options';
 import type { PageWatcher } from '../core/page-watcher';
 import type { FeatureData } from '../core/saved';
 import type { SetHomeFeedResult } from './home-rails';
+import type { KeepFeedPostsAnswer } from './keep-feed-posts';
 import type { ComposerInfo, ComposerMode } from './post-composer';
 import type { StopFeedRefreshAnswer } from './stop-feed-refresh';
 import type { VideoSources } from './video-sources';
@@ -14,6 +15,8 @@ import { defineFeature as defineCoreFeature } from '../core/feature';
 import { IDENTITY_RESOLVER, isLocatorSpec, Locators, readLocatorOverrides } from '../core/locator';
 import { pageWatcher } from '../core/page-watcher';
 import { mountHomeLeftRail, mountHomeRightRail, setHomeFeed } from './home-rails';
+import { setKeepFeedPosts } from './keep-feed-posts';
+import { isReelPageType, pageContext } from './page';
 import { STOP_FEED_REFRESH } from './page-toggles';
 import { composerInfo, openPostComposer } from './post-composer';
 import { Posts } from './posts';
@@ -22,6 +25,22 @@ import { postSponsored, rightRailSponsored } from './sponsored';
 import { setStopFeedRefresh } from './stop-feed-refresh';
 import { videoSources } from './video-sources';
 import { Videos } from './videos';
+
+/** Document root marker stamped on always-dark Facebook media-theater routes (`/reel/`, `/reels/`). */
+export const FB_THEATER_ATTR = 'data-fs-fb-theater';
+
+/** Document root marker stamped on Facebook Stories routes (`/stories/`). */
+export const FB_STORIES_ATTR = 'data-fs-fb-stories';
+
+function syncFlagAttr(root: Element, attr: string, active: boolean): void {
+  if (active) {
+    if (root.getAttribute(attr) !== '1') {
+      root.setAttribute(attr, '1');
+    }
+  } else if (root.hasAttribute(attr)) {
+    root.removeAttribute(attr);
+  }
+}
 
 /**
  * The saved value that holds the user's replacement selectors, by locator
@@ -85,6 +104,12 @@ export interface FacebookBridge {
    */
   stopFeedRefresh: (signal?: AbortSignal) => Promise<StopFeedRefreshAnswer | null>;
   /**
+   * Keeps scrolled-past feed posts mounted (`maxPosts = 0` for unlimited, or a
+   * positive cap) while this feature's scope is alive, and restores Facebook's
+   * defaults when the scope is disposed.
+   */
+  keepFeedPosts: (maxPosts?: number, signal?: AbortSignal) => Promise<KeepFeedPostsAnswer | null>;
+  /**
    * The signed-in user's short name and ID for the inline post composer,
    * checked; see `composerInfo` in `src/facebook/post-composer.ts`.
    */
@@ -113,6 +138,9 @@ export interface FacebookBridge {
 
 /** The page-world bridge as `bindPage` takes it, before it is tied to a feature. */
 export type PageWorld = Pick<PageBridge, 'ask' | 'mount' | 'onStatus' | 'run' | 'set' | 'status'>;
+
+/** Per-bridge generation counter so stale scope disposals never disable a newer `keepFeedPosts` run. */
+const keepFeedPostsGenerations = new WeakMap<PageWorld, number>();
 
 /**
  * `bridge` with `onStatus` tied to the binder's scope, and each question
@@ -156,6 +184,35 @@ function bindBridge(bridge: PageWorld, { scope, listen }: Binder): FacebookBridg
     const stop = scope.add(handle);
     return scope.disposed ? null : stop;
   };
+  let keepFeedPostsActive = false;
+  let keepFeedPostsPending = 0;
+  let keepFeedPostsGen = 0;
+  let keepFeedPostsDisabled = false;
+  let keepFeedPostsCleanupRegistered = false;
+
+  const disableKeepFeedPostsOnce = (): void => {
+    if (keepFeedPostsDisabled || keepFeedPostsGenerations.get(bridge) !== keepFeedPostsGen) {
+      return;
+    }
+    keepFeedPostsDisabled = true;
+    void setKeepFeedPosts(bridge, false).catch(() => undefined);
+  };
+
+  const ensureKeepFeedPostsCleanup = (): void => {
+    if (keepFeedPostsCleanupRegistered) {
+      return;
+    }
+    keepFeedPostsCleanupRegistered = true;
+    scope.add(() => {
+      const shouldDisable =
+        keepFeedPostsActive || (keepFeedPostsPending > 0 && bridge.status().state === 'connected');
+      keepFeedPostsActive = false;
+      if (shouldDisable) {
+        disableKeepFeedPostsOnce();
+      }
+    });
+  };
+
   return {
     status: () => bridge.status(),
     onStatus: (listener) => listen((guarded) => bridge.onStatus(guarded), listener),
@@ -167,6 +224,24 @@ function bindBridge(bridge: PageWorld, { scope, listen }: Binder): FacebookBridg
     setHomeFeed: (feedStyle, refresh, signal) => setHomeFeed({ run }, feedStyle, refresh, signal),
     mountHomeLeftRail: (target, signal) => mountHomeLeftRail({ mount }, target, signal),
     mountHomeRightRail: (target, signal) => mountHomeRightRail({ mount }, target, signal),
+    keepFeedPosts: (maxPosts = 0, signal) => {
+      ensureKeepFeedPostsCleanup();
+      keepFeedPostsGen = (keepFeedPostsGenerations.get(bridge) ?? 0) + 1;
+      keepFeedPostsGenerations.set(bridge, keepFeedPostsGen);
+      keepFeedPostsPending++;
+      return setKeepFeedPosts({ run }, true, maxPosts, signal)
+        .then((answer) => {
+          if (scope.disposed) {
+            disableKeepFeedPostsOnce();
+          } else {
+            keepFeedPostsActive = true;
+          }
+          return answer;
+        })
+        .finally(() => {
+          keepFeedPostsPending--;
+        });
+    },
     stopFeedRefresh: (signal) => {
       let active = false;
       let disposed = false;
@@ -262,11 +337,27 @@ export function createPage(
   const { locate } = locators;
   const posts = new Posts(locate);
   const bridge = new PageBridge(installPageWorld, { reconnectOnReady: Boolean(env) });
-  env?.scope.add(() => {
-    stopOverrides();
-    posts.dispose();
-    bridge.dispose();
-  });
+  if (env) {
+    const syncRouteAttrs = (): void => {
+      const root = env.doc.documentElement;
+      if (!root) {
+        return;
+      }
+      const type = pageContext().type;
+      syncFlagAttr(root, FB_THEATER_ATTR, isReelPageType(type));
+      syncFlagAttr(root, FB_STORIES_ATTR, type === 'stories');
+    };
+    syncRouteAttrs();
+    const stopRouteAttrs = env.watcher.onUrlChange(syncRouteAttrs);
+    env.scope.add(() => {
+      stopRouteAttrs();
+      env.doc.documentElement?.removeAttribute(FB_THEATER_ATTR);
+      env.doc.documentElement?.removeAttribute(FB_STORIES_ATTR);
+      stopOverrides();
+      posts.dispose();
+      bridge.dispose();
+    });
+  }
   const page = bindPage({
     locate,
     posts,

@@ -1,12 +1,14 @@
 import type { OptionsPanel } from '../ui/options-dialog/panel';
 import type { DomEnvironment } from './dom-env';
 import type { Feature, PageFactory } from './feature';
+import type { NerdStatsClient, NerdStatsRecorder } from './nerd-stats';
 import type { Badge, Platform } from './platform';
 import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
 import type { SiteThemeMapping, ThemeDocumentV1, ThemeLibraryClient } from './theming';
 import { initSiteTheme, THEME_DATA_KEY } from '../ui/appearance';
 import { setSiteThemeCss } from '../ui/mount';
+import { nerdStatsPanel } from '../ui/nerd-stats/nerd-stats-panel';
 import { closeOptionsDialog, openOptionsDialog } from '../ui/options-dialog';
 import { sitesPanel } from '../ui/sites-panel';
 import { FeatureRunner } from './app';
@@ -14,6 +16,11 @@ import { PageBridge } from './bridge';
 import { createDomEnvironment } from './dom-env';
 import { CUSTOM_FILTERS_KEY } from './filter-types';
 import { createLogger } from './log';
+import {
+  createNerdStatsClient,
+  createSiteNerdStatsRecorder,
+  registerNerdStatsRecorder,
+} from './nerd-stats';
 import { Options } from './options';
 import { SavedData } from './saved';
 import { readSiteEnabledHint, writeSiteEnabledHint } from './site-hint';
@@ -311,6 +318,8 @@ export async function startSite<P, F extends PageFactory<P>>(
     readonly data: SavedData;
     readonly runner: FeatureRunner<P>;
     readonly theme: ReturnType<typeof initSiteTheme> | undefined;
+    readonly nerdStats: NerdStatsClient;
+    readonly recorder: NerdStatsRecorder;
     readonly ensurePanels: () => OptionsPanel[];
   }
 
@@ -318,6 +327,7 @@ export async function startSite<P, F extends PageFactory<P>>(
   let bootStore = platform.store;
   let siteSettings: ReturnType<typeof createSiteSettings> | undefined;
   let themeLibrary: ThemeLibraryClient | undefined;
+  let stopScrollTelemetry: (() => void) | undefined;
   let active = false;
   let generation = 0;
   let initialBootDone = false;
@@ -336,6 +346,8 @@ export async function startSite<P, F extends PageFactory<P>>(
     disposed = true;
     active = false;
     generation++;
+    stopScrollTelemetry?.();
+    stopScrollTelemetry = undefined;
     for (const cleanup of cleanups.splice(0)) {
       try {
         cleanup();
@@ -351,6 +363,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       runtime.env.dispose();
       runtime.options.dispose();
       runtime.data.dispose();
+      runtime.nerdStats.dispose();
       runtime = undefined;
     }
     siteSettings?.dispose?.();
@@ -441,6 +454,9 @@ export async function startSite<P, F extends PageFactory<P>>(
     }
     const options = new Options(bootStore, `${bootPrefix}/options`);
     const data = new SavedData(bootStore, bootPrefix);
+    const statsClient = createNerdStatsClient(platform.store);
+    const recorder = createSiteNerdStatsRecorder(site.id, statsClient);
+    registerNerdStatsRecorder(data, recorder);
     const env = createDomEnvironment({
       log: createLogger(`${site.id}-dom`),
       active,
@@ -482,6 +498,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       cachedPanels = [
         ...(theme ? [theme.panel] : []),
         ...sitePanels.slice(0, insertAt),
+        nerdStatsPanel(statsClient, site.id),
         sitesPanel(settings, site.id, waitForSiteSync, ensureSiteAccess()),
         ...sitePanels.slice(insertAt),
       ];
@@ -493,7 +510,17 @@ export async function startSite<P, F extends PageFactory<P>>(
         emitBadge(badge);
       }
     });
-    runtime = { env, page, options, data, runner, theme, ensurePanels };
+    runtime = {
+      env,
+      page,
+      options,
+      data,
+      runner,
+      theme,
+      nerdStats: statsClient,
+      recorder,
+      ensurePanels,
+    };
     return runtime;
   };
 
@@ -663,7 +690,10 @@ export async function startSite<P, F extends PageFactory<P>>(
   }
 
   const deactivate = (): void => {
+    stopScrollTelemetry?.();
+    stopScrollTelemetry = undefined;
     if (runtime) {
+      void runtime.nerdStats.flush(site.id);
       runtime.runner.stop();
       runtime.theme?.setActive(false);
       runtime.page.setActive?.(false);
@@ -707,6 +737,11 @@ export async function startSite<P, F extends PageFactory<P>>(
     current.env.setActive(true);
     current.page.setActive?.(true);
     current.theme?.setActive(true);
+    if (!stopScrollTelemetry) {
+      stopScrollTelemetry = current.recorder.attachScrollAndActivity(current.env.doc, (listener) =>
+        current.env.onUrlChange(listener),
+      );
+    }
     if (liveToggle) {
       // Let the GPU View Transition start smoothly before starting all site features.
       await yieldToPaint();

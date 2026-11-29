@@ -96,6 +96,7 @@ export function createThreadFiltersFeature<P extends CapablePage>(
           return keywords.some((word) => text.includes(word));
         },
         fallbackFields: fallbackRowFields,
+        classifyHidden: (row) => (row.isAd === true ? 'ad' : 'custom'),
       });
 
       options.watch(adsKey, (val) => {

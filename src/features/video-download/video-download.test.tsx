@@ -137,6 +137,27 @@ describe('video_download', () => {
     );
   });
 
+  it('places the save button below top-left controls on reels so it stays clear of expanding volume controls', async () => {
+    const reel = document.createElement('div');
+    reel.setAttribute('data-video-id', '300');
+    reel.setAttribute('data-index', '0');
+    const inner = document.createElement('div');
+    const { video } = fakeVideo({ duration: 20 });
+    inner.append(video);
+    const volumeBtn = document.createElement('div');
+    volumeBtn.setAttribute('role', 'button');
+    volumeBtn.setAttribute('aria-label', 'Mute');
+    reel.append(inner, volumeBtn);
+    placeAt(video, 100, 50, 400, 700);
+    placeAt(volumeBtn, 108, 58, 44, 44);
+    document.body.append(reel);
+    await start();
+
+    await vi.waitFor(() =>
+      expect((wrapIn(reel) as HTMLElement | null)?.style.cssText).toContain('left: 8px; top: 56px'),
+    );
+  });
+
   it('gives a story that replaces the last one in the same card a fresh button', async () => {
     const story = addStory();
     await start();

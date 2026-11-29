@@ -364,10 +364,14 @@ describe('core/theming/adaptive-compiler', () => {
 
     const compiled = compileAdaptiveRootCss(document, midnight, {
       hostScheme: 'light',
-      rootSelectors: [':root', '.__fb-dark-mode', '.__fb-light-mode'],
+      rootSelectors: [':root', ':root.__fb-dark-mode', ':root.__fb-light-mode'],
       brandColors: ['#0866ff'],
     });
 
+    // Anchored `:root.<class>` selectors still discover tokens declared on bare `.__fb-dark-mode`
+    // while keeping emitted overrides anchored to `:root` so nested media theaters stay untouched.
+    expect(compiled).toContain(':root, :root.__fb-dark-mode, :root.__fb-light-mode {');
+    expect(compiled).not.toMatch(/(?<!:root)\.__fb-dark-mode/);
     // Theme-varying surface and brand accent still remap cleanly.
     expect(compiled).toContain(`--surface-background: ${midnight.background} !important;`);
     expect(compiled).toContain(`--accent: ${midnight.accent} !important;`);
@@ -389,7 +393,7 @@ describe('core/theming/adaptive-compiler', () => {
     // Same-polarity (light host -> light theme) does not flip `--filter-primary-icon`.
     const samePolarity = compileAdaptiveRootCss(document, warmPaper, {
       hostScheme: 'light',
-      rootSelectors: [':root', '.__fb-dark-mode', '.__fb-light-mode'],
+      rootSelectors: [':root', ':root.__fb-dark-mode', ':root.__fb-light-mode'],
       brandColors: ['#0866ff'],
     });
     expect(samePolarity).not.toContain('--filter-primary-icon');

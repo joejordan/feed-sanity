@@ -6,10 +6,12 @@ import type { FeatureContext } from '../../core/feature';
 import type { FilterOutcome } from '../../core/filter-engine';
 import type { FilterHitTracker } from '../../core/filter-hits';
 import type { Filter } from '../../core/filter-types';
+import type { HiddenCategory, NerdStatsRecorder } from '../../core/nerd-stats';
 import type { Scope } from '../../core/scope';
 import type { FacebookPage } from '../../facebook/feature';
 import type { PostFields } from '../../facebook/post-fields';
 import type { Post } from '../../facebook/posts';
+import type { FilterStatusController } from './filter-status';
 import type { FilterSettings, PostFilterOptions } from './settings';
 import { BridgeError } from '../../core/bridge';
 import { addStyle } from '../../core/dom';
@@ -17,6 +19,7 @@ import { runFilters } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
 import { onUrlChange } from '../../core/navigation';
+import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { hideElement } from '../../core/surface';
 import { defineFeature } from '../../facebook/feature';
 import { pageContext } from '../../facebook/page';
@@ -25,8 +28,9 @@ import { hasPostText } from '../../facebook/post-text';
 import { isValidPostId, savedReadHistory, setPostsRead } from '../../facebook/read-history';
 import { FEED_FILTERING, POST_CHECKED } from '../../facebook/selectors';
 import { applyStyling, replaceText } from './apply';
-import { builtInFilters, testsPart } from './built-ins';
+import { BUILT_IN_IDS, builtInFilters, testsPart } from './built-ins';
 import { postConditions } from './conditions';
+import { createFilterStatus } from './filter-status';
 import { FILTERED_ATTR, FILTERED_HIDDEN, FILTERED_SHOWN, isPagePost } from './markers';
 import { FilterNote } from './notes';
 import { watchRightRailAds } from './right-rail-ads';
@@ -37,6 +41,14 @@ type Context = FeatureContext<PostFilterOptions, FacebookPage>;
 
 /** Where the page-world answer about a post being an ad stands. */
 type AdAnswer = 'unknown' | 'asking' | 'yes' | 'no';
+
+/** Session-scoped state preserved by post ID if Comet remounts a feed unit before a feed switch. */
+interface RememberedPostState {
+  readonly ad: 'unknown' | 'yes' | 'no';
+  readonly revealed: boolean | null;
+}
+
+const MAX_REMEMBERED_POSTS = 1000;
 
 interface PostState {
   /** The post as last reported, with its ID once known. */
@@ -66,7 +78,10 @@ const isTransient = (error: unknown): boolean =>
 class Filtering {
   readonly #ctx: Context;
   readonly #tracker: FilterHitTracker;
+  readonly #stats: NerdStatsRecorder;
+  readonly #status: FilterStatusController;
   readonly #states = new Map<HTMLElement, PostState>();
+  readonly #remembered = new Map<string, RememberedPostState>();
   #settings: FilterSettings;
   #filters: readonly Filter[];
   #askAds: boolean;
@@ -76,6 +91,8 @@ class Filtering {
   constructor(ctx: Context, settings: FilterSettings, filters: readonly Filter[]) {
     this.#ctx = ctx;
     this.#tracker = getFilterHitTracker(ctx.data);
+    this.#stats = getNerdStatsRecorder(ctx.data);
+    this.#status = createFilterStatus(ctx.scope, ctx.page, ctx.log);
     this.#settings = settings;
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
@@ -101,16 +118,20 @@ class Filtering {
     this.#settings = settings;
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
+    this.#status.clear();
     this.#syncRail();
     this.#syncFlash();
     for (const state of this.#states.values()) {
-      this.#filter(state);
+      this.#filter(state, true);
     }
   }
 
   #see(post: Post): void {
     let state = this.#states.get(post.element);
+    let prevId: string | null = null;
+    const isNew = !state;
     if (state) {
+      prevId = state.post.id;
       state.post = post;
     } else {
       state = {
@@ -126,10 +147,55 @@ class Filtering {
       };
       this.#states.set(post.element, state);
     }
+    if (post.id !== null && (isNew || prevId !== post.id)) {
+      this.#syncRemembered(state);
+    }
     this.#filter(state);
   }
 
-  #filter(state: PostState): void {
+  #syncRemembered(state: PostState): void {
+    const { id } = state.post;
+    if (id === null) {
+      return;
+    }
+    const saved = this.#remembered.get(id);
+    if (!saved) {
+      this.#remember(state);
+      return;
+    }
+    if (saved.ad === 'yes') {
+      state.ad = 'yes';
+    } else if (saved.ad === 'no' && (state.ad === 'unknown' || state.ad === 'asking')) {
+      state.ad = 'no';
+    }
+    if (state.revealed === null && saved.revealed !== null) {
+      state.revealed = saved.revealed;
+    }
+  }
+
+  #remember(state: PostState): void {
+    const { id } = state.post;
+    if (id === null) {
+      return;
+    }
+    const ad: RememberedPostState['ad'] = state.ad === 'asking' ? 'unknown' : state.ad;
+    if (ad === 'unknown' && state.revealed === null) {
+      return;
+    }
+    const prev = this.#remembered.get(id);
+    if (prev && prev.ad === ad && prev.revealed === state.revealed) {
+      return;
+    }
+    if (!prev && this.#remembered.size >= MAX_REMEMBERED_POSTS) {
+      const oldest = this.#remembered.keys().next().value;
+      if (oldest !== undefined) {
+        this.#remembered.delete(oldest);
+      }
+    }
+    this.#remembered.set(id, { ad, revealed: state.revealed });
+  }
+
+  #filter(state: PostState, bulk = false): void {
     const { post } = state;
     const { locate } = this.#ctx.page;
     if (!filtersPageType(this.#settings, state.pageType)) {
@@ -145,7 +211,7 @@ class Filtering {
     }
     const pagePost = isPagePost(post);
     if (this.#askAds && !pagePost && state.ad === 'unknown') {
-      this.#askAd(state);
+      this.#askAd(state, bulk);
     }
     const fields = readPostFields(post.content, locate);
     if (pagePost) {
@@ -165,19 +231,48 @@ class Filtering {
       report: (message, error) => this.#ctx.log.debug(message, error),
     });
     this.#tracker.setItemMatches(post.element, matched);
-    this.#apply(state, outcome, fields, pagePost);
+    if (outcome.hiding === null) {
+      this.#stats.recordSeen(post.element, post.id);
+    } else {
+      this.#stats.recordHidden(post.element, this.#classifyHidden(matched, fields), post.id);
+    }
+    const silentlyHidden = this.#apply(state, outcome, fields, pagePost);
+    if (!bulk) {
+      if (silentlyHidden) {
+        this.#status.recordSilentHide(post);
+      } else if (state.ad !== 'asking') {
+        this.#status.recordVisible(post);
+      }
+    }
     if (state.ad !== 'asking') {
       this.#markChecked(state);
     }
   }
 
-  #apply(state: PostState, outcome: FilterOutcome, fields: PostFields, pagePost: boolean): void {
+  #classifyHidden(matched: readonly Filter[], fields: PostFields): HiddenCategory {
+    if (
+      fields.get('sponsored') !== null ||
+      matched.some((filter) => filter.id === BUILT_IN_IDS.sponsored)
+    ) {
+      return 'ad';
+    }
+    if (
+      matched.some((filter) => filter.id === BUILT_IN_IDS.suggested) ||
+      fields.get('suggested') !== null
+    ) {
+      return 'suggested';
+    }
+    return 'custom';
+  }
+
+  #apply(state: PostState, outcome: FilterOutcome, fields: PostFields, pagePost: boolean): boolean {
     const { element } = state.post;
     const { locate } = this.#ctx.page;
     state.effects?.dispose();
     const effects = this.#ctx.scope.child();
     state.effects = effects;
     const { hiding } = outcome;
+    let silentlyHidden = false;
     if (hiding) {
       element.setAttribute(FILTERED_ATTR, FILTERED_HIDDEN);
       effects.add(() => element.removeAttribute(FILTERED_ATTR));
@@ -190,6 +285,7 @@ class Filtering {
       } else {
         this.#dropNote(state);
         hideElement(effects, element);
+        silentlyHidden = true;
       }
     } else {
       this.#dropNote(state);
@@ -198,6 +294,7 @@ class Filtering {
     replaceText(fields, outcome.replacements, locate);
     this.#setHidden(state, hiding !== null);
     this.#record(state, outcome.read);
+    return silentlyHidden;
   }
 
   #showNote(state: PostState): void {
@@ -211,6 +308,7 @@ class Filtering {
       return;
     }
     state.revealed = !(state.revealed ?? isPagePost(state.post));
+    this.#remember(state);
     this.#showNote(state);
   }
 
@@ -237,10 +335,10 @@ class Filtering {
   }
 
   /** Asks the page-world side once whether the post is an ad, and filters it again on a yes. */
-  #askAd(state: PostState): void {
+  #askAd(state: PostState, bulk = false): void {
     state.ad = 'asking';
     const { element } = state.post;
-    const current = (): boolean => this.#states.get(element) === state;
+    const current = (): boolean => this.#states.get(element) === state && state.ad === 'asking';
     this.#ctx.page.bridge
       .postSponsored(element)
       .then(
@@ -250,10 +348,12 @@ class Filtering {
           }
           if (sponsored === true) {
             state.ad = 'yes';
-            this.#filter(state);
+            this.#remember(state);
+            this.#filter(state, bulk);
           } else {
             state.ad = 'no';
-            this.#markChecked(state);
+            this.#remember(state);
+            this.#finishAdCheck(state, bulk);
           }
         },
         (error: unknown) => {
@@ -263,10 +363,17 @@ class Filtering {
           // A timeout or a detached post is asked about again on its next update.
           // Any other failure, such as an unavailable bridge, means it is not an ad.
           state.ad = isTransient(error) ? 'unknown' : 'no';
-          this.#markChecked(state);
+          this.#finishAdCheck(state, bulk);
         },
       )
       .catch((error: unknown) => this.#ctx.log.error('could not filter an ad', error));
+  }
+
+  #finishAdCheck(state: PostState, bulk: boolean): void {
+    this.#markChecked(state);
+    if (!bulk && (!state.hidden || state.note !== null)) {
+      this.#status.recordVisible(state.post);
+    }
   }
 
   #markChecked(state: PostState): void {
@@ -294,6 +401,8 @@ class Filtering {
     if (!state) {
       return;
     }
+    this.#status.forget(post.element);
+    this.#remember(state);
     this.#undo(state);
     this.#setHidden(state, false);
     state.post.element.removeAttribute(POST_CHECKED);
@@ -305,6 +414,8 @@ class Filtering {
   #reset(): void {
     if (this.#states.size === 0) {
       this.#tracker.clear();
+      this.#remembered.clear();
+      this.#status.reset();
     }
     let hidden = 0;
     for (const state of this.#states.values()) {
@@ -315,11 +426,13 @@ class Filtering {
   }
 
   #undoAll(): void {
+    this.#status.reset();
     for (const state of this.#states.values()) {
       this.#undo(state);
       state.post.element.removeAttribute(POST_CHECKED);
     }
     this.#states.clear();
+    this.#remembered.clear();
     this.#tracker.clear();
     document.documentElement.removeAttribute(FEED_FILTERING);
   }
@@ -332,7 +445,9 @@ class Filtering {
       this.#rail = rail;
       // Starts the bridge early, so the first feed ads are checked before they paint.
       rail.add(page.bridge.onStatus(() => undefined));
-      watchRightRailAds(page, rail);
+      watchRightRailAds(page, rail, (unit) => {
+        this.#stats.recordHidden(unit, 'ad');
+      });
     } else if (!this.#settings.sponsored && this.#rail) {
       this.#rail.dispose();
       this.#rail = undefined;

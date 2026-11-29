@@ -1,0 +1,95 @@
+/*
+ * Inline feed filtering status card matching Facebook's Comet feed cards and
+ * glimmer shimmer (12 px radius, --fs-background, --fs-shadow-2). Mounted in a
+ * shadow root right after `[role=feed]` while consecutive posts are silently
+ * hidden without notes.
+ */
+
+.card {
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 14px 16px 16px;
+  border-radius: 12px;
+  background: var(--fs-background);
+  box-shadow: 0 1px 2px 0 var(--fs-shadow-2);
+  line-height: 1.35;
+}
+
+.header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.spinner {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border: 2.5px solid var(--fs-divider);
+  border-top-color: var(--fs-accent);
+  border-radius: 50%;
+  animation: fs-filter-spin 0.8s linear infinite;
+}
+
+.copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.subtitle {
+  color: var(--fs-text-secondary);
+  font-size: 13px;
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--fs-comment);
+  animation: fs-filter-pulse 1.5s ease-in-out infinite;
+}
+
+.bar-wide {
+  width: 72%;
+}
+
+.bar-short {
+  width: 46%;
+  animation-delay: 0.2s;
+}
+
+@keyframes fs-filter-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fs-filter-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .bar {
+    animation: none;
+  }
+}

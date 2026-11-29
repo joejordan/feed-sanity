@@ -27,7 +27,8 @@ export type UiIconName =
   | 'trash'
   | 'check'
   | 'layoutGrid'
-  | 'list';
+  | 'list'
+  | 'barChart';
 
 export interface UiIconProps {
   readonly name: UiIconName;
@@ -205,6 +206,13 @@ export function UiIcon({ name, size = 15, className }: UiIconProps) {
           <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
           <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
           <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+        </>
+      )}
+      {name === 'barChart' && (
+        <>
+          <line x1="18" y1="20" x2="18" y2="10" />
+          <line x1="12" y1="20" x2="12" y2="4" />
+          <line x1="6" y1="20" x2="6" y2="14" />
         </>
       )}
     </svg>

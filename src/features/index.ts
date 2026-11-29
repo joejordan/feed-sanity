@@ -7,6 +7,7 @@ import customStylesheet from './custom-stylesheet';
 import facebookDisplayNotice from './facebook-display-notice';
 import hideFeedShelves from './hide-feed-shelves';
 import homeFeed from './home-feed';
+import keepFeedPosts from './keep-feed-posts';
 import postFilters from './post-filters';
 import { filtersPanel } from './post-filters/filters-panel';
 import readPosts from './read-posts';
@@ -21,6 +22,7 @@ export const features: readonly Feature<FacebookPage>[] = [
   homeFeed,
   facebookDisplayNotice,
   stopFeedRefresh,
+  keepFeedPosts,
   hideFeedShelves,
   postFilters,
   readPosts,

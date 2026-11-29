@@ -1,3 +1,4 @@
+import type { NerdStatsClient } from '../../core/nerd-stats';
 import type { OptionSpecs } from '../../core/options';
 import type { SavedValue } from '../../core/saved';
 import type { SiteAccessClient } from '../../core/site-access';
@@ -15,6 +16,7 @@ import type { SavedVideoSpeed } from '../../sites/x/features/video-speed-model';
 import type { OptionsPanel } from './panel';
 import { readLocatorOverrides } from '../../core/locator';
 import { createLogger } from '../../core/log';
+import { createNerdStatsClient } from '../../core/nerd-stats';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { compileUiThemeCss, resolveTheme } from '../../core/theming';
@@ -31,7 +33,7 @@ import { gmailFeatures } from '../../sites/gmail/index';
 import { IG_LOCATOR_OVERRIDES } from '../../sites/instagram/feature';
 import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
 import { instagramFeatures } from '../../sites/instagram/index';
-import { SITE_MANIFEST } from '../../sites/manifest';
+import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
 import { REDDIT_LOCATOR_OVERRIDES } from '../../sites/reddit/feature';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { redditFeatures } from '../../sites/reddit/index';
@@ -42,13 +44,10 @@ import { xFeatures } from '../../sites/x/index';
 import { connectGlobalThemeSync } from '../appearance';
 import { appearancePanel, readThemeDocument, THEME_DATA_KEY } from '../appearance/appearance-panel';
 import { createFiltersPanel } from '../filters/filters-panel';
+import { nerdStatsPanel } from '../nerd-stats/nerd-stats-panel';
 import { sitesPanel } from '../sites-panel';
 
 const log = createLogger('standalone-options');
-
-const DISPLAY_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
-  SITE_MANIFEST.map((site) => [site.id, site.displayName]),
-);
 
 interface FeatureWithOptions {
   readonly options?: OptionSpecs;
@@ -172,6 +171,7 @@ export interface CreateStandaloneSiteSessionArgs {
   /** Host grants for sites that ask at runtime; omitted where none do. */
   readonly siteAccess?: SiteAccessClient;
   readonly themeLibrary: ThemeLibraryClient;
+  readonly nerdStats?: NerdStatsClient;
   readonly fetchThemeUrl?: ThemeUrlFetcher;
   readonly onUiThemeCss?: (css: string) => void;
 }
@@ -188,11 +188,12 @@ export function createStandaloneSiteSession({
   siteSettings,
   siteAccess,
   themeLibrary,
+  nerdStats: providedNerdStats,
   fetchThemeUrl,
   onUiThemeCss = () => undefined,
 }: CreateStandaloneSiteSessionArgs): StandaloneSiteSession {
   const spec = STANDALONE_SITES[siteId];
-  const displayName = DISPLAY_NAME_BY_ID.get(siteId) ?? siteId;
+  const displayName = SITE_DISPLAY_NAME_BY_ID.get(siteId) ?? siteId;
   const options = new Options(store, `${storagePrefix}/options`);
   for (const feature of spec.features) {
     if (feature.options) {
@@ -238,6 +239,12 @@ export function createStandaloneSiteSession({
     controller.dispose();
   });
 
+  const ownsNerdStats = !providedNerdStats;
+  const nerdStats = providedNerdStats ?? createNerdStatsClient(store);
+  if (ownsNerdStats) {
+    cleanups.push(() => nerdStats.dispose());
+  }
+
   const extra = spec.extraDataStores?.(data);
   const panels: OptionsPanel[] = [
     appearancePanel(
@@ -249,6 +256,7 @@ export function createStandaloneSiteSession({
       fetchThemeUrl,
     ),
     ...spec.createFilterPanels(data),
+    nerdStatsPanel(nerdStats, siteId),
     siteDataPanel({
       siteId,
       siteName: displayName,

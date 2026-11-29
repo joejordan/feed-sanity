@@ -62,20 +62,37 @@ function placeTip(left: number, top: number, video: Box): TipPlace {
   return fitsBeside ? 'beside' : null;
 }
 
+/** Placement preferences for `placeButton`. */
+export interface PlaceButtonOptions {
+  /**
+   * Which edge to prefer when both have room. `'nearest'` (default) takes the
+   * place closer to the top-left corner (top edge on a tie); `'left'` stacks
+   * down the left edge below top-row controls (used on Reels so the button
+   * stays clear of horizontally expanding top-edge volume controls).
+   */
+  readonly preferEdge?: 'left' | 'nearest';
+}
+
 /**
  * Places the button in the video's top left corner, clear of Facebook's
  * controls, using only where they are on the screen. When a control is in
  * the way, the button looks for room both right along the top edge and down
  * the left edge, moving past each control it meets, and takes the place
- * nearer the corner, the top edge on a tie. Under a story's header, the
- * left edge wins. Null when neither edge has room, or the video is too
- * small, and then the button is not shown.
+ * nearer the corner, the top edge on a tie. When `options.preferEdge === 'left'`,
+ * it always prefers the left edge when it has room, falling back to the top
+ * edge otherwise. Under a story's header, the left edge wins. Null when
+ * neither edge has room, or the video is too small, and then the button is
+ * not shown.
  *
  * Controls with no size, controls off the video, and controls that cover
  * half the video or more, which are layers over the whole picture, are left
  * out. The tooltip takes no pointer events, so it may lie over a control.
  */
-export function placeButton(video: Box, controls: readonly ControlBox[]): ButtonPlace | null {
+export function placeButton(
+  video: Box,
+  controls: readonly ControlBox[],
+  options?: PlaceButtonOptions,
+): ButtonPlace | null {
   if (video.width < MIN_WIDTH || video.height < BUTTON_SIZE + 2 * MARGIN) {
     return null;
   }
@@ -127,10 +144,16 @@ export function placeButton(video: Box, controls: readonly ControlBox[]): Button
     }
     return null;
   };
-  const top = along(true);
-  const left = along(false);
-  if (!(top && left)) {
-    return top ?? left;
+  if (options?.preferEdge === 'left') {
+    return along(false) ?? along(true);
   }
-  return left.top < top.left ? left : top;
+  const top = along(true);
+  if (!top) {
+    return along(false);
+  }
+  if (top.left === MARGIN) {
+    return top;
+  }
+  const left = along(false);
+  return left && left.top < top.left ? left : top;
 }

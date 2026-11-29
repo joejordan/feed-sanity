@@ -44,12 +44,16 @@ export interface SharedVideoDownloadConfig {
   readonly isAllowedUrl: (address: string) => boolean;
 }
 
+const REEL_PLACE_OPTIONS = { preferEdge: 'left' } as const;
+
 /**
  * Shared overlay mounter for `<DownloadButton>` used by both the cross-site
  * capability factory (`createVideoDownloadFeature`) and Facebook's legacy
  * `video_download` feature.
  */
-export function mountVideoDownloadOverlays<V extends OverlayVideo & Pick<MediaItem, 'controls'>>({
+export function mountVideoDownloadOverlays<
+  V extends OverlayVideo & Pick<MediaItem, 'controls'> & { readonly surface?: string },
+>({
   videos,
   env,
   bridge: sourceBridge,
@@ -91,7 +95,11 @@ export function mountVideoDownloadOverlays<V extends OverlayVideo & Pick<MediaIt
       css,
       initial: { button: null, container: null },
       measure: (video) => ({
-        button: placeButton(video.element.getBoundingClientRect(), measureControls(video)),
+        button: placeButton(
+          video.element.getBoundingClientRect(),
+          measureControls(video),
+          video.surface === 'reel' ? REEL_PLACE_OPTIONS : undefined,
+        ),
         container: video.container,
       }),
       same: samePlacement,

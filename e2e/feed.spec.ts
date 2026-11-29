@@ -313,8 +313,10 @@ test('says under Diagnostics when post detection has not started', async ({
   store,
   pressToolbarButton,
 }) => {
-  // Both suggested-post hiding and read posts are on by default and start post detection.
-  await store({ [OPTIONS_KEY]: { hide_suggested_posts: false, read_posts: false } });
+  // Suggested-post hiding, read posts, and keep-feed-posts are on by default and start post detection.
+  await store({
+    [OPTIONS_KEY]: { hide_suggested_posts: false, keep_feed_posts: false, read_posts: false },
+  });
   await page.goto(FEED);
   await pressToolbarButton();
 

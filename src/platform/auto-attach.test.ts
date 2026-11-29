@@ -10,6 +10,7 @@ import {
   isAttachTabMessage,
   isAttachTabReply,
   matchAttachableSite,
+  queryTabPopupState,
 } from './auto-attach';
 import { GET_POPUP_STATE, OPEN_OPTIONS } from './messages';
 
@@ -200,6 +201,8 @@ describe('attachExistingTabs and attachTab', () => {
 describe('attachTabListener and message guards', () => {
   it('validates ATTACH_TAB messages and replies', () => {
     expect(isAttachTabMessage(attachTabMessage(5))).toBe(true);
+    expect(isAttachTabMessage(attachTabMessage(5, { skipProbe: true }))).toBe(true);
+    expect(isAttachTabMessage({ type: ATTACH_TAB, tabId: 5, skipProbe: 'yes' })).toBe(false);
     expect(isAttachTabMessage({ type: ATTACH_TAB, tabId: -1 })).toBe(false);
     expect(isAttachTabMessage({ type: ATTACH_TAB, tabId: '5' })).toBe(false);
     expect(isAttachTabMessage(OPEN_OPTIONS)).toBe(false);
@@ -229,15 +232,87 @@ describe('attachTabListener and message guards', () => {
 
     // Accept trusted extension popup (including when opened in a tab).
     const keptOpen = listener(
-      attachTabMessage(42),
+      attachTabMessage(42, { skipProbe: true }),
       { tab: { id: 99 }, url: `${ownOrigin}popup.html` },
       sendResponse,
     );
     expect(keptOpen).toBe(true);
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ attached: true }));
+    expect(api.tabs.sendMessage).not.toHaveBeenCalled();
     expect(api.scripting.executeScript).toHaveBeenCalledWith({
       target: { tabId: 42 },
       files: ['/content-scripts/facebook.js'],
     });
+  });
+});
+
+describe('queryTabPopupState', () => {
+  it('distinguishes ok replies, unattached rejections/throws/invalid payloads, timeouts, and aborts', async () => {
+    const validState = {
+      siteId: 'facebook',
+      displayName: 'Facebook',
+      storagePrefix: 'v2/facebook/1',
+      enabled: true,
+      hiddenCount: 3,
+    };
+
+    expect(
+      await queryTabPopupState({ sendMessage: vi.fn(async () => validState) }, 1, 200),
+    ).toEqual({ kind: 'ok', state: validState });
+
+    expect(
+      await queryTabPopupState(
+        { sendMessage: vi.fn(async () => Promise.reject(new Error('no receiver'))) },
+        1,
+        200,
+      ),
+    ).toEqual({ kind: 'unattached' });
+
+    expect(
+      await queryTabPopupState(
+        {
+          sendMessage: vi.fn(() => {
+            throw new Error('sync fail');
+          }),
+        },
+        1,
+        200,
+      ),
+    ).toEqual({ kind: 'unattached' });
+
+    expect(
+      await queryTabPopupState({ sendMessage: vi.fn(async () => ({ bad: true })) }, 1, 200),
+    ).toEqual({ kind: 'unattached' });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skippedSend = vi.fn(async () => validState);
+    expect(
+      await queryTabPopupState({ sendMessage: skippedSend }, 1, 200, preAborted.signal),
+    ).toEqual({ kind: 'timeout' });
+    expect(skippedSend).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      const pendingTimeout = queryTabPopupState(
+        { sendMessage: vi.fn(() => new Promise(() => undefined)) },
+        1,
+        250,
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await pendingTimeout).toEqual({ kind: 'timeout' });
+
+      const inFlightAbort = new AbortController();
+      const pendingAbort = queryTabPopupState(
+        { sendMessage: vi.fn(() => new Promise(() => undefined)) },
+        1,
+        5000,
+        inFlightAbort.signal,
+      );
+      inFlightAbort.abort();
+      expect(await pendingAbort).toEqual({ kind: 'timeout' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

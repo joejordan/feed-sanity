@@ -105,6 +105,13 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
     icon: 'sliders',
     subtitle: 'Power-user toggles and external stylesheets.',
   },
+  'Stats for Nerds': {
+    group: 'manage',
+    order: 95,
+    icon: 'barChart',
+    subtitle:
+      'Lifetime ad kills, scroll mileage, absurd unit conversions, and hard-earned nerd trophies.',
+  },
   'Sites': {
     group: 'manage',
     order: 100,

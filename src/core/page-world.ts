@@ -49,6 +49,9 @@ export type PageToggles = Readonly<Record<string, PageToggle>>;
  */
 export type PageAction = (payload: Record<string, unknown>) => unknown;
 
+/** A stateful page-world action that can restore patched host state on teardown. */
+export type DisposablePageAction = PageAction & { readonly dispose: () => void };
+
 /** The actions the page-world side offers, by name. Nothing else can be run. */
 export type PageActions = Readonly<Record<string, PageAction>>;
 
