@@ -73,6 +73,19 @@ describe('custom_stylesheet feature', () => {
     expect(links()).toEqual([]);
   });
 
+  it('loads only https: addresses', async () => {
+    await start('http://example.com/plain.css');
+    expect(links()).toEqual([]);
+
+    for (const address of ['javascript:alert(1)', 'data:text/css,a{}', '//example.com/x.css']) {
+      await options.set('custom_stylesheet_url', address);
+      expect(links()).toEqual([]);
+    }
+
+    await options.set('custom_stylesheet_url', 'https://example.com/secure.css');
+    expect(links().map((link) => link.href)).toEqual(['https://example.com/secure.css']);
+  });
+
   it('removes the link when the feature stops', async () => {
     await start('https://example.com/a.css');
     expect(links()).toHaveLength(1);

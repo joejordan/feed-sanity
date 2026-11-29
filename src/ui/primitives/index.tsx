@@ -199,16 +199,28 @@ export function scrollIntoViewCentered(el: Element | null | undefined): void {
   });
 }
 
-/** Triggers a browser download of `text` as a UTF-8 JSON file and revokes its object URL. */
+/**
+ * Triggers a browser download of `text` as a UTF-8 JSON file and revokes its object URL.
+ *
+ * In a content script the blob URL belongs to the host page's origin, so a link in
+ * the page's own DOM would let a page script that watches for new nodes read the
+ * export before it is revoked. The link therefore goes into the shadow root of the
+ * Feed Sanity UI that has focus (the in-page dialog whose Export button was just
+ * pressed), or into the body of an extension page. Only when neither applies is it
+ * clicked detached, which Chrome and Firefox support but older Safari may not.
+ */
 export function downloadJsonFile(filename: string, text: string): void {
   const blob = new Blob([text], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
-  link.style.display = 'none';
-  document.body.append(link);
+  link.hidden = true;
+  const parent =
+    document.activeElement?.shadowRoot ??
+    (globalThis.location?.protocol.endsWith('-extension:') ? document.body : null);
   try {
+    parent?.append(link);
     link.click();
   } finally {
     link.remove();

@@ -9,6 +9,7 @@ import {
   compileTextCondition,
   USER_REGEX_FLAGS,
 } from '../../core/filter-engine';
+import { sanitizeCustomCss } from '../../core/theming/css-sanitizer';
 import { displayFilterTitle } from './summary';
 
 function messageOf(error: unknown, fallback: string): string {
@@ -108,6 +109,11 @@ export function validateAction(action: Action, schema?: FilterSchema): string | 
         return `Invalid find pattern: ${messageOf(error, 'it does not compile')}`;
       }
     case 'style':
+      // `parseStyleDeclarations` drops these when the filter runs; say so here.
+      if (sanitizeCustomCss(action.css).strippedCount > 0) {
+        return 'Styles cannot load addresses: remove url(), image-set() and similar values.';
+      }
+      return action.selector?.trim() ? checkSelector(action.selector, schema) : null;
     case 'add_class':
       return action.selector?.trim() ? checkSelector(action.selector, schema) : null;
     default:

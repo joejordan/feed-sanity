@@ -303,9 +303,31 @@ export interface FetchThemeUrlOptions {
 }
 
 /**
+ * The raw file behind a `github.com/<owner>/<repo>/blob|raw/<ref>/<path>` page
+ * link, or `null` for any other address. GitHub answers those links with a
+ * redirect, and theme fetches refuse redirects.
+ */
+function githubRawUrl(url: string): string | null {
+  const parsed = new URL(url);
+  if (parsed.hostname !== 'github.com' && parsed.hostname !== 'www.github.com') {
+    return null;
+  }
+  const parts = parsed.pathname.split('/');
+  // ['', owner, repo, 'blob' | 'raw', ref, ...path]
+  if (parts.length < 6 || (parts[3] !== 'blob' && parts[3] !== 'raw')) {
+    return null;
+  }
+  const [, owner, repo, , ...rest] = parts;
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${rest.join('/')}`;
+}
+
+/**
  * Fetches a `.fstheme.json` document from a validated public HTTPS URL with
- * `credentials: 'omit'`, redirect target re-validation, content-type checks,
- * strict UTF-8 decoding, timeout, and a streaming 64 KB size cap.
+ * `credentials: 'omit'`, content-type checks, strict UTF-8 decoding, timeout,
+ * and a streaming 64 KB size cap. Redirects are refused rather than followed:
+ * a redirect would send the request to an address that was never checked
+ * (such as a router on the local network) before its response could be
+ * rejected.
  */
 export async function fetchThemeTextFromUrl(
   rawUrl: string,
@@ -337,25 +359,16 @@ export async function fetchThemeTextFromUrl(
     options.signal.addEventListener('abort', onCallerAbort, { once: true });
   }
 
+  const finalUrl = githubRawUrl(checked.url) ?? checked.url;
   try {
-    const response = await fetchImpl(checked.url, {
+    const response = await fetchImpl(finalUrl, {
       method: 'GET',
       credentials: 'omit',
       cache: 'no-store',
-      redirect: 'follow',
+      redirect: 'error',
       headers: { Accept: 'application/json, text/plain;q=0.9' },
       signal: controller.signal,
     });
-
-    let finalUrl = checked.url;
-    if (response.url && response.url !== checked.url) {
-      const finalCheck = validateThemeImportUrl(response.url);
-      if (!finalCheck.ok) {
-        cancelBody(response);
-        return { ok: false, error: 'Theme URL redirected to a blocked address.' };
-      }
-      finalUrl = finalCheck.url;
-    }
 
     if (!response.ok) {
       cancelBody(response);
@@ -399,7 +412,9 @@ export async function fetchThemeTextFromUrl(
     const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
     return {
       ok: false,
-      error: `Could not fetch theme URL. Check the link and CORS headers${detail}.`,
+      error:
+        'Could not fetch theme URL. Check the link and CORS headers, and use the final ' +
+        `address if the link redirects${detail}.`,
     };
   } finally {
     globalThis.clearTimeout(timer);

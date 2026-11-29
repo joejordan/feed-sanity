@@ -3,6 +3,15 @@
 
 const MAX_ADDRESS = 4096;
 
+/** True when `address` parses as an `https:` URL with no embedded credentials. */
+export function isPlainHttpsUrl(address: string): boolean {
+  if (address.length > MAX_ADDRESS || !URL.canParse(address)) {
+    return false;
+  }
+  const { protocol, username, password } = new URL(address);
+  return protocol === 'https:' && username === '' && password === '';
+}
+
 /**
  * True when `address` is a plain `https:` URL on one of `domains` (or any of
  * their subdomains), with no embedded credentials or custom port.

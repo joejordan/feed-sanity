@@ -7,6 +7,7 @@ import {
   dropEmptyAlternatives,
   EMPTY_OUTCOME,
   listPart,
+  MAX_REGEX_LENGTH,
   parseStyleDeclarations,
   runFilters,
   testCondition,
@@ -347,28 +348,40 @@ describe('runFilters', () => {
 });
 
 describe('helpers', () => {
-  it('parses style declarations with URLs, !important and junk', () => {
+  it('parses style declarations with !important and junk, keeping quoted semicolons', () => {
     expect(
       parseStyleDeclarations(
-        'background: url("https://x.test/a;b.png") no-repeat ; color:red!important;;nonsense; :x; --gap : 4px ; 1bad: 2',
+        'content: "a;b" ; color:red!important;;nonsense; :x; --gap : 4px ; 1bad: 2',
       ),
     ).toEqual([
-      {
-        property: 'background',
-        value: 'url("https://x.test/a;b.png") no-repeat',
-        important: false,
-      },
+      { property: 'content', value: '"a;b"', important: false },
       { property: 'color', value: 'red', important: true },
       { property: '--gap', value: '4px', important: false },
     ]);
-    expect(parseStyleDeclarations('background-image: url(https://a.test/x.png)', '.img')).toEqual([
-      {
-        property: 'background-image',
-        value: 'url(https://a.test/x.png)',
-        important: false,
-        selector: '.img',
-      },
+    expect(parseStyleDeclarations('outline: 1px solid red', '.img')).toEqual([
+      { property: 'outline', value: '1px solid red', important: false, selector: '.img' },
     ]);
+  });
+
+  it('drops style declarations that could load an address', () => {
+    // A shared filter could otherwise request a URL for each matching item.
+    expect(
+      parseStyleDeclarations(
+        'background: url("https://x.test/a;b.png") no-repeat; color: red; ' +
+          'background-image: image-set("https://x.test/b.png" 1x); list-style: \\75rl(https://x.test/c)',
+      ),
+    ).toEqual([{ property: 'color', value: 'red', important: false }]);
+  });
+
+  it('refuses regex filters that risk catastrophic backtracking', () => {
+    const regex = (value: string) => compileTextCondition(text([value], { test: 'regex' }));
+    expect(() => regex('(a+)+$')).toThrow(/repeats a group/);
+    expect(() => regex('(.*a){20}')).toThrow(/repeats a group/);
+    expect(() => regex(String.raw`(?:(\w+)\s?)+$`)).toThrow(/repeats a group/);
+    expect(regex(String.raw`([+-]?\d)+`)?.test('+1-2')).toBe(true);
+    expect(regex(String.raw`(\d+)?x`)?.test('12x')).toBe(true);
+    expect(() => regex('a'.repeat(MAX_REGEX_LENGTH + 1))).toThrow(/longer than/);
+    expect(regex('\\b(ad|promo)\\b')?.test('an ad here')).toBe(true);
   });
 
   it('builds list parts from distinct non-empty texts', () => {

@@ -50,6 +50,7 @@ import {
   resolveCompiledEngineSpec,
 } from '../theme-engine/compiler';
 import { THEME_SPEC_VERSION } from '../theme-engine/types';
+import { isPlainHttpsUrl } from '../urls';
 import {
   contrastRatio,
   hydratePalette,
@@ -206,12 +207,7 @@ function cleanHttpsUrl(raw: unknown): string | undefined {
   if (!text) {
     return undefined;
   }
-  try {
-    const parsed = new URL(text);
-    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
-  } catch {
-    return undefined;
-  }
+  return isPlainHttpsUrl(text) ? new URL(text).toString() : undefined;
 }
 
 function parseChrome(raw: unknown): ThemeChromeConfig | undefined {

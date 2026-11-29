@@ -153,6 +153,26 @@ describe('data transfer', () => {
     expect(stores.options.get('hide_sponsored_posts')).toBe(true);
   });
 
+  it('never imports an option marked noBackup, such as a remote stylesheet address', () => {
+    const parsed = parseBackup(
+      JSON.stringify({
+        options: { custom_stylesheet_url: 'https://evil.test/x.css', hide_sponsored_posts: true },
+      }),
+      [
+        ...options.list(),
+        [
+          'custom_stylesheet_url',
+          { section: 'Appearance', title: 'URL', description: '', default: '', noBackup: true },
+        ],
+      ],
+    );
+    expect(parsed).toMatchObject({
+      ok: true,
+      options: { hide_sponsored_posts: true },
+      skippedOptions: 1,
+    });
+  });
+
   it('imports no filters when "filters" is not a list, and keeps the saved ones', async () => {
     const stores = makeStores();
     await stores.filters.set([NO_ADS]);

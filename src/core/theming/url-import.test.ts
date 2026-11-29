@@ -94,12 +94,12 @@ describe('fetchThemeTextFromUrl', () => {
         method: 'GET',
         credentials: 'omit',
         cache: 'no-store',
-        redirect: 'follow',
+        redirect: 'error',
       }),
     );
 
-    // Rejects HTML responses (e.g. pasting a GitHub blob page instead of raw JSON).
-    const htmlRes = await fetchThemeTextFromUrl('https://github.com/user/repo/blob/main/a.json', {
+    // Rejects HTML responses (e.g. pasting a web page that shows the theme instead of the file).
+    const htmlRes = await fetchThemeTextFromUrl('https://themes.example/a.json', {
       fetchImpl: async () =>
         new Response('<!doctype html><html></html>', {
           status: 200,
@@ -111,21 +111,33 @@ describe('fetchThemeTextFromUrl', () => {
       expect(htmlRes.error).toContain('HTML');
     }
 
-    // Rejects redirects to blocked/private hosts.
-    const redirected = await fetchThemeTextFromUrl('https://public.example/redirect', {
-      fetchImpl: async () => {
-        const res = new Response(sampleJson, {
+    // GitHub page links are fetched from raw.githubusercontent.com, since
+    // github.com answers them with a redirect and redirects are refused.
+    const fetchRaw = vi.fn<typeof fetch>(
+      async () =>
+        new Response(sampleJson, {
           status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-        Object.defineProperty(res, 'url', { value: 'https://169.254.169.254/latest' });
-        return res;
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        }),
+    );
+    const fromGithub = await fetchThemeTextFromUrl(
+      'https://github.com/user/repo/blob/main/themes/a.fstheme.json',
+      { fetchImpl: fetchRaw },
+    );
+    expect(fromGithub).toEqual({
+      ok: true,
+      text: sampleJson,
+      finalUrl: 'https://raw.githubusercontent.com/user/repo/main/themes/a.fstheme.json',
+    });
+
+    // A redirect fails the fetch itself, so its target is never requested.
+    const redirected = await fetchThemeTextFromUrl('https://public.example/redirect', {
+      fetchImpl: async (_url, init) => {
+        expect(init?.redirect).toBe('error');
+        throw new TypeError('Failed to fetch');
       },
     });
-    expect(redirected).toEqual({
-      ok: false,
-      error: 'Theme URL redirected to a blocked address.',
-    });
+    expect(redirected.ok).toBe(false);
 
     // Rejects chunked responses exceeding 64 KB without relying on Content-Length.
     const hugeStream = new ReadableStream<Uint8Array>({

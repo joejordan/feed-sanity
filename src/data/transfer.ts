@@ -82,8 +82,10 @@ export function exportBackup({
   videoSpeed,
 }: DataStores): string {
   const exportedOptions: Record<string, OptionValue> = {};
-  for (const [key] of options.list()) {
-    exportedOptions[key] = options.get(key);
+  for (const [key, spec] of options.list()) {
+    if (!spec.noBackup) {
+      exportedOptions[key] = options.get(key);
+    }
   }
   const overrides = locators.get();
   const currentTheme = theme?.get();
@@ -159,6 +161,7 @@ export function parseBackup(text: string, specs: readonly [string, OptionSpec][]
       const spec = specByKey.get(key);
       if (
         spec &&
+        !spec.noBackup &&
         (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') &&
         typeof value === typeof spec.default &&
         (typeof value !== 'number' || Number.isFinite(value)) &&

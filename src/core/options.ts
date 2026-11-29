@@ -17,6 +17,12 @@ export interface OptionSpec {
   advanced?: boolean;
   /** When true, omitted from the generic section list because a custom panel embeds it. */
   hiddenInList?: boolean;
+  /**
+   * When true, settings backups leave this option out, on export and on import.
+   * For values that make the page load something from the network, which a
+   * shared backup must not slip in.
+   */
+  noBackup?: boolean;
   /** Optional key of a boolean parent option; dims this row when the parent is off. */
   dependsOn?: string;
   /** Optional search synonyms matched by unified Command Jump / Search. */

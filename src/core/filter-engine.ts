@@ -15,6 +15,7 @@ import type {
 import { queryDeepFirst } from './dom';
 import { isRunnable } from './filter-types';
 import { OWN_ATTR } from './page-watcher';
+import { sanitizeCustomCss } from './theming/css-sanitizer';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -155,9 +156,112 @@ export function escapeRegex(text: string): string {
   return text.replace(REGEX_SPECIALS, String.raw`\$&`);
 }
 
-/** The pattern a replace action's `find` compiles to: global, ignoring case. Throws when invalid. */
+/** Longest regex value a filter may use. Filters run on every item of every page load. */
+export const MAX_REGEX_LENGTH = 500;
+// `*`, `+`, `{n}`, `{n,}` or `{n,m}`. Group 1 is set for the ranged forms.
+const QUANTIFIER = /[*+]|\{\d+(,\d*)?\}/y;
+const NO_QUANTIFIER = { length: 0, varies: false } as const;
+
+/**
+ * The quantifier at `index` in `source`: its length (0 when there is none) and
+ * whether it lets what it follows match a varying number of times (all but `{n}`).
+ */
+function quantifierAt(source: string, index: number): { length: number; varies: boolean } {
+  QUANTIFIER.lastIndex = index;
+  const match = QUANTIFIER.exec(source);
+  if (!match) {
+    return NO_QUANTIFIER;
+  }
+  return { length: match[0].length, varies: match[0][0] !== '{' || match[1] !== undefined };
+}
+
+/** Index just past the character class that opens at `start`. With the `v` flag, classes nest. */
+function endOfClass(source: string, start: number, nested: boolean): number {
+  let depth = 0;
+  let i = start;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[' && (nested || i === start)) {
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+    i++;
+  }
+  return source.length;
+}
+
+/**
+ * True when a quantified group holds a quantifier at any depth, such as `(a+)+`,
+ * `(.*a){20}` or `(?:(\w+)\s?)+`: the shape behind catastrophic backtracking,
+ * which would freeze the tab on each load. Character classes are skipped, so
+ * `([+-]?\d)+` passes.
+ */
+function hasNestedQuantifier(source: string, flags: string): boolean {
+  const nestedClasses = flags.includes('v');
+  // One entry per open group: whether it holds a varying quantifier so far.
+  const open: boolean[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i += 2;
+    } else if (ch === '[') {
+      i = endOfClass(source, i, nestedClasses);
+    } else if (ch === '(') {
+      open.push(false);
+      i++;
+    } else if (ch === ')') {
+      const inner = open.pop() === true;
+      i++;
+      const quantifier = quantifierAt(source, i);
+      if (inner && quantifier.length > 0) {
+        return true;
+      }
+      if (open.length > 0 && (inner || quantifier.varies)) {
+        open[open.length - 1] = true;
+      }
+      i += quantifier.length;
+    } else {
+      const quantifier = quantifierAt(source, i);
+      if (quantifier.varies && open.length > 0) {
+        open[open.length - 1] = true;
+      }
+      i += Math.max(quantifier.length, 1);
+    }
+  }
+  return false;
+}
+
+/**
+ * Compiles a regex a user typed or imported. Throws when it does not compile, or
+ * when it is long or nested enough to risk catastrophic backtracking.
+ */
+function compileUserRegex(source: string, flags: string): RegExp {
+  if (source.length > MAX_REGEX_LENGTH) {
+    throw new Error(`Filter regex is longer than ${MAX_REGEX_LENGTH} characters.`);
+  }
+  if (hasNestedQuantifier(source, flags)) {
+    throw new Error(
+      'Filter regex repeats a group that itself repeats, such as (a+)+, which can freeze the page.',
+    );
+  }
+  return new RegExp(source, flags);
+}
+
+/**
+ * The pattern a replace action's `find` compiles to: global, ignoring case.
+ * Throws when it is invalid or unsafe to run.
+ */
 export function compileReplacePattern(find: string): RegExp {
-  return new RegExp(find, 'gi');
+  return compileUserRegex(find, 'gi');
 }
 
 /**
@@ -168,16 +272,14 @@ export function compileReplacePattern(find: string): RegExp {
 export function dropEmptyAlternatives(pattern: string): string {
   const alternatives: string[] = [];
   let depth = 0;
-  let inClass = false;
   let start = 0;
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (ch === '\\') {
       i++;
-    } else if (inClass) {
-      inClass = ch !== ']';
     } else if (ch === '[') {
-      inClass = true;
+      // The loop's `i++` steps past the class's closing `]`.
+      i = endOfClass(pattern, i, false) - 1;
     } else if (ch === '(') {
       depth++;
     } else if (ch === ')') {
@@ -212,7 +314,7 @@ function regexFlagsOf(condition: TextCondition, literal: boolean): string {
 /**
  * Builds the pattern a text condition tests with. Returns `null` when there
  * is nothing to look for (no non-empty value), and throws when a regex value
- * or the flags do not compile.
+ * or the flags do not compile, or when a regex value is unsafe to run.
  */
 export function compileTextCondition(condition: TextCondition): RegExp | null {
   const literal = condition.test !== 'regex';
@@ -232,7 +334,9 @@ export function compileTextCondition(condition: TextCondition): RegExp | null {
   const flags = regexFlagsOf(condition, literal);
   // Compile each regex value alone first: a value such as `a)(b` must fail
   // rather than turn valid once wrapped in a group.
-  const checked = literal ? sources : sources.map((source) => new RegExp(source, flags).source);
+  const checked = literal
+    ? sources
+    : sources.map((source) => compileUserRegex(source, flags).source);
   const body = checked.map((source) => `(?:${source})`).join('|');
   switch (condition.test) {
     case 'is':
@@ -261,7 +365,10 @@ function compiledText(condition: TextCondition, context: FilterContext): RegExp 
     } catch (error) {
       compiled = { error };
       // Reported once per condition object, not once per item.
-      context.report?.(`Filter regex does not compile: ${condition.values.join(' | ')}`, error);
+      context.report?.(
+        `Filter regex does not compile or is unsafe to run: ${condition.values.join(' | ')}`,
+        error,
+      );
     }
     compiledTexts.set(condition, compiled);
   }
@@ -426,9 +533,12 @@ function splitDeclarations(css: string): string[] {
 }
 
 /**
- * Parses inline CSS declarations. The property ends at the first `:`, so
- * values such as URLs keep their colons. A trailing `!important` sets
- * `important`. Empty or malformed declarations are skipped.
+ * Parses inline CSS declarations. The property ends at the first `:`. A
+ * trailing `!important` sets `important`. Empty or malformed declarations are
+ * skipped, and so is any declaration that could load something from the
+ * network (`url()`, `image-set()` and the rest that `sanitizeCustomCss`
+ * strips): filters come in with shared backups, and a style that fetches an
+ * address for each matching item would tell its author which items you have.
  */
 export function parseStyleDeclarations(css: string, selector?: string): FilterStyle[] {
   const styles: FilterStyle[] = [];
@@ -443,7 +553,11 @@ export function parseStyleDeclarations(css: string, selector?: string): FilterSt
     if (important) {
       value = value.replace(IMPORTANT, '').trim();
     }
-    if (!PROPERTY_NAME.test(property) || !value) {
+    if (
+      !PROPERTY_NAME.test(property) ||
+      !value ||
+      sanitizeCustomCss(`${property}:${value}`).strippedCount > 0
+    ) {
       continue;
     }
     styles.push(
@@ -467,7 +581,10 @@ function replacementFor(
       try {
         replacement = { find: compileReplacePattern(action.find), replaceWith: action.replaceWith };
       } catch (error) {
-        context.report?.(`Filter replace pattern does not compile: ${action.find}`, error);
+        context.report?.(
+          `Filter replace pattern does not compile or is unsafe to run: ${action.find}`,
+          error,
+        );
       }
     }
     compiledReplacements.set(action, replacement);

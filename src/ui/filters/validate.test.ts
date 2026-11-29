@@ -53,6 +53,16 @@ describe('validate', () => {
     expect(validateAction(newAction('keep'))).toBeNull();
   });
 
+  it('flags style actions that would load an address and unsafe replace patterns', () => {
+    expect(
+      validateAction({ kind: 'style', css: 'background: url(https://x.test/a.png)' }),
+    ).toContain('cannot load addresses');
+    expect(validateAction({ kind: 'style', css: 'color: red' })).toBeNull();
+    expect(validateAction({ kind: 'replace', find: '(a+)+$', replaceWith: '' })).toContain(
+      'repeats a group',
+    );
+  });
+
   it('blocks saving only while an enabled filter is broken', () => {
     const broken = newFilter({ name: 'Bad regex', conditions: [regex('(unclosed')] });
     expect(filtersProblem([broken])).toContain('Bad regex');
