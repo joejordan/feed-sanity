@@ -70,6 +70,19 @@ describe('NerdStatsPanelView', () => {
     expect(kpiGroup.getByText('340')).toBeTruthy();
     expect(kpiGroup.getByText('69.1%')).toBeTruthy();
     expect(screen.getByText(/^LVL \d+$/)).toBeTruthy();
+
+    // Clicking "View progression" reveals the 10-rank lab ladder with eclipsed, current, and upcoming ranks.
+    await userEvent.click(screen.getByRole('button', { name: /View progression/ }));
+    const ladder = within(screen.getByRole('region', { name: 'Rank progression ladder' }));
+    expect(ladder.getByText('2 / 10 ranks reached')).toBeTruthy();
+    expect(ladder.getByText('Lab Intern')).toBeTruthy();
+    expect(ladder.getByText('✓ Eclipsed')).toBeTruthy();
+    expect(ladder.getByText('Field Technician')).toBeTruthy();
+    expect(ladder.getByText('Current')).toBeTruthy();
+    expect(ladder.getByText('Supreme Architect of Silence')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Hide progression/ }));
+    expect(screen.queryByRole('region', { name: 'Rank progression ladder' })).toBeNull();
+
     expect(screen.getByText(/Noisiest: Facebook/)).toBeTruthy();
     expect(screen.getByText(/Ad Boss/)).toBeTruthy();
     expect(screen.getByRole('img', { name: '14-day hidden items activity chart' })).toBeTruthy();
@@ -119,6 +132,7 @@ describe('NerdStatsPanelView', () => {
     expect(screen.getByText(/★ 4 Mastery/)).toBeTruthy();
     expect(screen.getByText(/4 \/ 12 feats/)).toBeTruthy();
     expect(screen.getByLabelText('Closest next milestone')).toBeTruthy();
+    expect(container.querySelector('.ns-trophy-endless')).toBeNull();
     const trophyFilterGroup = within(screen.getByRole('group', { name: 'Filter trophies' }));
     await userEvent.click(trophyFilterGroup.getByRole('button', { name: 'Unlocked' }));
     expect(container.querySelectorAll('.ns-trophy')).toHaveLength(4);

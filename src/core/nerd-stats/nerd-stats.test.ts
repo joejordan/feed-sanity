@@ -180,8 +180,8 @@ describe('nerd-stats model', () => {
     expect(rank.xp).toBeGreaterThan(1800);
     expect(rank.level).toBe(levelFromXp(rank.xp));
     expect(rank.level).toBe(3);
-    expect(rank.current.title).toBe('Ad Swatter');
-    expect(rank.nextRank?.title).toBe('Scroll Mechanic');
+    expect(rank.current.title).toBe('Field Technician');
+    expect(rank.nextRank?.title).toBe('Filter Engineer');
     expect(rank.xpIntoLevel + rank.xpToNextLevel).toBe(rank.levelXpSpan);
 
     const purity = computeFeedPurity(total);

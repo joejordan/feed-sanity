@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   DailySeriesPoint,
   NerdStatsClient,
@@ -22,6 +22,8 @@ import {
   formatNerdReceipt,
   formatScrollDistance,
   hasSiteNerdStats,
+  NERD_RANKS,
+  xpForLevel,
 } from '../../core/nerd-stats';
 import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
 import { definePanel } from '../options-dialog/panel';
@@ -397,10 +399,12 @@ export function NerdStatsPanelView({ client, currentSiteId, notify }: NerdStatsP
   }));
   const [scope, setScope] = useState<string>('all');
   const [trophyFilter, setTrophyFilter] = useState<TrophyFilter>('all');
+  const [showProgression, setShowProgression] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   const [copiedRecently, setCopiedRecently] = useState(false);
   const [confirmReset, setConfirmReset] = useState<'site' | 'all' | null>(null);
   const [busy, setBusy] = useState(false);
+  const progressionId = useId();
 
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -617,6 +621,22 @@ export function NerdStatsPanelView({ client, currentSiteId, notify }: NerdStatsP
                 <span className="ns-level-pill" aria-label={`Level ${rank.level}`}>
                   {`LVL ${rank.level}`}
                 </span>
+                <button
+                  type="button"
+                  className="ns-progression-btn"
+                  aria-expanded={showProgression}
+                  aria-controls={progressionId}
+                  onClick={() => setShowProgression((open) => !open)}
+                >
+                  <span>{showProgression ? 'Hide progression' : 'View progression'}</span>
+                  <span
+                    className="ns-progression-caret"
+                    data-open={showProgression ? 'true' : undefined}
+                    aria-hidden="true"
+                  >
+                    ▾
+                  </span>
+                </button>
               </div>
               <p className="ns-rank-tagline">{rank.current.tagline}</p>
             </div>
@@ -648,7 +668,7 @@ export function NerdStatsPanelView({ client, currentSiteId, notify }: NerdStatsP
             </span>
             <span>
               {rank.nextRank
-                ? `Next title: ${rank.nextRank.glyph} ${rank.nextRank.title} (LVL ${rank.nextRank.minLevel})`
+                ? `Next rank: ${rank.nextRank.glyph} ${rank.nextRank.title} (LVL ${rank.nextRank.minLevel})`
                 : `${rank.xpToNextLevel.toLocaleString()} XP to LVL ${rank.level + 1}`}
             </span>
           </div>
@@ -666,6 +686,56 @@ export function NerdStatsPanelView({ client, currentSiteId, notify }: NerdStatsP
             />
           </div>
         </div>
+
+        {showProgression && (
+          <div
+            id={progressionId}
+            className="ns-progression-drawer"
+            role="region"
+            aria-label="Rank progression ladder"
+          >
+            <div className="ns-progression-head">
+              <span className="ns-progression-kicker">FEED SANITY LABS · RANK LADDER</span>
+              <span className="ns-progression-summary">
+                {`${NERD_RANKS.filter((spec) => rank.level >= spec.minLevel).length} / ${NERD_RANKS.length} ranks reached`}
+              </span>
+            </div>
+            <ol className="ns-rank-ladder">
+              {NERD_RANKS.map((spec) => {
+                const isCurrent = spec.title === rank.current.title;
+                const isEclipsed = !isCurrent && rank.level >= spec.minLevel;
+                let state: 'eclipsed' | 'current' | 'upcoming' = 'upcoming';
+                let statusText = `LVL ${spec.minLevel}`;
+                if (isCurrent) {
+                  state = 'current';
+                  statusText = 'Current';
+                } else if (isEclipsed) {
+                  state = 'eclipsed';
+                  statusText = '✓ Eclipsed';
+                }
+                return (
+                  <li key={spec.title} className="ns-rank-step" data-state={state}>
+                    <span className="ns-rank-step-glyph" aria-hidden="true">
+                      {spec.glyph}
+                    </span>
+                    <div className="ns-rank-step-body">
+                      <div className="ns-rank-step-top">
+                        <strong className="ns-rank-step-title">{spec.title}</strong>
+                        <span className="ns-rank-step-badge" data-state={state}>
+                          {statusText}
+                        </span>
+                      </div>
+                      <span className="ns-rank-step-meta">
+                        {`LVL ${spec.minLevel} · ${xpForLevel(spec.minLevel).toLocaleString()} XP`}
+                      </span>
+                      <span className="ns-rank-step-tagline">{spec.tagline}</span>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
       </div>
 
       {/* 4-up KPI Telemetry Strip */}
@@ -846,14 +916,6 @@ export function NerdStatsPanelView({ client, currentSiteId, notify }: NerdStatsP
                       data-rank={pip}
                     />
                   ))}
-                  {trophy.endless && (
-                    <span
-                      className="ns-trophy-endless"
-                      title="Endless prestige past Mythic (×2, ×3…)"
-                    >
-                      {trophy.prestige > 1 ? `×${trophy.prestige}` : '∞'}
-                    </span>
-                  )}
                 </div>
                 <div className="ns-trophy-foot">
                   <div className="ns-trophy-status-row">
