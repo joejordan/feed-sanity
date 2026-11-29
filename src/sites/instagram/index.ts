@@ -6,6 +6,7 @@ import { siteDataPanel } from '../../data/data-panel';
 import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
+import { APP_STORE_BUILD } from '../../platform/store-policy';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
 import { createInstagramPage, IG_LOCATOR_OVERRIDES } from './feature';
 import igDefaultFollowing from './features/default-following';
@@ -24,7 +25,8 @@ export const instagramFeatures: readonly Feature<InstagramPage>[] = [
   igFeedFilters,
   igHideClutter,
   igVideoControls,
-  igVideoDownload,
+  // Video download stays out of the App Store build (see APP_STORE_BUILD).
+  ...(APP_STORE_BUILD ? [] : [igVideoDownload]),
   customStylesheet,
 ];
 

@@ -12,7 +12,7 @@ import { mountVideoDownloadOverlays } from '../shared/video-download';
  * fetched from Facebook's file server when the person presses the button,
  * and nothing else is sent anywhere. See `DownloadButton` for what it shows.
  */
-export default defineFeature({
+export default /* @__PURE__ */ defineFeature({
   id: 'video_download',
   options: {
     video_download: {

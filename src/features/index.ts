@@ -2,6 +2,7 @@ import type { Feature } from '../core/feature';
 import type { SavedData } from '../core/saved';
 import type { FacebookPage } from '../facebook/feature';
 import type { OptionsPanel } from '../ui/options-dialog/panel';
+import { APP_STORE_BUILD } from '../platform/store-policy';
 import customStylesheet from './custom-stylesheet';
 import facebookDisplayNotice from './facebook-display-notice';
 import hideFeedShelves from './hide-feed-shelves';
@@ -26,7 +27,8 @@ export const features: readonly Feature<FacebookPage>[] = [
   storiesKeepPlaying,
   videoScrubber,
   videoClickPauses,
-  videoDownload,
+  // Video and story download stay out of the App Store build (see APP_STORE_BUILD).
+  ...(APP_STORE_BUILD ? [] : [videoDownload]),
   customStylesheet,
 ];
 

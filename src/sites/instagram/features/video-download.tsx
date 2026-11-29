@@ -7,7 +7,7 @@ import { isInstagramMediaAddress } from '../urls';
  * `<DownloadButton>` and Instagram's MAIN-world `ig-video-sources` reader
  * (React fibers + hydration/Network Tap progressive video cache).
  */
-export default createVideoDownloadFeature<InstagramPage>({
+export default /* @__PURE__ */ createVideoDownloadFeature<InstagramPage>({
   id: 'ig_video_download',
   optionKey: 'ig_video_download',
   siteName: 'Instagram',
