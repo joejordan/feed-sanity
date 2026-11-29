@@ -47,6 +47,12 @@ pnpm --version   # 10.33.2
    pnpm dev:safari:app                         # watch src/ + auto-update Safari extension on save (--test runs WKWebExtension E2E)
    ```
 
+## Reproducibility
+
+The Chrome and Firefox zips and the userscript are reproducible: building the same sources with the locked dependencies gives byte-identical files. The release workflow rebuilds from the published sources zip in a clean directory and refuses to publish if any of those files differ. To check a release yourself, compare the SHA-256 of your build's files with the release's `SHA256SUMS.txt` (see [docs/verifying-downloads.md](docs/verifying-downloads.md)).
+
+The sources zip is Firefox's source package, so it leaves out the Safari-only entrypoints (`src/entrypoints/safari-*`). Build the Safari package from the release tag instead.
+
 ## Output Artifacts
 
 - `.output/firefox-mv2/` — Unpacked Firefox Manifest V2 add-on
@@ -72,4 +78,4 @@ pnpm dlx addons-linter@10.16.0 .output/feed-sanity-*-firefox.zip
 
 ## Why Firefox Uses Manifest V2
 
-Firefox builds target Manifest V2 (`gecko.strict_min_version: "140.0"`, `gecko_android.strict_min_version: "142.0"`) so that declared content-script host matches apply immediately upon install while supporting `content_scripts[].world: "MAIN"` and `data_collection_permissions`.
+Firefox builds target Manifest V2 (`gecko.strict_min_version: "140.0"`, `gecko_android.strict_min_version: "142.0"`) so that declared content-script host matches apply immediately upon install while supporting `content_scripts[].world: "MAIN"` and `data_collection_permissions`. That covers Facebook and X. Instagram, Reddit and Gmail are `optional_permissions` in the Firefox build and `optional_host_permissions` in the Chrome build, with no manifest content scripts; the background registers their scripts once the user grants a site (`src/sites/manifest.ts`, `src/platform/optional-sites.ts`). The Safari build keeps all five sites as install-time hosts.
