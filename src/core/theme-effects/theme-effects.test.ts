@@ -415,7 +415,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     );
   });
 
-  it('resolves Studio Vibes (Phosphor Rain & Neon Coast) and compiles backdrop reveal + surface finishes', () => {
+  it('resolves Studio Vibes (Phosphor Rain & Miami Coast) and compiles backdrop reveal + surface finishes', () => {
     const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
     const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
     expect(matrixVibe).toBeDefined();

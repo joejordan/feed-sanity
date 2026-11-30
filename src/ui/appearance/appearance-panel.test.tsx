@@ -375,7 +375,7 @@ describe('appearancePanel & initSiteTheme', () => {
     expect(screen.queryByText(/no unhealed contrast or surface issues found/)).toBeNull();
   });
 
-  it('applies Studio Vibes (Phosphor Rain, Neon Coast), exposes Digital Rain tuners, and resets effects cleanly', async () => {
+  it('applies Studio Vibes (Phosphor Rain, Miami Coast), exposes Digital Rain tuners, and resets effects cleanly', async () => {
     const store = inMemoryStore();
     const options = new Options(store, 'test/options');
     await options.load();
@@ -426,8 +426,8 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().typography).toBeUndefined();
     });
 
-    // Switching to Neon Coast vibe activates Neon Horizon + Gradient + Sparks.
-    await userEvent.click(screen.getByRole('button', { name: /Neon Coast/i }));
+    // Switching to Miami Coast vibe activates Sunset Horizon + Gradient + Sparks.
+    await userEvent.click(screen.getByRole('button', { name: /Miami Coast/i }));
     await vi.waitFor(() => {
       expect(saved.get().id).toBe('vice-city-vi');
       expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon');
@@ -1215,8 +1215,8 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().chrome?.ambientGlow?.enabled).toBe(true);
     });
 
-    // Selecting Neon Coast automatically renders Neon Horizon's declarative plugin controls.
-    await userEvent.click(screen.getByRole('button', { name: /Neon Coast/i }));
+    // Selecting Miami Coast automatically renders Sunset Horizon's declarative plugin controls.
+    await userEvent.click(screen.getByRole('button', { name: /Miami Coast/i }));
     await vi.waitFor(() => expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon'));
     const palmsSwitch = screen.getByRole('checkbox', { name: 'Palm silhouettes' });
     await userEvent.click(palmsSwitch);

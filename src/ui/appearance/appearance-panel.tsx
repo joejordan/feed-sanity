@@ -961,7 +961,7 @@ export function appearancePanel(
         id: 'creative-studio',
         title: 'Creative Studio (Backgrounds, Glass, Prism & Click FX)',
         description:
-          'Add Luminous Tide glowing surf, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Digital Rain, Neon Horizon sunset, Aurora, Silk, Prism sheen, and click effects.',
+          'Add Luminous Tide glowing surf, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Digital Rain, Sunset Horizon, Aurora, Silk, Prism sheen, and click effects.',
         keywords: [
           'luminous tide',
           'ocean',

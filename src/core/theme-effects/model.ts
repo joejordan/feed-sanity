@@ -280,7 +280,7 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
   },
   {
     id: 'vice-horizon',
-    name: 'Neon Horizon',
+    name: 'Sunset Horizon',
     tagline: 'Retro dusk, Deco skyline, ocean & palms',
     preview:
       'radial-gradient(circle at 50% 62%, #ffd056 0 16%, transparent 17%), linear-gradient(180deg, #1f0e45 0%, #5a1a62 38%, #f0625a 60%, #ffa24f 66%, #3a1252 67%, #080411 100%)',
@@ -542,7 +542,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
   },
   {
     id: 'vice-city-vi',
-    name: 'Neon Coast',
+    name: 'Miami Coast',
     tagline: 'Sliced sunset, Deco skyline, palms & sparks',
     preset: 'sunset-vapor',
     swatch: 'linear-gradient(135deg, #1f0e45 0%, #b3306c 45%, #ff6b4a 75%, #ffc46b 100%)',

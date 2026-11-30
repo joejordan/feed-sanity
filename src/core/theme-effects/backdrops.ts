@@ -1,4 +1,4 @@
-// Pluggable live backdrop registry: Digital Rain, Neon Horizon,
+// Pluggable live backdrop registry: Digital Rain, Sunset Horizon,
 // Aurora, Silk, Constellations, Cyber Grid, Prism Beams, Dot Spotlight,
 // Jungle Canopy, and Coral Shoreline.
 //

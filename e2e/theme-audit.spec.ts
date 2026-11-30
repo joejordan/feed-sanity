@@ -597,7 +597,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
         )
         .toBeCloseTo(1.17, 2);
 
-      // 4. Creative Studio: Phosphor Rain & Neon Coast live backdrops + click effects on X.
+      // 4. Creative Studio: Phosphor Rain & Miami Coast live backdrops + click effects on X.
       // Mount a tall spacer, an X search typeahead popup, and a "For you" dropdown trigger + #layers menu.
       await page.evaluate(() => {
         const root = document.querySelector('#react-root')!;
@@ -684,8 +684,8 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           wrapperBg: expect.not.stringMatching(/^rgba?\(0,\s*0,\s*0,\s*0\)$/),
         });
 
-      // Switch to Neon Coast (retro horizon sunset + neon palms + spark click FX).
-      await studioDialog.getByRole('button', { name: /Neon Coast/i }).click();
+      // Switch to Miami Coast (retro horizon sunset + neon palms + spark click FX).
+      await studioDialog.getByRole('button', { name: /Miami Coast/i }).click();
       await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'vice-horizon');
       await expect(backdrop.locator('canvas')).toBeVisible();
       await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');

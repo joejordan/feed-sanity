@@ -1,4 +1,4 @@
-// High-craft swaying palm silhouettes for the Neon Horizon backdrop: tapered
+// High-craft swaying palm silhouettes for the Sunset Horizon backdrop: tapered
 // curved trunks with ring texture and sunset rim light, layered pinnate fronds
 // built from individually tapered leaflets, and a coconut cluster.
 
