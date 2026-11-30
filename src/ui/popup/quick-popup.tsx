@@ -229,7 +229,6 @@ interface ActiveTabViewProps {
   readonly onThemeChange?: QuickPopupProps['onThemeChange'];
   readonly onPreviewTheme?: QuickPopupProps['onPreviewTheme'];
   readonly onSetSiteEnabled: (siteId: string, enabled: boolean) => void;
-  readonly onApplyAllSites: (doc: ThemeDocumentV1, displayName?: string) => void;
   readonly onOpenSettings: (section?: string) => void;
   readonly onOpenSiteUrl: (url: string) => void;
   readonly headerDragProps?: DragHandleProps;
@@ -248,7 +247,6 @@ function ActiveTabView({
   onThemeChange,
   onPreviewTheme,
   onSetSiteEnabled,
-  onApplyAllSites,
   onOpenSettings,
   onOpenSiteUrl,
   headerDragProps,
@@ -805,7 +803,6 @@ function ActiveTabView({
           }
           onClearPreview={hoverPreview.clear}
           onFlipPolarity={flipPalettePolarity}
-          onApplyToAllSites={onApplyAllSites}
           onToggleMotion={toggleBackdropMotion}
           onClearEffects={clearStudioEffects}
         />
@@ -888,15 +885,14 @@ export function QuickPopup({
 
   const analyzedSavedThemes = useAnalyzedSavedThemes(savedThemes);
 
-  const applyDocumentToAllSites = (doc: ThemeDocumentV1, displayName?: string): void => {
+  const applyDocumentToAllSites = (doc: ThemeDocumentV1): void => {
     const client = themeLibraryRef.current;
     if (!client) {
       return;
     }
-    const label = displayName ?? doc.meta.name;
     void client.applyToAllSites(doc).then(
       () => {
-        notify(`Applied "${label}" to all sites`);
+        notify(`Applied "${doc.meta.name}" to all sites`);
       },
       (error: unknown) => {
         log.error('could not apply theme to all sites', error);
@@ -963,7 +959,6 @@ export function QuickPopup({
       {...(onThemeChange ? { onThemeChange } : {})}
       {...(onPreviewTheme ? { onPreviewTheme } : {})}
       onSetSiteEnabled={setSiteEnabled}
-      onApplyAllSites={applyDocumentToAllSites}
       onOpenSettings={onOpenSettings}
       onOpenSiteUrl={onOpenSiteUrl}
       {...(headerDragProps ? { headerDragProps } : {})}

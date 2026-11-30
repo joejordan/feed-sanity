@@ -137,7 +137,6 @@ export interface PopupThemeCardProps {
   readonly onPreviewSavedTheme: (item: AnalyzedSavedTheme) => void;
   readonly onClearPreview: () => void;
   readonly onFlipPolarity: () => void;
-  readonly onApplyToAllSites: (doc: ThemeDocumentV1, label: string) => void;
   readonly onToggleMotion: () => void;
   readonly onClearEffects: () => void;
 }
@@ -153,7 +152,6 @@ export function PopupThemeCard({
   onPreviewSavedTheme,
   onClearPreview,
   onFlipPolarity,
-  onApplyToAllSites,
   onToggleMotion,
   onClearEffects,
 }: PopupThemeCardProps) {
@@ -164,7 +162,6 @@ export function PopupThemeCard({
     activePreset,
     activeBackdrop,
     paletteCustomized,
-    themeSummaryLabel,
     themeBadgeLabel,
     studioBarLabel,
   } = useMemo(() => {
@@ -196,7 +193,6 @@ export function PopupThemeCard({
       activePreset: preset,
       activeBackdrop: backdrop,
       paletteCustomized: hasPaletteOverrides(theme),
-      themeSummaryLabel: summaryLabel,
       themeBadgeLabel:
         hasEffects && !liveTheme && !theme.engineSpec ? `${summaryLabel} · FX` : summaryLabel,
       studioBarLabel: barLabel,
@@ -294,8 +290,8 @@ export function PopupThemeCard({
             </button>
           ))}
         </div>
-        <div className="qp-swatch-actions">
-          {theme.palette && (
+        {theme.palette && (
+          <div className="qp-swatch-actions">
             <button
               type="button"
               className="qp-swatch-action"
@@ -313,17 +309,8 @@ export function PopupThemeCard({
             >
               <UiIcon name={theme.palette.colorScheme === 'dark' ? 'sun' : 'moon'} size={13} />
             </button>
-          )}
-          <button
-            type="button"
-            className="qp-swatch-action"
-            aria-label="Apply theme to all sites"
-            title={`Apply "${themeSummaryLabel}" to all sites`}
-            onClick={() => onApplyToAllSites(theme, themeSummaryLabel)}
-          >
-            <UiIcon name="globe" size={13} />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
       {savedThemes.length > 0 && (
         <div className="qp-saved-section">

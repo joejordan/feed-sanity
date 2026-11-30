@@ -1,7 +1,7 @@
 import { OPTIONS_TITLE } from '../project';
 import { LIVE_THEMES } from '../src/core/theme-effects/live-themes';
 import { applyLiveTheme, DEFAULT_THEME_DOCUMENT } from '../src/core/theming/config';
-import { readThemeLibraryState, THEME_LIBRARY_KEY } from '../src/core/theming/library';
+import { THEME_LIBRARY_KEY } from '../src/core/theming/library';
 import { FILTERED_ATTR, FILTERED_HIDDEN } from '../src/features/post-filters/markers';
 import { expect, ORIGIN, test } from './extension';
 
@@ -153,10 +153,9 @@ test('extension toolbar popup gates Show beta behind Sites tab and opens standal
   await settingsPage.close();
 });
 
-test('extension toolbar popup previews & switches My Themes, pauses live backdrop motion, and broadcasts to all sites', async ({
+test('extension toolbar popup previews & switches My Themes, pauses live backdrop motion, and omits Apply to all sites', async ({
   page,
   store,
-  stored,
   openPopup,
 }) => {
   const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
@@ -229,14 +228,8 @@ test('extension toolbar popup previews & switches My Themes, pauses live backdro
   expect(fullHeightMetrics.rootHeight).toBeLessThanOrEqual(600);
   expect(fullHeightMetrics.footerBottom).toBeLessThanOrEqual(600);
 
-  // Apply theme to all sites writes the global override in v2/theme-library.
-  await popup.getByRole('button', { name: 'Apply theme to all sites' }).click();
-  await expect
-    .poll(async () => {
-      const lib = readThemeLibraryState(await stored(THEME_LIBRARY_KEY));
-      return lib.globalTheme?.document.meta.name;
-    })
-    .toBe('Midnight Rain');
+  // The plugin menu does not render an "Apply theme to all sites" button.
+  await expect(popup.getByRole('button', { name: /Apply theme to all sites/i })).toHaveCount(0);
 
   // Closing the popup abruptly mid-hover restores the saved theme via port.onDisconnect.
   await popup.getByRole('button', { name: 'Warm Paper theme' }).hover();

@@ -572,7 +572,7 @@
   color: var(--fs-accent);
 }
 
-/* Quick Theme swatch dots + inline polarity/all-sites actions */
+/* Quick Theme swatch dots + inline polarity action */
 .qp-swatches-row {
   display: flex;
   align-items: center;

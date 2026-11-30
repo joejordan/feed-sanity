@@ -146,7 +146,7 @@ interface UnsupportedTabViewProps {
   readonly closeButton: ReactNode;
   readonly toastEl: ReactNode;
   readonly onSetSiteEnabled: (siteId: string, enabled: boolean) => void;
-  readonly onApplyAllSites: (doc: ThemeDocumentV1, displayName?: string) => void;
+  readonly onApplyAllSites: (doc: ThemeDocumentV1) => void;
   readonly onOpenSettings: (section?: string) => void;
   readonly onOpenSiteUrl: (url: string) => void;
   /**

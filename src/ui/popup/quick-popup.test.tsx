@@ -381,7 +381,7 @@ describe('QuickPopup', () => {
     });
   });
 
-  it('switches saved My Themes with hover preview, toggles polarity, pauses motion, and applies to all sites', async () => {
+  it('switches saved My Themes with hover preview, toggles polarity, pauses motion, and omits Apply to all sites', async () => {
     const store = inMemoryStore();
     const lib = createThemeLibrary(store);
     const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
@@ -442,13 +442,8 @@ describe('QuickPopup', () => {
       expect((await readSavedXTheme(store)).palette?.colorScheme).toBe('dark');
     });
 
-    // Apply to all sites writes a global theme override in the shared library.
-    await userEvent.click(screen.getByRole('button', { name: 'Apply theme to all sites' }));
-    await vi.waitFor(async () => {
-      const libraryState = readThemeLibraryState(await store.get(THEME_LIBRARY_KEY));
-      expect(libraryState.globalTheme?.document.meta.name).toBe('Midnight Rain');
-      expect(libraryState.globalTheme?.document.effects?.backdrop?.paused).toBe(true);
-    });
+    // The plugin menu does not render an "Apply theme to all sites" button.
+    expect(screen.queryByRole('button', { name: /Apply theme to all sites/i })).toBeNull();
 
     // Unmounting while hovering a quick swatch clears the live preview cleanly.
     onPreviewTheme.mockClear();
