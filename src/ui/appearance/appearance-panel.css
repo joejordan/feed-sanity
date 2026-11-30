@@ -149,6 +149,11 @@
   font-weight: 600;
 }
 
+.theme-heal-ready:hover:not(:disabled) {
+  border-color: var(--fs-accent);
+  background: color-mix(in srgb, var(--fs-accent) 22%, transparent);
+}
+
 @keyframes fs-audit-pulse {
   from {
     opacity: 0.55;
@@ -1226,6 +1231,12 @@
   color: var(--fs-text-secondary);
 }
 
+.theme-library-form-buttons .theme-library-ghost:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--fs-hover);
+  color: var(--fs-text);
+}
+
 .theme-library-save {
   display: flex;
   align-items: center;
@@ -1327,6 +1338,7 @@
 }
 
 .theme-confirm-danger:hover:not(:disabled) {
+  border-color: transparent;
   background: #b91c1c;
 }
 

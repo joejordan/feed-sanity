@@ -985,11 +985,13 @@ dialog.dialog:not([open]) {
   cursor: pointer;
   transition:
     background 120ms ease,
+    border-color 120ms ease,
     opacity 120ms ease;
 }
 
 .button:hover:not(:disabled) {
-  background: var(--fs-hover);
+  background: color-mix(in srgb, var(--fs-button-secondary) 86%, var(--fs-text));
+  border-color: color-mix(in srgb, var(--fs-divider) 76%, var(--fs-text));
 }
 
 .button:focus-visible {
@@ -1004,7 +1006,8 @@ dialog.dialog:not([open]) {
 }
 
 .button.primary:hover:not(:disabled) {
-  opacity: 0.92;
+  background: color-mix(in srgb, var(--fs-accent) 88%, var(--fs-text));
+  border-color: transparent;
 }
 
 .button:disabled {

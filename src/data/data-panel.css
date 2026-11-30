@@ -195,24 +195,25 @@
 
 .data-danger {
   border-color: transparent;
-  background: var(--fs-error);
+  background: var(--fs-error, #dc2626);
   color: #fff;
 }
 
 .data-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--fs-error) 88%, #000);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fs-error, #dc2626) 88%, #000);
 }
 
 .data-danger-outline {
-  border-color: color-mix(in srgb, var(--fs-error) 45%, var(--fs-divider));
-  background: color-mix(in srgb, var(--fs-error) 8%, transparent);
-  color: var(--fs-error);
+  border-color: color-mix(in srgb, var(--fs-error, #dc2626) 45%, var(--fs-divider));
+  background: color-mix(in srgb, var(--fs-error, #dc2626) 8%, transparent);
+  color: var(--fs-error, #dc2626);
   flex-shrink: 0;
 }
 
 .data-danger-outline:hover:not(:disabled) {
-  border-color: var(--fs-error);
-  background: color-mix(in srgb, var(--fs-error) 16%, transparent);
+  border-color: var(--fs-error, #dc2626);
+  background: color-mix(in srgb, var(--fs-error, #dc2626) 16%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
