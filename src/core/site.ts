@@ -5,7 +5,12 @@ import type { NerdStatsClient, NerdStatsRecorder } from './nerd-stats';
 import type { Badge, Platform } from './platform';
 import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
-import type { SiteThemeMapping, ThemeDocumentV1, ThemeLibraryClient } from './theming';
+import type {
+  SiteThemeMapping,
+  ThemeColorScheme,
+  ThemeDocumentV1,
+  ThemeLibraryClient,
+} from './theming';
 import { initSiteTheme, THEME_DATA_KEY } from '../ui/appearance';
 import { setSiteThemeCss } from '../ui/mount';
 import { nerdStatsPanel } from '../ui/nerd-stats/nerd-stats-panel';
@@ -138,6 +143,18 @@ export interface SiteAdapter<P = unknown, F extends PageFactory<P> = PageFactory
     siteSettings?: SiteSettingsClient;
     themeLibrary?: ThemeLibraryClient;
   }) => OptionsPanel[];
+  /**
+   * Optional: keeps the host's own light/dark mode in step with the active theme's
+   * polarity (`null` for Site Default or a paused site), so the host's nested mode
+   * wrappers never disagree with the theme.
+   */
+  readonly createHostModeSync?: (page: F) => HostModeSync;
+}
+
+/** Receives the active theme's polarity; see `SiteAdapter.createHostModeSync`. */
+export interface HostModeSync {
+  readonly set: (scheme: ThemeColorScheme | null) => void;
+  readonly dispose: () => void;
 }
 
 /** Type-erased view of a registered `SiteAdapter` for hostname dispatch and startup. */
@@ -477,6 +494,15 @@ export async function startSite<P, F extends PageFactory<P>>(
       env,
       (section) => openOptions(section),
     );
+    const onPaletteScheme = theme?.controller.onPaletteSchemeChange;
+    if (onPaletteScheme && site.createHostModeSync) {
+      const hostMode = site.createHostModeSync(page);
+      const stopHostMode = onPaletteScheme(hostMode.set);
+      env.scope.add(() => {
+        stopHostMode();
+        hostMode.dispose();
+      });
+    }
     const runner = new FeatureRunner(site.features, options, page, data);
     let cachedPanels: OptionsPanel[] | undefined;
     const ensurePanels = (): OptionsPanel[] => {

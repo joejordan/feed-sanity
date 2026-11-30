@@ -6,6 +6,7 @@ import { siteDataPanel } from '../../data/data-panel';
 import { collectDiagnostics, reportedPageType } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import { scrub } from '../../diagnostics/report';
+import { createDisplayModeSync } from '../../facebook/display-mode';
 import { createPage, LOCATOR_OVERRIDES } from '../../facebook/feature';
 import { savedReadHistory } from '../../facebook/read-history';
 import facebookTheme from '../../facebook/theme.css?inline';
@@ -29,6 +30,7 @@ export const facebookSite: SiteAdapter<FacebookPage, ReturnType<typeof createPag
   scrubPii: scrub,
   createPage,
   features,
+  createHostModeSync: (page) => createDisplayModeSync(page.bridge),
   createPanels({ options, data, page, runner, platform, siteSettings, themeLibrary }) {
     const { stats } = page;
     const overrides = data.value(LOCATOR_OVERRIDES, readLocatorOverrides);

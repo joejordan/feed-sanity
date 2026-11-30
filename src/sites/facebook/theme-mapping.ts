@@ -1,26 +1,57 @@
 import type { SiteThemeMapping } from '../../core/theming';
 import { hexWithAlpha, LOADER_SCOPE, SEARCH_INPUT_SELECTOR } from '../../core/theming';
+import { FB_MODE_SYNC_ATTR } from '../../facebook/display-mode-page';
 import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../../facebook/feature';
 
 const FB_THEATER_ROOT = `html[${FB_THEATER_ATTR}="1"]`;
 const FB_STORIES_ROOT = `html[${FB_STORIES_ATTR}="1"]`;
-// Keep nested `div.__fb-dark-mode` theaters (Reels, Photo/Video lightboxes) dark under
-// light themes, EXCEPT on `/stories/` where Comet wraps the full Stories push-view
-// (including its "All stories" sidebar & chrome) inside a nested `.__fb-dark-mode` layer.
-const FB_NESTED_DARK_THEATER = `html:not([${FB_STORIES_ATTR}="1"]) body .__fb-dark-mode`;
+const FB_STORIES_STAGE = `${FB_STORIES_ROOT} [role="main"]`;
+const FB_STORIES_OUTSIDE_STAGE = ':not([role="main"], [role="main"] *)';
+const FB_STORIES_DARK_CHROME = `${FB_STORIES_ROOT} .__fb-dark-mode${FB_STORIES_OUTSIDE_STAGE}`;
+const FB_STORIES_LIGHT_CHROME = `${FB_STORIES_ROOT} .__fb-light-mode${FB_STORIES_OUTSIDE_STAGE}`;
+const FB_SYNCED_DARK = `[${FB_MODE_SYNC_ATTR}="dark"]`;
+// Nested `div.__fb-dark-mode` wrappers under a light page are forced-dark media controls
+// (Reels, photo viewer) that stay dark under light themes. Two exceptions: `/stories/`, where
+// Comet wraps the whole push-view (sidebar included) in a nested `.__fb-dark-mode` layer while
+// the viewer stage (`[role="main"]`) stays always-dark; and pages whose mode
+// `set-display-mode` aligned to a dark theme, where nested dark wrappers follow the page.
+const FB_NESTED_DARK_THEATER = `html:not([${FB_STORIES_ATTR}="1"], ${FB_SYNCED_DARK}) body .__fb-dark-mode`;
+// Comet repeats the page's own mode class on portaled layer roots (post/comment dialogs),
+// each comment and the comment box, and each wrapper re-declares Facebook's tokens, so the
+// theme must reach them too. A light page always qualifies; a dark page only once
+// `set-display-mode` aligned it to a dark theme, since forced-dark controls share the class.
+// Anchored on `html`, not `:root`, so the shadow `:root` -> `:host()` rewrite leaves them valid.
+const FB_LIGHT_PAGE = `html.__fb-light-mode:not([${FB_STORIES_ATTR}="1"])`;
+const FB_SYNCED_DARK_PAGE = `html.__fb-dark-mode${FB_SYNCED_DARK}:not([${FB_STORIES_ATTR}="1"])`;
+const FB_NESTED_LIGHT_MIRROR = `${FB_LIGHT_PAGE} body .__fb-light-mode`;
+const FB_NESTED_DARK_MIRROR = `${FB_SYNCED_DARK_PAGE} body .__fb-dark-mode`;
+// Root reveal vars also land on every mirrored wrapper, so wrappers inside a dialog (which
+// paints no background of its own) need the dialog's opaque surface re-bound on themselves.
+const FB_DIALOG_MIRRORS = [
+  `${FB_LIGHT_PAGE} [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *) .__fb-light-mode`,
+  `${FB_SYNCED_DARK_PAGE} [role="dialog"] .__fb-dark-mode`,
+].join(',\n');
 const FB_THEATER_SCOPE_LIST = [
   FB_NESTED_DARK_THEATER,
   `${FB_THEATER_ROOT} [role="main"]`,
   `${FB_THEATER_ROOT} [role="dialog"]`,
+  FB_STORIES_STAGE,
 ] as const;
-const FB_THEATER_SCOPES = FB_THEATER_SCOPE_LIST.join(',\n');
-const FB_THEATER_CANVAS_SELECTORS = `${FB_THEATER_ROOT},\n${FB_THEATER_ROOT} body,\n${FB_THEATER_ROOT} [role="main"]`;
+const FB_THEATER_SCOPES = [
+  ...FB_THEATER_SCOPE_LIST,
+  `${FB_STORIES_STAGE} .__fb-dark-mode`,
+  `${FB_STORIES_STAGE} .__fb-light-mode`,
+].join(',\n');
+const FB_THEATER_CANVAS_SELECTORS = `${FB_THEATER_ROOT},\n${FB_THEATER_ROOT} body,\n${FB_THEATER_ROOT} [role="main"],\n${FB_STORIES_STAGE}`;
 
 const FB_DARK_FILTER_PRIMARY_ICON = 'invert(89%) sepia(6%) hue-rotate(185deg)';
 const FB_DARK_FILTER_SECONDARY_ICON =
   'invert(62%) sepia(98%) saturate(12%) hue-rotate(175deg) brightness(90%) contrast(96%)';
+const FB_DARK_FILTER_PLACEHOLDER_ICON =
+  'invert(59%) sepia(11%) saturate(200%) saturate(135%) hue-rotate(176deg) brightness(96%) contrast(94%)';
 
 const FB_DARK_THEATER_VARS = `
+  color-scheme: dark !important;
   --web-wash: #000000 !important;
   --wash: #000000 !important;
   --base-wash: #000000 !important;
@@ -34,38 +65,67 @@ const FB_DARK_THEATER_VARS = `
   --secondary-button-background: rgba(255, 255, 255, 0.1) !important;
   --secondary-button-background-floating: #3a3b3c !important;
   --secondary-button-text: #e4e6eb !important;
+  --disabled-button-background: rgba(255, 255, 255, 0.1) !important;
+  --background-deemphasized: rgba(255, 255, 255, 0.1) !important;
   --primary-text: #e4e6eb !important;
   --secondary-text: #b0b3b8 !important;
   --placeholder-text: #b0b3b8 !important;
+  --disabled-text: rgba(255, 255, 255, 0.3) !important;
   --primary-icon: #e4e6eb !important;
   --secondary-icon: #b0b3b8 !important;
   --placeholder-icon: #b0b3b8 !important;
+  --disabled-icon: rgba(255, 255, 255, 0.3) !important;
   --filter-primary-icon: ${FB_DARK_FILTER_PRIMARY_ICON} !important;
   --filter-secondary-icon: ${FB_DARK_FILTER_SECONDARY_ICON} !important;
+  --filter-disabled-icon: invert(100%) opacity(30%) !important;
+  --filter-placeholder-icon: ${FB_DARK_FILTER_PLACEHOLDER_ICON} !important;
+  --hover-overlay: rgba(255, 255, 255, 0.1) !important;
+  --press-overlay: rgba(255, 255, 255, 0.2) !important;
+  --overlay-alpha-80: rgba(11, 11, 11, 0.8) !important;
   --divider: #3e4042 !important;
+  --media-inner-border: rgba(255, 255, 255, 0.05) !important;
+  --scroll-thumb: rgba(255, 255, 255, 0.3) !important;
   --fs-reveal-canvas: #000000 !important;
 `.trim();
 
-function buildFbTheaterDarkCss(includeTextColor: boolean): readonly string[] {
-  const colorDecl = includeTextColor ? '\n  color: #e4e6eb !important;' : '';
-  return [
-    `${FB_THEATER_CANVAS_SELECTORS} {\n  background-color: #000000 !important;${colorDecl}\n}`,
-    `${FB_THEATER_SCOPES} {\n  ${FB_DARK_THEATER_VARS}\n}`,
-  ];
+const FB_THEATER_DARK_RULES = [
+  `${FB_THEATER_CANVAS_SELECTORS} {\n  background-color: #000000 !important;\n  color: #e4e6eb !important;\n}`,
+  `${FB_THEATER_SCOPES} {\n  ${FB_DARK_THEATER_VARS}\n}`,
+] as const;
+
+function buildFbSurfaceRule(
+  selector: string,
+  cardBg: string,
+  popBg: string,
+  extra?: { readonly navBg?: string; readonly revealCanvas?: string },
+): string {
+  const navLine = extra?.navBg ? `\n  --nav-bar-background: ${extra.navBg} !important;` : '';
+  const canvasLine = extra?.revealCanvas
+    ? `\n  --fs-reveal-canvas: ${extra.revealCanvas} !important;`
+    : '';
+  return `${selector} {
+  --card-background: ${cardBg} !important;
+  --card-background-flat: ${cardBg} !important;
+  --surface-background: ${cardBg} !important;${navLine}
+  --popover-background: ${popBg} !important;${canvasLine}
+}`;
 }
 
 /** Maps Feed Sanity's semantic `ThemePalette` onto Facebook's Meta Comet CSS custom properties. */
 export const facebookThemeMapping: SiteThemeMapping = {
   siteId: 'facebook',
-  // Anchor `.__fb-dark-mode` / `.__fb-light-mode` to `:root` so light themes never overwrite
-  // nested `div.__fb-dark-mode` media theaters (Reels, Photo/Video lightboxes), while explicitly
-  // theming nested mode wrappers on `/stories/` so SPA push-views respond to themes & toggles.
+  // Anchor `.__fb-dark-mode` to `:root` so light themes never overwrite nested
+  // `div.__fb-dark-mode` media controls (Reels, photo viewer). Nested wrappers in the page's
+  // own mode (light pages, or dark pages aligned to a dark theme) and `/stories/` chrome
+  // wrappers are themed explicitly so dialogs, comments and SPA push-views follow the theme.
   rootSelectors: [
     ':root',
     ':root.__fb-dark-mode',
     ':root.__fb-light-mode',
-    `${FB_STORIES_ROOT} .__fb-dark-mode`,
-    `${FB_STORIES_ROOT} .__fb-light-mode`,
+    FB_NESTED_LIGHT_MIRROR,
+    FB_NESTED_DARK_MIRROR,
+    FB_STORIES_DARK_CHROME,
+    FB_STORIES_LIGHT_CHROME,
   ],
   adaptive: {
     enabled: true,
@@ -160,11 +220,12 @@ export const facebookThemeMapping: SiteThemeMapping = {
 }`,
     ];
     if (p.colorScheme === 'light') {
-      // Keep always-dark Reels and photo/video media theaters and on-video controls (volume,
-      // search, mute, play/pause, close) dark with crisp white icons under light themes.
+      // Keep always-dark Reels, Stories stage, and photo/video media theaters plus on-video
+      // controls (volume, search, mute, play/pause, close, poster name) crisp light over dark.
       rules.push(
-        ...buildFbTheaterDarkCss(true),
-        `[data-video-id] {
+        ...FB_THEATER_DARK_RULES,
+        `[data-video-id],
+${FB_STORIES_STAGE} [data-id] {
   --primary-icon: #ffffff !important;
   --secondary-icon: rgba(255, 255, 255, 0.82) !important;
   --primary-text: #ffffff !important;
@@ -210,53 +271,53 @@ export const facebookThemeMapping: SiteThemeMapping = {
     },
     extraRevealCss: (p, { cardAlpha, popupAlpha, surfaceBg }) => {
       const popBg = hexWithAlpha(p?.surface ?? surfaceBg, popupAlpha);
-      const nonTheaterDialogSel = `html:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *)`;
+      const nonTheaterDialogSel = [
+        `html:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *)`,
+        `${FB_SYNCED_DARK_PAGE}:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]`,
+      ].join(',\n');
       const dialogSel = p
-        ? `${nonTheaterDialogSel},\n${FB_STORIES_ROOT} [role="dialog"]`
+        ? `${nonTheaterDialogSel},\n${FB_STORIES_ROOT} [role="dialog"]${FB_STORIES_OUTSIDE_STAGE}`
         : nonTheaterDialogSel;
       const rules = [
-        `${dialogSel} {
-  --card-background: ${popBg} !important;
-  --card-background-flat: ${popBg} !important;
-  --surface-background: ${popBg} !important;
-  --popover-background: ${popBg} !important;
-}`,
+        buildFbSurfaceRule(dialogSel, popBg, popBg),
+        buildFbSurfaceRule(FB_DIALOG_MIRRORS, popBg, popBg, { revealCanvas: popBg }),
+        `${FB_THEATER_CANVAS_SELECTORS} {\n  background-color: #000000 !important;\n}`,
+        `${FB_THEATER_SCOPES} {\n  --web-wash: #000000 !important;\n  --wash: #000000 !important;\n  --base-wash: #000000 !important;\n  --fs-reveal-canvas: #000000 !important;\n}`,
       ];
       if (p?.colorScheme === 'light') {
-        rules.push(...buildFbTheaterDarkCss(false));
+        rules.push(buildFbSurfaceRule(FB_THEATER_SCOPES, '#242526', '#242526'));
       } else if (!p) {
-        const darkCardBg = hexWithAlpha('#242526', cardAlpha);
-        const darkNavBg = hexWithAlpha('#242526', Math.max(0.92, cardAlpha));
+        const navAlpha = Math.max(0.92, cardAlpha);
         const darkPopBg = hexWithAlpha('#242526', popupAlpha);
-        const lightCardBg = hexWithAlpha('#ffffff', cardAlpha);
-        const lightNavBg = hexWithAlpha('#ffffff', Math.max(0.92, cardAlpha));
         const lightPopBg = hexWithAlpha('#ffffff', popupAlpha);
+        // Under Site Default + Studio Backdrop (`!p`), preserve each nested `/stories/`
+        // mode wrapper's own surface polarity (outside the always-dark viewer stage) so
+        // untouched native text never lands on an opposite-polarity surface.
         rules.push(
-          `${FB_THEATER_CANVAS_SELECTORS} {\n  background-color: #000000 !important;\n}`,
-          `${FB_THEATER_SCOPES} {\n  --web-wash: #000000 !important;\n  --wash: #000000 !important;\n  --base-wash: #000000 !important;\n  --fs-reveal-canvas: #000000 !important;\n}`,
-          // Under Site Default + Studio Backdrop (`!p`), preserve each nested `/stories/`
-          // mode wrapper's own surface polarity so untouched native text never lands on an
-          // opposite-polarity surface (e.g. white text on a white card in Light-mode FB).
-          `${FB_STORIES_ROOT} .__fb-dark-mode {
-  --card-background: ${darkCardBg} !important;
-  --card-background-flat: ${darkCardBg} !important;
-  --surface-background: ${darkCardBg} !important;
-  --nav-bar-background: ${darkNavBg} !important;
-  --popover-background: ${darkPopBg} !important;
-}`,
-          `${FB_STORIES_ROOT} .__fb-dark-mode [role="dialog"] {
-  --card-background: ${darkPopBg} !important;
-  --card-background-flat: ${darkPopBg} !important;
-  --surface-background: ${darkPopBg} !important;
-  --popover-background: ${darkPopBg} !important;
-}`,
-          `${FB_STORIES_ROOT} .__fb-light-mode {
-  --card-background: ${lightCardBg} !important;
-  --card-background-flat: ${lightCardBg} !important;
-  --surface-background: ${lightCardBg} !important;
-  --nav-bar-background: ${lightNavBg} !important;
-  --popover-background: ${lightPopBg} !important;
-}`,
+          buildFbSurfaceRule(
+            FB_STORIES_DARK_CHROME,
+            hexWithAlpha('#242526', cardAlpha),
+            darkPopBg,
+            { navBg: hexWithAlpha('#242526', navAlpha) },
+          ),
+          buildFbSurfaceRule(
+            `${FB_STORIES_DARK_CHROME} [role="dialog"]${FB_STORIES_OUTSIDE_STAGE}`,
+            darkPopBg,
+            darkPopBg,
+            { revealCanvas: darkPopBg },
+          ),
+          buildFbSurfaceRule(
+            FB_STORIES_LIGHT_CHROME,
+            hexWithAlpha('#ffffff', cardAlpha),
+            lightPopBg,
+            { navBg: hexWithAlpha('#ffffff', navAlpha) },
+          ),
+          buildFbSurfaceRule(
+            `${FB_STORIES_LIGHT_CHROME} [role="dialog"]${FB_STORIES_OUTSIDE_STAGE}`,
+            lightPopBg,
+            lightPopBg,
+            { revealCanvas: lightPopBg },
+          ),
         );
       }
       return rules.join('\n');

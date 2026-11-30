@@ -9,6 +9,7 @@ export {
   componentName,
   FIBER_PREFIX,
   fiberOf,
+  findContextProviderFiber,
   findContextValue,
   isObject,
   loadModule,

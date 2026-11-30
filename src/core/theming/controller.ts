@@ -16,6 +16,8 @@ import type {
   ThemePalette,
   ThemeRibbonSpec,
 } from './types';
+import { Listeners } from '../listeners';
+import { createLogger } from '../log';
 import { isOwnUiElement, OWN_ATTR } from '../surface';
 import { createEffectsLayerController } from '../theme-effects/controller';
 import { sameEffectParams } from '../theme-effects/model';
@@ -227,6 +229,11 @@ export interface ThemeController {
   healNow?: () => number;
   /** Subscribes to runtime WebGL shader compile/link errors (for Workbench live diagnostics). */
   onGlslError?: (listener: (err: CompiledGlslError) => void) => () => void;
+  /**
+   * Subscribes to the effective theme's polarity (`palette.colorScheme`, or `null` for
+   * Site Default / no palette), called whenever it changes, including previews.
+   */
+  onPaletteSchemeChange?: (listener: (scheme: ThemeColorScheme | null) => void) => () => void;
   dispose: () => void;
 }
 
@@ -480,6 +487,10 @@ export function createThemeController(
   let lastEngineFingerprint: string | undefined;
   let lastEngineBackdropFingerprint: string | undefined;
   const glslErrorListeners = new Set<(err: CompiledGlslError) => void>();
+  const paletteSchemeListeners = new Listeners<[ThemeColorScheme | null]>(
+    createLogger('theme-controller'),
+  );
+  let lastPaletteScheme: ThemeColorScheme | null = null;
   effectsLayer.setGlslErrorListener((err) => {
     for (const listener of glslErrorListeners) {
       listener(err);
@@ -633,7 +644,11 @@ export function createThemeController(
     effectsLayer.sync(effects, palette, scheme, engineTheme ? { engineTheme } : undefined);
   };
 
-  const backdropShells = createBackdropShellManager(env.doc, mapping.surfaces);
+  const backdropShells = createBackdropShellManager(
+    env.doc,
+    mapping.surfaces,
+    adaptiveConfig?.mediaPreserveSelectors,
+  );
   const isBackdropActive = (): boolean => !disposed && hasActiveBackdrop(effectiveTheme());
 
   // Self-heal if the host SPA (e.g. React/Shreddit re-hydration) detaches our live backdrop host,
@@ -651,7 +666,7 @@ export function createThemeController(
     if (stopBackdropWatch || disposed) {
       return;
     }
-    stopBackdropWatch = env.watcher.watchTree({
+    const stopTree = env.watcher.watchTree({
       added: (el) => {
         if (
           !backdropShells.isSyncScheduled() &&
@@ -700,6 +715,11 @@ export function createThemeController(
         });
       },
     });
+    const stopUrl = env.watcher.onUrlChange(() => backdropShells.scheduleSync(isBackdropActive));
+    stopBackdropWatch = () => {
+      stopTree();
+      stopUrl();
+    };
   };
   cleanups.push(() => setBackdropWatcherActive(false));
 
@@ -844,6 +864,11 @@ export function createThemeController(
     const effective = effectiveTheme();
     const nextPalette = effective?.palette ?? null;
     const nextFont = effective?.fontFamily;
+    const paletteScheme = nextPalette?.colorScheme ?? null;
+    if (paletteScheme !== lastPaletteScheme) {
+      lastPaletteScheme = paletteScheme;
+      paletteSchemeListeners.emit(paletteScheme);
+    }
     const backdropActive = hasActiveBackdrop(effective);
     const adaptiveTarget = hasAdaptiveTarget(effective);
     if (!effective) {
@@ -1232,12 +1257,14 @@ export function createThemeController(
         glslErrorListeners.delete(listener);
       };
     },
+    onPaletteSchemeChange: (listener) => paletteSchemeListeners.add(listener),
     dispose() {
       if (disposed) {
         return;
       }
       disposed = true;
       glslErrorListeners.clear();
+      paletteSchemeListeners.clear();
       healerDeferred = false;
       hostCss = '';
       shadowCss = undefined;

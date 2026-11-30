@@ -176,20 +176,50 @@ export function findContextValue(
   if (!isObject(context)) {
     return undefined;
   }
+  // A provider whose value is `undefined` is skipped, so the walk goes on to an outer one.
   return walkFiberUp(
     root,
-    (fiber) => {
-      const { type } = fiber;
-      const isProvider = fiber.tag === undefined || fiber.tag === CONTEXT_PROVIDER_TAG;
-      const matches =
-        isProvider &&
-        (type === context ||
-          (context.Provider !== undefined && type === context.Provider) ||
-          (isObject(type) && type._context === context));
-      if (matches && isObject(fiber.memoizedProps) && 'value' in fiber.memoizedProps) {
-        return fiber.memoizedProps.value;
-      }
-    },
+    (fiber) =>
+      isContextProviderFiber(fiber, context) && isObject(fiber.memoizedProps)
+        ? fiber.memoizedProps.value
+        : undefined,
+    maxDepth,
+  );
+}
+
+/** True when `fiber` is a `<Context.Provider>` (React 17–19 shapes) for `context`. */
+export function isContextProviderFiber(fiber: Loose, context: Loose): boolean {
+  if (fiber.tag !== undefined && fiber.tag !== CONTEXT_PROVIDER_TAG) {
+    return false;
+  }
+  const { type } = fiber;
+  return (
+    type === context ||
+    (context.Provider !== undefined && type === context.Provider) ||
+    (isObject(type) && type._context === context)
+  );
+}
+
+/**
+ * Walks up `root`'s React fiber chain to the nearest Provider fiber for `context`
+ * that carries a `value` prop, returning undefined if none is found within `maxDepth`.
+ */
+export function findContextProviderFiber(
+  root: Element,
+  context: unknown,
+  maxDepth = MAX_CONTEXT_DEPTH,
+): Loose | undefined {
+  if (!isObject(context)) {
+    return undefined;
+  }
+  return walkFiberUp(
+    root,
+    (fiber) =>
+      isContextProviderFiber(fiber, context) &&
+      isObject(fiber.memoizedProps) &&
+      'value' in fiber.memoizedProps
+        ? fiber
+        : undefined,
     maxDepth,
   );
 }

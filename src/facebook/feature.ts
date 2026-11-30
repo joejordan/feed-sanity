@@ -321,14 +321,15 @@ export interface PageStats {
  * except reading the user's replacement selectors from `data`, which are
  * applied again whenever they change. `installPageWorld`, from the build's
  * `Platform`, puts the page-world side of the bridge in the page when the
- * bridge is first used. `stats` reads their counts.
+ * bridge is first used. `stats` reads their counts, and `bridge` is the shared page
+ * bridge for site-level services outside any feature (such as display-mode sync).
  */
 export function createPage(
   data: FeatureData,
   installPageWorld: () => Promise<void>,
   env?: DomEnvironment,
   openOptions?: (initialSection?: string) => void,
-): PageFactory<FacebookPage> & { readonly stats: PageStats } {
+): PageFactory<FacebookPage> & { readonly stats: PageStats; readonly bridge: PageBridge } {
   const locators = new Locators(IDENTITY_RESOLVER, Object.values(selectors).filter(isLocatorSpec));
   const overrides = data.value(LOCATOR_OVERRIDES, readLocatorOverrides);
   // The value may have been read already, if something else asked for it first.
@@ -368,7 +369,7 @@ export function createPage(
     ...(env ? { env } : {}),
     ...(openOptions ? { openOptions } : {}),
   });
-  return Object.assign(page, { stats: { locators, posts, bridge } });
+  return Object.assign(page, { stats: { locators, posts, bridge }, bridge });
 }
 
 /**

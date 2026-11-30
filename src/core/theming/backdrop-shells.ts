@@ -86,6 +86,7 @@ export interface BackdropShellManager {
 export function createBackdropShellManager(
   doc: Document,
   surfaces: SurfaceSelectors | undefined,
+  mediaPreserveSelectors?: readonly string[],
 ): BackdropShellManager {
   // Always keep semantic overlay/dialog scopes and popup cards as hard traversal boundaries
   // so modal centering frames and floating menus are never marked `data-fs-shell`.
@@ -102,10 +103,12 @@ export function createBackdropShellManager(
       ...(surfaces?.feedCards ?? []),
     ]),
   ];
+  const preservedBases = (mediaPreserveSelectors ?? []).filter((sel) => !sel.trim().endsWith(' *'));
   const popupGroup = compileSelectorGroup(popupBoundaries);
   const opaqueSurfaceGroup = compileSelectorGroup([
     ...contentSurfaces,
     ...(surfaces?.searchContainers ?? []),
+    ...preservedBases,
   ]);
   const landmarkAnchorGroup = compileSelectorGroup(DEFAULT_SHELL_LANDMARKS);
   const parentAnchorGroup = compileSelectorGroup([
@@ -118,9 +121,10 @@ export function createBackdropShellManager(
     ...(surfaces?.shellAnchors ?? []),
   ]);
 
-  // Popups (hard traversal boundaries) and leaf cards cannot wrap new outer shell ancestors.
+  // Popups (hard traversal boundaries), preserved media theaters, and leaf cards cannot wrap new outer shell ancestors.
   const containedSurfaceSelector = compileSelectorGroup([
     ...popupBoundaries,
+    ...preservedBases,
     ...(surfaces?.feedCards ?? []),
     ...(surfaces?.leafCards ?? []),
   ]).basic;

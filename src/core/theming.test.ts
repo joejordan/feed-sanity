@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FB_MODE_SYNC_ATTR } from '../facebook/display-mode-page';
 import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../facebook/feature';
 import { facebookThemeMapping } from '../sites/facebook/theme-mapping';
 import { instagramThemeMapping } from '../sites/instagram/theme-mapping';
@@ -21,6 +22,7 @@ import {
   createThemeController,
   DEFAULT_THEME_DOCUMENT,
   HEAL_BG_ATTR,
+  HEAL_FG_ATTR,
   hexToHslTriplet,
   hexToRgbTriplet,
   hexWithAlpha,
@@ -204,6 +206,9 @@ describe('first-class multi-site theming engine', () => {
     expect(shadowCss).toContain(':host, :host(.__fb-dark-mode), :host(.__fb-light-mode)');
     expect(shadowCss).toContain(':host {\n  font-family:');
     expect(shadowCss).not.toContain(':root');
+    // A `:root.<cls>` entry with a pseudo-class or descendant tail would rewrite to an invalid
+    // `:host(...)` and drop the whole selector list.
+    expect(shadowCss).not.toMatch(/:host\(\.[\w-]+(?::not\(|\s)/);
 
     const uiCss = compileUiThemeCss(resolved);
     expect(uiCss).toContain(':host {');
@@ -1243,22 +1248,124 @@ describe('first-class multi-site theming engine', () => {
     expect(resolvePopups(instagramThemeMapping.surfaces)).not.toContain('[role="dialog"]');
     expect(css).toContain('--overlay-alpha-80:');
     expect(css).toContain(
-      'html:not([data-fs-fb-theater="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *),\nhtml[data-fs-fb-stories="1"] [role="dialog"] {\n  --card-background:',
+      'html:not([data-fs-fb-theater="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *),\nhtml.__fb-dark-mode[data-fs-fb-mode-sync="dark"]:not([data-fs-fb-stories="1"]):not([data-fs-fb-theater="1"]) [role="dialog"],\nhtml[data-fs-fb-stories="1"] [role="dialog"]:not([role="main"], [role="main"] *) {\n  --card-background:',
     );
     expect(css).toContain(
       '[role="dialog"],\n[role="alertdialog"],\ndialog {\n  --fs-reveal-canvas:',
     );
     expect(css).not.toMatch(/\[role="dialog"\]\s*\{[^}]*background-color:/);
-    // Light themes keep Facebook Reels/lightbox dark theaters and on-video controls crisp
-    // while allowing `/stories/` (including nested `.__fb-dark-mode` push-views) to theme freely.
+    // Light themes keep Facebook Reels/lightbox/Stories-stage dark theaters and on-video
+    // controls crisp while allowing `/stories/` chrome & sidebar to theme freely.
     expect(css).toContain('html[data-fs-fb-theater="1"] [role="main"]');
-    expect(css).toContain('html:not([data-fs-fb-stories="1"]) body .__fb-dark-mode');
-    expect(css).toContain('html[data-fs-fb-stories="1"] .__fb-dark-mode');
-    expect(css).toContain('[data-video-id] {');
+    expect(css).toContain('html[data-fs-fb-stories="1"] [role="main"]');
+    expect(css).toContain(
+      'html:not([data-fs-fb-stories="1"], [data-fs-fb-mode-sync="dark"]) body .__fb-dark-mode',
+    );
+    expect(css).toContain(
+      'html[data-fs-fb-stories="1"] .__fb-dark-mode:not([role="main"], [role="main"] *)',
+    );
+    expect(css).toContain(
+      '[data-video-id],\nhtml[data-fs-fb-stories="1"] [role="main"] [data-id] {',
+    );
     expect(css).toContain('--filter-primary-icon: invert(100%) !important;');
   });
 
-  it('themes Facebook /stories/ SPA push-views across dark and light toggles while keeping Reels dark under light themes', () => {
+  it('themes Facebook same-mode layer wrappers (popups, comments) on light pages, and on dark pages once aligned to a dark theme', () => {
+    const mocha = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'))!;
+    const fbCss = compileHostThemeCss(mocha, facebookThemeMapping);
+    const lightMirror = `html.__fb-light-mode:not([${FB_STORIES_ATTR}="1"]) body .__fb-light-mode`;
+    const syncedDarkPage = `html.__fb-dark-mode[${FB_MODE_SYNC_ATTR}="dark"]:not([${FB_STORIES_ATTR}="1"])`;
+    const darkMirror = `${syncedDarkPage} body .__fb-dark-mode`;
+    const darkTheater = `html:not([${FB_STORIES_ATTR}="1"], [${FB_MODE_SYNC_ATTR}="dark"]) body .__fb-dark-mode`;
+    expect(fbCss).toContain(`:root.__fb-light-mode, ${lightMirror}, ${darkMirror}, `);
+    // Under a Studio Backdrop the root reveal vars also hit mirrored wrappers, so ones nested
+    // in a dialog re-bind the dialog's opaque surface instead of turning see-through.
+    const lightDialogMirror = `html.__fb-light-mode:not([${FB_STORIES_ATTR}="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *) .__fb-light-mode`;
+    const darkDialogMirror = `${syncedDarkPage} [role="dialog"] .__fb-dark-mode`;
+    const backdropCss = compileHostThemeCss(
+      { ...mocha, effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' } },
+      facebookThemeMapping,
+    );
+    expect(backdropCss).toContain(
+      `${lightDialogMirror},\n${darkDialogMirror} {\n  --card-background: rgb(38 38 55 / 100%) !important;\n  --card-background-flat: rgb(38 38 55 / 100%) !important;\n  --surface-background: rgb(38 38 55 / 100%) !important;\n  --popover-background: rgb(38 38 55 / 100%) !important;\n  --fs-reveal-canvas: rgb(38 38 55 / 100%) !important;\n}`,
+    );
+    expect(backdropCss).toContain(
+      `${syncedDarkPage}:not([${FB_THEATER_ATTR}="1"]) [role="dialog"],`,
+    );
+
+    const root = document.documentElement;
+    document.body.innerHTML = `
+      <div id="layer">
+        <div role="dialog">
+          <div id="comment-box"><div role="textbox"></div></div>
+          <div id="theater" class="__fb-dark-mode"></div>
+        </div>
+      </div>
+    `;
+    cleanups.push(() => {
+      root.classList.remove('__fb-light-mode', '__fb-dark-mode');
+      root.removeAttribute(FB_STORIES_ATTR);
+      root.removeAttribute(FB_MODE_SYNC_ATTR);
+    });
+    const byId = (id: string): Element => document.querySelector(`#${id}`)!;
+    // Comet repeats the page's mode class on layer roots and comment boxes.
+    const setPageMode = (mode: 'light' | 'dark'): void => {
+      for (const el of [root, byId('layer'), byId('comment-box')]) {
+        el.classList.remove('__fb-light-mode', '__fb-dark-mode');
+        el.classList.add(`__fb-${mode}-mode`);
+      }
+    };
+
+    // Light page: same-mode wrappers are themed; the forced-dark wrapper keeps the theater rules.
+    setPageMode('light');
+    expect(byId('layer').matches(lightMirror)).toBe(true);
+    expect(byId('comment-box').matches(lightMirror)).toBe(true);
+    expect(byId('comment-box').matches(lightDialogMirror)).toBe(true);
+    expect(byId('layer').matches(lightDialogMirror)).toBe(false);
+    expect(byId('theater').matches(lightMirror)).toBe(false);
+    expect(byId('theater').matches(darkTheater)).toBe(true);
+    // `/stories/` keeps its own chrome/stage split.
+    root.setAttribute(FB_STORIES_ATTR, '1');
+    expect(byId('layer').matches(lightMirror)).toBe(false);
+    root.removeAttribute(FB_STORIES_ATTR);
+
+    // Dark page in the account's own mode: following and forced wrappers share the class,
+    // so nothing is mirrored and nested dark wrappers keep the theater rules.
+    setPageMode('dark');
+    expect(byId('layer').matches(darkMirror)).toBe(false);
+    expect(byId('layer').matches(darkTheater)).toBe(true);
+
+    // Dark page aligned to a dark theme: nested dark wrappers follow the page.
+    root.setAttribute(FB_MODE_SYNC_ATTR, 'dark');
+    expect(byId('layer').matches(darkMirror)).toBe(true);
+    expect(byId('comment-box').matches(darkDialogMirror)).toBe(true);
+    expect(byId('layer').matches(darkDialogMirror)).toBe(false);
+    expect(byId('theater').matches(darkTheater)).toBe(false);
+  });
+
+  it('reports the effective theme polarity to subscribers, including previews', () => {
+    const env = createDomEnvironment();
+    const controller = createThemeController(env, facebookThemeMapping, vi.fn());
+    cleanups.push(() => {
+      controller.dispose();
+      env.dispose();
+    });
+    const seen: Array<string | null> = [];
+    controller.onPaletteSchemeChange?.((scheme) => seen.push(scheme));
+    const mocha = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'));
+    const paper = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'));
+
+    controller.apply(mocha);
+    controller.apply(mocha);
+    controller.preview(paper);
+    controller.clearPreview();
+    controller.apply(null);
+
+    expect(seen).toEqual(['dark', 'light', 'dark', null]);
+  });
+
+  it('themes Facebook /stories/ sidebar across dark and light toggles while keeping the Stories stage, poster name, and video buttons dark-stage / light-ink', async () => {
+    const origHref = globalThis.location.href;
     document.documentElement.classList.add('__fb-dark-mode');
     const hostStyle = document.createElement('style');
     hostStyle.textContent = `
@@ -1268,22 +1375,48 @@ describe('first-class multi-site theming engine', () => {
         --primary-text: #e4e6eb;
       }
       .story-sidebar { background-color: rgb(36, 37, 38); color: rgb(228, 230, 235); }
+      .story-poster-name { color: rgb(255, 255, 255); }
     `;
     document.head.append(hostStyle);
     document.body.innerHTML = `
-      <div id="push-view" class="__fb-dark-mode">
+      <div id="push-view" class="__fb-dark-mode" style="background-color: rgb(24, 25, 26);">
         <div role="navigation" id="stories-nav" class="story-sidebar" style="background-color: rgb(36, 37, 38); color: rgb(228, 230, 235);">
           <span>All stories</span>
         </div>
-        <div role="main" id="stories-stage" style="background-color: rgb(24, 25, 26);"></div>
+        <div role="main" id="stories-stage" style="background-color: rgb(24, 25, 26);">
+          <div id="stage-inner" class="__fb-dark-mode">
+            <div data-id="story-1" id="story-card">
+              <a id="poster-name" class="story-poster-name" href="#poster" style="color: rgb(255, 255, 255);">Poster Name</a>
+            </div>
+            <button type="button" id="story-pause-btn" style="color: rgb(255, 255, 255);">Pause</button>
+          </div>
+        </div>
       </div>
     `;
+    const bigRect = {
+      width: 1280,
+      height: 800,
+      top: 0,
+      left: 0,
+      right: 1280,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    };
+    vi.spyOn(document.querySelector('#push-view')!, 'getBoundingClientRect').mockReturnValue(
+      bigRect,
+    );
+    vi.spyOn(document.querySelector('#stories-stage')!, 'getBoundingClientRect').mockReturnValue(
+      bigRect,
+    );
 
     const env = createDomEnvironment();
     const controller = createThemeController(env, facebookThemeMapping, vi.fn());
     cleanups.push(() => {
       controller.dispose();
       env.dispose();
+      history.replaceState(null, '', origHref);
       document.documentElement.classList.remove('__fb-dark-mode');
       document.documentElement.removeAttribute(FB_STORIES_ATTR);
       document.documentElement.removeAttribute(FB_THEATER_ATTR);
@@ -1291,6 +1424,8 @@ describe('first-class multi-site theming engine', () => {
 
     const mocha = BUILTIN_THEMES.find((t) => t.id === 'catppuccin-mocha')!.palette;
     const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+    const storiesDarkChromeSel = `html[${FB_STORIES_ATTR}="1"] .__fb-dark-mode:not([role="main"], [role="main"] *)`;
+    const storiesLightChromeSel = `html[${FB_STORIES_ATTR}="1"] .__fb-light-mode:not([role="main"], [role="main"] *)`;
 
     // 1. Navigate to `/stories/` via SPA push-view (`FB_STORIES_ATTR="1"`, no theater attr).
     document.documentElement.setAttribute(FB_STORIES_ATTR, '1');
@@ -1299,39 +1434,72 @@ describe('first-class multi-site theming engine', () => {
     const darkHostCss = document.querySelector(`#${THEME_STYLE_ID}`)?.textContent ?? '';
     const darkAdaptiveCss =
       document.querySelector('#feed_sanity_adaptive_theme')?.textContent ?? '';
-    expect(darkHostCss).toContain(`html[${FB_STORIES_ATTR}="1"] .__fb-dark-mode`);
+    expect(darkHostCss).toContain(storiesDarkChromeSel);
     expect(darkHostCss).toContain(`--surface-background: ${mocha.surface} !important;`);
     expect(darkAdaptiveCss).toContain('.story-sidebar');
-    expect(darkAdaptiveCss).toContain(`html:not([${FB_STORIES_ATTR}="1"]) body .__fb-dark-mode`);
+    expect(darkAdaptiveCss).toContain(`html[${FB_STORIES_ATTR}="1"] [role="main"]`);
     // The Stories push-view sidebar matches the adaptive rule (NOT excluded by nested theater guard).
     const storiesNav = document.querySelector('#stories-nav') as HTMLElement;
+    const storiesStage = document.querySelector('#stories-stage') as HTMLElement;
+    const stageInner = document.querySelector('#stage-inner') as HTMLElement;
+    const posterName = document.querySelector('#poster-name') as HTMLElement;
+    const pauseBtn = document.querySelector('#story-pause-btn') as HTMLElement;
     expect(storiesNav.matches(`html:not([${FB_STORIES_ATTR}="1"]) body .__fb-dark-mode *`)).toBe(
       false,
     );
 
-    // 2. Toggle to Light/Bright theme: Stories push-view heals immediately to light surfaces.
+    // 2. Toggle to Light/Bright theme: sidebar heals to light surfaces while the Stories stage
+    //    background, poster name, and on-video buttons stay dark-stage / light-ink (never healed).
     controller.apply({ palette: warmPaper });
     controller.healNow?.();
     const lightHostCss = document.querySelector(`#${THEME_STYLE_ID}`)?.textContent ?? '';
     expect(lightHostCss).toContain(`--surface-background: ${warmPaper.surface} !important;`);
+    expect(lightHostCss).toContain(`html[${FB_STORIES_ATTR}="1"] [role="main"] .__fb-dark-mode`);
     expect(storiesNav.getAttribute(HEAL_BG_ATTR)).toBe('surface');
-    expect(document.querySelector('#stories-stage')?.getAttribute(HEAL_BG_ATTR)).toBe('surface');
-    // Light theme's nested dark theater override does NOT match `/stories/`.
+    expect(storiesStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(posterName.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+    expect(pauseBtn.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+    // Nested mode wrappers inside `[role="main"]` match the higher-specificity dark theater rule.
     const pushView = document.querySelector('#push-view') as HTMLElement;
+    expect(stageInner.matches(`html[${FB_STORIES_ATTR}="1"] [role="main"] .__fb-dark-mode`)).toBe(
+      true,
+    );
     expect(pushView.matches(`html:not([${FB_STORIES_ATTR}="1"]) body .__fb-dark-mode`)).toBe(false);
 
-    // 3. On `/reel/` (`FB_THEATER_ATTR="1"`, no stories attr), Reels stays preserved as dark theater.
+    // 3. Under a Studio Backdrop, `/stories/` outer `#push-view` becomes transparent while
+    //    `[role="main"]` stays opaque; and SPA navigation `/` -> `/stories/` re-syncs shells
+    //    on an existing non-theater `[role="main"]` without remounting the backdrop.
+    const homeMain = document.createElement('div');
+    homeMain.setAttribute('role', 'main');
+    homeMain.style.backgroundColor = 'rgb(24, 25, 26)';
+    vi.spyOn(homeMain, 'getBoundingClientRect').mockReturnValue(bigRect);
+    document.body.append(homeMain);
+
+    document.documentElement.removeAttribute(FB_STORIES_ATTR);
+    controller.apply({
+      palette: warmPaper,
+      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+    });
+    expect(homeMain.hasAttribute(SHELL_ATTR)).toBe(true);
+
+    document.documentElement.setAttribute(FB_STORIES_ATTR, '1');
+    history.pushState(null, '', '/stories/123');
+    globalThis.dispatchEvent(new Event('popstate'));
+    await new Promise((resolve) => setTimeout(resolve, 240));
+    expect(pushView.hasAttribute(SHELL_ATTR)).toBe(true);
+    expect(storiesStage.hasAttribute(SHELL_ATTR)).toBe(false);
+    expect(homeMain.hasAttribute(SHELL_ATTR)).toBe(false);
+    homeMain.remove();
+
+    // 4. On `/reel/` (`FB_THEATER_ATTR="1"`, no stories attr), Reels stays preserved as dark theater.
     document.documentElement.removeAttribute(FB_STORIES_ATTR);
     document.documentElement.setAttribute(FB_THEATER_ATTR, '1');
     expect(pushView.matches(`html:not([${FB_STORIES_ATTR}="1"]) body .__fb-dark-mode`)).toBe(true);
-    expect(
-      document
-        .querySelector('#stories-stage')
-        ?.matches(`html[${FB_THEATER_ATTR}="1"] [role="main"]`),
-    ).toBe(true);
+    expect(storiesStage.matches(`html[${FB_THEATER_ATTR}="1"] [role="main"]`)).toBe(true);
 
-    // 4. Site Default (`palette: null`) + Studio Backdrop on Light-mode Facebook preserves matching
-    //    surface polarity for nested `/stories/` `.__fb-dark-mode` / `.__fb-light-mode` wrappers.
+    // 5. Site Default (`palette: null`) + Studio Backdrop on Light-mode Facebook preserves matching
+    //    surface polarity for nested `/stories/` `.__fb-dark-mode` / `.__fb-light-mode` wrappers
+    //    outside `[role="main"]` while keeping the stage dark.
     const siteDefaultBackdropCss = compileHostThemeCss(
       {
         palette: null,
@@ -1341,10 +1509,10 @@ describe('first-class multi-site theming engine', () => {
       'light',
     );
     expect(siteDefaultBackdropCss).toContain(
-      `html[${FB_STORIES_ATTR}="1"] .__fb-dark-mode {\n  --card-background: rgb(36 37 38 /`,
+      `${storiesDarkChromeSel} {\n  --card-background: rgb(36 37 38 /`,
     );
     expect(siteDefaultBackdropCss).toContain(
-      `html[${FB_STORIES_ATTR}="1"] .__fb-light-mode {\n  --card-background: rgb(255 255 255 /`,
+      `${storiesLightChromeSel} {\n  --card-background: rgb(255 255 255 /`,
     );
     expect(siteDefaultBackdropCss).not.toContain(
       `html[${FB_STORIES_ATTR}="1"] [role="dialog"] {\n  --card-background: rgb(255 255 255`,

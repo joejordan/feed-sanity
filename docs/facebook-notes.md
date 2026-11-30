@@ -124,3 +124,84 @@ A look at a deeply scrolled Home feed on 2026-11-28 (170 `FeedUnit_*` slots, `ar
 
 - **Permanent list capping (`useCometCappedList`, `CappedListItemTracker.react`, `cometCappedListFactory`)**: `CometNewsFeed.react` tracks off-screen units through `useCometCappedList(fullList, maxLength, getItemID, ...)` and wraps each unit in `CappedListItemTracker.react`. Once the feed exceeds `maxLength`, evicted item IDs enter `cappedItemIDs`, and `CappedListItemTracker.react` returns `null` — collapsing the unit to `0 px` and detaching its `useVisibilityObserver` so it never returns when scrolling back up. Passing `maxLength = 0` into `useCometCappedList` runs all React hooks identically and returns `null` (disabling capping), while passing a positive integer applies that exact cap natively. Because `cometCappedListFactory` captures `useCometCappedList` and `CappedListItemTracker.react` in its closure, wrapping the factory's return object with `WeakMap`-cached wrappers preserves React component identity across renders.
 - **Off-screen card virtualization (`VirtualizationExperimentSettings`, `CometHideableComponentExperiment.react`, `CometVirtualization.react`)**: `CometFeedUnitCard.react` wraps each card in `CometHideableComponentExperiment.react` with `callingSurface: "comet_feed_unit_card"` (or `"comet_feed_show_case_unit"`), configured with a 500 px dynamic margin (`GK_ROLLOUT_CONFIG.comet_feed_unit_card`). Once off-screen, `CometVirtualization.react` unmounts the inner `FDSCard` and keeps a height placeholder. Returning `false` from `VirtualizationExperimentSettings.isSurfaceEnabled` and `true` from `isHidingDisabled` (plus forcing `disableHiding: true` and `unmountHiddenChildren: false` in `CometVirtualization.react`) strictly for those two feed card surfaces keeps feed posts mounted and Ctrl+F searchable while leaving Messenger (`thread_list`, `thread_view`), Marketplace (`marketplace_item`), and photo grids (`comet_profile_photos`) virtualized.
+
+## Nested mode wrappers on popups and comments
+
+Two probes on 2026-11-29 (post popup opened from the Home feed via Comment) found that Comet
+repeats the page's own mode class on nested wrappers, not only on `<html>`:
+
+- Native light: `html.__fb-light-mode`, plus `div.__fb-light-mode` on the portaled layer root
+  above the `[role="dialog"]` (depth 5 under `body`), on the comment box wrapper (depth 10) and
+  on each comment (depth ~53). 17 nested light wrappers on the page with the popup open, 0 dark.
+- Native dark: the same spots carry `div.__fb-dark-mode` (6 nested dark wrappers, 0 light).
+
+Each wrapper re-declares Facebook's own colour tokens (`--primary-text`, `--card-background`,
+`--comment-background`, `--web-wash`), so theme variables set only on `:root` stop at them.
+Light-mode wrappers are themed via `FB_NESTED_LIGHT_MIRROR` in
+`src/sites/facebook/theme-mapping.ts`. In native dark mode these layer wrappers share their
+class with forced-dark media theaters (Reels, photo/video lightboxes), so class alone cannot
+tell them apart; that case is not handled yet.
+
+A second probe the same day (home, post popup, photo viewer and Reel in both modes; the video
+viewer could not be opened) added this:
+
+- Every mode wrapper comes from `BaseThemeProvider.react`. Two kinds of caller use it. Layer
+  plumbing (`BaseCometModal.react`, `BasePortal.react`/`BaseContextualLayer.react`,
+  `CometKeyCommandWrapper.react`, Messenger rows) always follows the page's mode.
+  `CometTheme.react` (via `BaseTheme.react`) sets a mode explicitly. It forces dark on the Reel
+  controls (`ReelsLeftRail`, `ReelsUFIBar`, next/previous buttons, captions,
+  `FBUnifiedVideoMediaFooterBase`) and on the photo viewer's top-right icons. It also wraps
+  comment reaction badges (16 by 16), which follow the page's mode.
+- The black stage of the photo viewer and of Reels is not a dark wrapper. In native light mode
+  the full-screen wrappers there are `.__fb-light-mode`; only the control clusters are dark.
+- In native dark mode the forced and the following wrappers carry the same class and the same
+  owner chain, so no selector (class, route-free structure or nesting depth) can tell them
+  apart. The difference only exists in React props.
+- Mode modules: `CometDarkMode` (`getDarkModeSetting`, `getDarkModePreference`,
+  `saveDarkModeSetting`, `onDarkModeChange`, `initDarkMode`, `toggleDarkModeRootClass`,
+  `updateDarkModeRootClass`), `CometDarkModeSetting` (`initialSetting`,
+  `initialClientStateGuess`, `initialGuessForDarkModeOnClient`), `CometDarkModeRootClass`,
+  `CometDarkModeStateProvider.react`, `makeCometDarkModeStateProvider.react`,
+  `CometDarkModeContext`, `useSystemPrefersDarkMode`, `useCometDarkModeSystemSettingToast`.
+  The account setting wins over the OS preference (`prefers-color-scheme: dark` was true while
+  the page stayed light with the setting Off).
+- Switching the setting takes effect live without a reload. The wrapper classes flip at once,
+  even in hidden prerendered subtrees whose React context still reads the old mode until they
+  re-render.
+
+A third, read-only probe (2026-11-29, native light) read the theme components' props:
+
+- `CometTheme.react` always receives an explicit `theme` prop. The forced Reel controls pass
+  `"dark"`; the full-screen Reel container, the post's wrapper and the comment reaction badges
+  pass `"light"` (and `"dark"` in native dark mode). Which callers are forced lives in each
+  caller's code, so props cannot mark forced wrappers either.
+- Popup layer roots use `BaseThemeProvider` with no props and inherit the mode from context.
+- A docked Messenger chat adds dark `MWMessageRow` wrappers in native light mode with no theme
+  component above them, so forced-dark wrappers also appear outside theater routes.
+- Client mode state: `CometDarkModeContext` holds `currentSetting` (`"DISABLED"`),
+  `onDarkModeToggle` and `setDarkModeSetting`. `CometDarkModeSetting` exports
+  `initialSetting: "DISABLED"`, `initialClientStateGuess: false` and
+  `initialGuessForDarkModeOnClient: true`. `getDarkModeSetting()` returned `"DISABLED"` and
+  `getDarkModePreference()` returned `false`.
+- The Claude in Chrome tool refuses to return minified Facebook source ("Cookie/query string
+  data" filter), so module source has to be read in DevTools.
+
+Module source read in DevTools (2026-11-29) shows how the mode works:
+
+- `CometDarkMode` keeps the setting in a module variable. `getDarkModeSetting()` returns it.
+  `saveDarkModeSetting(setting, { onRevert })` updates that variable through an internal setter
+  (which also sets the `<html>` class), then commits `CometSetDarkModeSettingMutation`, which
+  writes to the account. `initDarkMode()` only sets the `<html>` class and logs audit counters.
+- `makeCometDarkModeStateProvider({ getDarkModeSetting, saveDarkModeSetting })` builds the
+  provider. It holds the setting in `useState(getDarkModeSetting)`. Its `setDarkModeSetting`
+  calls that state setter and then `saveDarkModeSetting`; `onDarkModeToggle` goes through the
+  same path. The display mode it hands down through `BaseThemeDisplayModeContext` is `"dark"`
+  when the setting is `ENABLED`, `USE_SYSTEM` with a dark OS, or when the current route sets
+  `theme.forceDarkMode`.
+- `BaseThemeProvider` uses its `displayMode` prop or `useCurrentDisplayMode()`. `CometTheme`
+  resolves `theme` as given, flips it for `"invert"`, or follows `useCurrentDisplayMode()`
+  when absent.
+- `useCometDarkModeSystemSettingToast` offers "Switch Facebook to always match system
+  setting?" when the OS preference changes mid-session. It saves only if the user presses Yes.
+- Settings enum (`DarkModeSetting.facebook`): `DISABLED`, `ENABLED`, `UNDECLARED`,
+  `USE_SYSTEM`.

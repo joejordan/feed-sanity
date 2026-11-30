@@ -308,6 +308,7 @@ describe('SiteRegistry, capabilities, and startSite', () => {
     let getPopupState: (() => Promise<PopupTabState>) | undefined;
     let sendThemePreview: ((doc: typeof DEFAULT_THEME_DOCUMENT | null) => void) | undefined;
     let getQuickPopupReq: (() => Promise<QuickPopupRequest>) | undefined;
+    const hostModes: Array<string | null> = [];
 
     const site: SiteAdapter<Record<string, never>> = {
       id: 'facebook',
@@ -320,6 +321,7 @@ describe('SiteRegistry, capabilities, and startSite', () => {
       createPage: () => () => ({}),
       features: [],
       createPanels: () => [],
+      createHostModeSync: () => ({ set: (scheme) => hostModes.push(scheme), dispose: vi.fn() }),
     };
 
     await startSite(site, {
@@ -376,6 +378,9 @@ describe('SiteRegistry, capabilities, and startSite', () => {
     await vi.waitFor(() => expect(document.querySelector('#feed_sanity_user_theme')).toBeNull());
     sendThemePreview?.(warmDoc);
     expect(document.querySelector('#feed_sanity_user_theme')).toBeNull();
+
+    // The host's own mode followed every polarity change, including previews and the pause.
+    expect(hostModes).toEqual(['dark', 'light', null, 'dark', 'light', 'dark', null]);
   });
 
   it('cleanly tears down a prior instance and orphaned legacy DOM artifacts on live upgrade', async () => {
