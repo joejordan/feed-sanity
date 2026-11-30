@@ -53,6 +53,7 @@ const MUTATIONS_PER_SECOND = 1.6;
 const CASCADE_RADIUS = 3;
 const CASCADE_FILL = 0.3;
 const CASCADE_EXPANSION = 12;
+const CASCADE_SPOT_GAP = 3;
 const MAX_CASCADES_PER_SPOT = 4;
 const MAX_CASCADE_STREAMS = 600;
 const WARP_FLOOR = 0.03;
@@ -73,6 +74,7 @@ export class RainLayer {
   #streams: Stream[] = [];
   #cascades: CascadeStream[] = [];
   #cascadesByColumn: CascadeStream[][] = [];
+  #cascadesDirty = false;
   readonly #lit = new Set<number>();
   #mutationDebt = 0;
   #fallen: number;
@@ -161,17 +163,24 @@ export class RainLayer {
   }
 
   #cascadesNear(column: number, row: number): number {
-    const inColumn = this.#cascadesByColumn[column] ?? [];
+    const inColumn = this.#cascadesByColumn[column];
+    if (!inColumn) {
+      return 0;
+    }
     let count = 0;
     for (const cascade of inColumn) {
-      if (Math.abs(cascade.head - row) < cascade.trail) {
+      if (Math.abs(cascade.head - row) < Math.min(cascade.trail, CASCADE_SPOT_GAP)) {
         count += 1;
+        if (count >= MAX_CASCADES_PER_SPOT) {
+          return count;
+        }
       }
     }
     return count;
   }
 
   #indexCascades(): void {
+    this.#cascadesDirty = false;
     const byColumn = this.#cascadesByColumn;
     byColumn.length = this.columns;
     for (let column = 0; column < this.columns; column += 1) {
@@ -304,7 +313,11 @@ export class RainLayer {
       }
       if (kept < cascades.length) {
         cascades.length = kept;
-        this.#indexCascades();
+        if (kept === 0) {
+          this.#indexCascades();
+        } else {
+          this.#cascadesDirty = true;
+        }
       }
     }
 
@@ -319,14 +332,17 @@ export class RainLayer {
     if (this.#dynamics.fallRate <= 0 || row >= this.rows) {
       return 0;
     }
+    if (this.#cascadesDirty) {
+      this.#indexCascades();
+    }
     const radius = this.cascadeRadius(spread);
     const radiusRows = radius / this.cellHeight;
     const radiusColumns = radius / this.cellWidth;
     const sparks = 1 + Math.round(Math.PI * radiusRows * radiusColumns * CASCADE_FILL);
     const lit = this.#lit;
     lit.clear();
-    const before = this.#cascades.length;
-    for (let spark = 0; spark < sparks && this.#cascades.length < MAX_CASCADE_STREAMS; spark += 1) {
+    let added = 0;
+    for (let spark = 0; spark < sparks; spark += 1) {
       const reach = spark === 0 ? 0 : Math.sqrt(this.#random());
       const angle = this.#random() * 2 * Math.PI;
       const target = Math.floor(column + Math.cos(angle) * reach * radiusColumns);
@@ -353,8 +369,13 @@ export class RainLayer {
       };
       this.#cascades.push(cascade);
       this.#cascadesByColumn[target]?.push(cascade);
+      added += 1;
     }
-    return this.#cascades.length - before;
+    if (this.#cascades.length > MAX_CASCADE_STREAMS) {
+      this.#cascades.splice(0, this.#cascades.length - MAX_CASCADE_STREAMS);
+      this.#cascadesDirty = true;
+    }
+    return added;
   }
 
   visit(visitor: StreamVisitor): void {

@@ -49,6 +49,7 @@ const DRAG_SCALE = 0.6;
 const DRAG_SPACING = 1.5;
 const HOLD_INTERVAL = 0.35;
 const MAX_DRAG_CASCADES = 12;
+const STALE_RAF_MS = 2000;
 
 class RainEngine {
   readonly #canvas: HTMLCanvasElement;
@@ -73,12 +74,16 @@ class RainEngine {
   readonly #pointer = { x: 0, y: 0, targetX: 0, targetY: 0, presence: 0, inside: false };
   #drag: DragAnchor | null = null;
   #running = false;
+  #suspended = false;
+  #needsDraw = false;
   #frame = 0;
+  #frameScheduledAt = 0;
   #lastTime: number | null = null;
   #destroyed = false;
 
   readonly #onFrame = (time: number): void => {
     this.#frame = 0;
+    this.#frameScheduledAt = 0;
     if (this.#running) {
       if (this.#lastTime !== null && time - this.#lastTime < MIN_FRAME_MS - FRAME_JITTER_MS) {
         this.#invalidate();
@@ -253,8 +258,29 @@ class RainEngine {
     return [dx * cos + dy * sin + this.#gridWidth / 2, dy * cos - dx * sin + this.#gridHeight / 2];
   }
 
+  #cancelFrame(): void {
+    if (this.#frame !== 0) {
+      cancelAnimationFrame(this.#frame);
+      this.#frame = 0;
+    }
+    this.#frameScheduledAt = 0;
+  }
+
   #invalidate(): void {
-    if (this.#frame === 0 && !this.#destroyed) {
+    this.#needsDraw = true;
+    if (this.#destroyed || this.#suspended) {
+      return;
+    }
+    const now = performance.now();
+    if (
+      this.#frame !== 0 &&
+      this.#frameScheduledAt > 0 &&
+      now - this.#frameScheduledAt > STALE_RAF_MS
+    ) {
+      this.#cancelFrame();
+    }
+    if (this.#frame === 0) {
+      this.#frameScheduledAt = now;
       this.#frame = requestAnimationFrame(this.#onFrame);
     }
   }
@@ -319,6 +345,7 @@ class RainEngine {
   }
 
   #draw(): void {
+    this.#needsDraw = false;
     const context = this.#context;
     const settings = this.#settings;
     const { width, height } = this.#canvas;
@@ -376,13 +403,20 @@ class RainEngine {
     this.#invalidate();
   }
 
-  setRunning(running: boolean): void {
-    if (running === this.#running) {
-      return;
+  setRunning(running: boolean, suspend = false): void {
+    const active = running && !suspend;
+    const changed = active !== this.#running;
+    const resumedFromSuspend = this.#suspended && !suspend;
+    this.#suspended = suspend;
+    if (changed) {
+      this.#running = active;
+      this.#lastTime = null;
     }
-    this.#running = running;
-    this.#lastTime = null;
-    this.#invalidate();
+    if (suspend) {
+      this.#cancelFrame();
+    } else if (active || changed || (resumedFromSuspend && this.#needsDraw)) {
+      this.#invalidate();
+    }
   }
 
   pointerMove(x: number, y: number, held = false): void {
@@ -417,12 +451,12 @@ class RainEngine {
       return;
     }
     this.#release(x * this.#canvas.width, y * this.#canvas.height, this.#settings.cascadeSpread);
+    this.#invalidate();
   }
 
   destroy(): void {
     this.#destroyed = true;
-    cancelAnimationFrame(this.#frame);
-    this.#frame = 0;
+    this.#cancelFrame();
   }
 }
 
@@ -457,14 +491,15 @@ export function mountDigitalRain(
   const listeners = new AbortController();
   const { signal } = listeners;
   const reducedMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)');
-  let visible = !doc.hidden;
+  let visible = true;
 
   const engineSettings = (): RainSettings =>
     reducedMotion?.matches ? { ...settings, intro: 'filled' } : settings;
   const engine = new RainEngine(canvas, context, engineSettings(), doc);
 
   const refresh = (): void => {
-    engine.setRunning(visible && !doc.hidden && !settings.paused && !reducedMotion?.matches);
+    const suspended = doc.hidden || !visible;
+    engine.setRunning(!suspended && !settings.paused && !reducedMotion?.matches, suspended);
   };
   const apply = (): void => {
     engine.configure(engineSettings());
@@ -472,6 +507,9 @@ export function mountDigitalRain(
   };
   reducedMotion?.addEventListener('change', apply, { signal });
   doc.addEventListener('visibilitychange', refresh, { signal });
+  doc.addEventListener('resume', refresh, { signal });
+  win.addEventListener('pageshow', refresh, { signal });
+  win.addEventListener('focus', refresh, { signal });
 
   const applyBackground = (): void => {
     canvas.style.backgroundColor = settings.backgroundColor;

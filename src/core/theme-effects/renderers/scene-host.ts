@@ -163,6 +163,8 @@ const VELOCITY_RATE = 12;
 const MAX_POINTER_SPEED = 4;
 const VELOCITY_EPSILON = 0.001;
 const IDLE_CLICK_AGE = 999;
+/** Longest built-in or custom click burst ripple duration before an `onDemand` scene can sleep. */
+const CLICK_SETTLE_SECONDS = 4;
 /** Shader clocks wrap so float precision never degrades over long sessions. */
 const CLOCK_WRAP_SECONDS = 3600;
 /** Pending rAF older than this while visible indicates a dropped/frozen browser callback. */
@@ -346,6 +348,8 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     Math.abs(target.y - pointer.y) < SETTLE_EPSILON_PX &&
     Math.abs(target.presence - pointer.presence) < 0.004;
 
+  const demandSettled = (): boolean => pointerSettled() && click.age >= CLICK_SETTLE_SECONDS;
+
   const normalizePointer = (): void => {
     pointer.nx = view.cssWidth > 0 ? pointer.x / view.cssWidth : 0.5;
     pointer.ny = view.cssHeight > 0 ? pointer.y / view.cssHeight : 0.5;
@@ -492,7 +496,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     if (destroyed || !scene || !animating()) {
       return;
     }
-    if (spec.onDemand && pointerSettled()) {
+    if (spec.onDemand && demandSettled()) {
       return;
     }
     raf = scheduleRaf(tick);
@@ -565,14 +569,21 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     return needsPrimaryRecovery && tryRecoverPrimary(ignoreCooldown);
   };
 
+  const isRafStale = (): boolean =>
+    raf !== 0 && rafScheduledAt > 0 && performance.now() - rafScheduledAt > STALE_RAF_MS;
+
   const clearStaleRaf = (): void => {
-    if (raf !== 0 && rafScheduledAt > 0 && performance.now() - rafScheduledAt > STALE_RAF_MS) {
+    if (isRafStale()) {
       // Browser dropped or froze the queued animation frame; reset so `start()` re-arms cleanly.
       stop();
     }
   };
 
-  const ensureAlive = (): void => {
+  const wakeIfNeeded = (): void => {
+    const stale = isRafStale();
+    if (raf !== 0 && !needsPrimaryRecovery && !stale) {
+      return;
+    }
     if (destroyed || !animating()) {
       return;
     }
@@ -581,13 +592,13 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       sync(frameIndex > beforeFrame);
       return;
     }
-    if (!scene || cachedCtx2d?.isContextLost?.() === true || (spec.onDemand && pointerSettled())) {
+    if (!scene || cachedCtx2d?.isContextLost?.() === true || (spec.onDemand && demandSettled())) {
       return;
     }
-    clearStaleRaf();
-    if (raf === 0) {
-      start();
+    if (stale) {
+      stop();
     }
+    start();
   };
 
   const sync = (alreadyPainted = false): void => {
@@ -615,7 +626,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       if (!painted) {
         paint(0, false);
       }
-      if (!spec.onDemand || !pointerSettled()) {
+      if (!spec.onDemand || !demandSettled()) {
         start();
       }
       return;
@@ -798,13 +809,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       // Normalize now so the jump to the first real position never reads as speed.
       normalizePointer();
     }
-    if (
-      raf === 0 ||
-      needsPrimaryRecovery ||
-      (rafScheduledAt > 0 && performance.now() - rafScheduledAt > STALE_RAF_MS)
-    ) {
-      ensureAlive();
-    }
+    wakeIfNeeded();
   };
 
   const onPointerOut = (event: PointerEvent): void => {
@@ -829,7 +834,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     const beforeFrame = frameIndex;
     recoverIfNeeded(true, true);
     clearStaleRaf();
-    sync(frameIndex > beforeFrame);
+    sync(frameIndex > beforeFrame || raf !== 0);
   };
 
   mountNext();
@@ -895,10 +900,8 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
               slot.active = 1;
             }
             nextClickSlot = (nextClickSlot + 1) % clicks.length;
+            wakeIfNeeded();
             scene?.burst?.(click.x, click.y);
-            if (spec.onDemand && animating()) {
-              start();
-            }
           },
         }
       : {}),

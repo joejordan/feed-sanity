@@ -20,6 +20,114 @@ import { MAX_EMITTER_GROUPS } from './types';
 export const CLICK_FX_OWN_VALUE = 'theme-click-fx';
 export const MAX_ACTIVE_NODES = 24;
 export const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const SELECTION_DRAG_THRESHOLD_PX = 6;
+const GESTURE_DRAG_THRESHOLD_PX = 24;
+const SELECTION_HIT_PADDING_PX = 16;
+
+interface MarginDownState {
+  readonly x: number;
+  readonly y: number;
+  readonly hasSelection: boolean;
+  readonly anchorNode: Node | null | undefined;
+  readonly anchorOffset: number;
+  readonly focusNode: Node | null | undefined;
+  readonly focusOffset: number;
+  readonly selectedText: string | undefined;
+}
+
+function captureMarginDown(doc: Document, x: number, y: number): MarginDownState {
+  const selection = doc.getSelection?.();
+  if (!selection || selection.isCollapsed) {
+    return {
+      x,
+      y,
+      hasSelection: false,
+      anchorNode: undefined,
+      anchorOffset: 0,
+      focusNode: undefined,
+      focusOffset: 0,
+      selectedText: undefined,
+    };
+  }
+  // Prefer O(1) endpoint snapshot to avoid forcing layout via Selection.toString() on pointerdown;
+  // fall back to text comparison only when endpoint properties are absent (minimal test mocks).
+  if (selection.anchorNode !== undefined) {
+    return {
+      x,
+      y,
+      hasSelection: true,
+      anchorNode: selection.anchorNode,
+      anchorOffset: selection.anchorOffset,
+      focusNode: selection.focusNode,
+      focusOffset: selection.focusOffset,
+      selectedText: undefined,
+    };
+  }
+  return {
+    x,
+    y,
+    hasSelection: true,
+    anchorNode: undefined,
+    anchorOffset: 0,
+    focusNode: undefined,
+    focusOffset: 0,
+    selectedText: selection.toString(),
+  };
+}
+
+function isPointNearSelection(selection: Selection, clientX: number, clientY: number): boolean {
+  if (selection.rangeCount <= 0) {
+    return false;
+  }
+  const rect = selection.getRangeAt(0).getBoundingClientRect?.();
+  // Unmeasured/synthetic ranges (e.g. JSDOM/Happy-DOM) have zero rects; conservatively suppress.
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    return true;
+  }
+  return (
+    clientX >= rect.left - SELECTION_HIT_PADDING_PX &&
+    clientX <= rect.right + SELECTION_HIT_PADDING_PX &&
+    clientY >= rect.top - SELECTION_HIT_PADDING_PX &&
+    clientY <= rect.bottom + SELECTION_HIT_PADDING_PX
+  );
+}
+
+function shouldSuppressMarginClick(
+  selection: Selection | null | undefined,
+  down: MarginDownState | null,
+  clientX: number,
+  clientY: number,
+): boolean {
+  const dragDist = down === null ? 0 : Math.hypot(clientX - down.x, clientY - down.y);
+  if (dragDist > GESTURE_DRAG_THRESHOLD_PX) {
+    return true;
+  }
+  if (!selection || selection.isCollapsed) {
+    return false;
+  }
+  if (dragDist > SELECTION_DRAG_THRESHOLD_PX) {
+    return true;
+  }
+  if (
+    down?.hasSelection &&
+    selection.anchorNode !== undefined &&
+    down.anchorNode !== undefined &&
+    selection.anchorNode === down.anchorNode &&
+    selection.anchorOffset === down.anchorOffset &&
+    selection.focusNode === down.focusNode &&
+    selection.focusOffset === down.focusOffset
+  ) {
+    return false;
+  }
+  const rawText = selection.toString();
+  if (rawText.trim().length === 0) {
+    return false;
+  }
+  if (down !== null && down.selectedText !== undefined && rawText === down.selectedText) {
+    return false;
+  }
+  return isPointNearSelection(selection, clientX, clientY);
+}
 
 const INTERACTIVE_TAGS = new Set([
   'button',
@@ -663,6 +771,7 @@ export function mountInteractionEmitters(
   let pointerAttached = false;
   let clickAttached = false;
   let disposed = false;
+  let marginDown: MarginDownState | null = null;
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const ensureOverlay = (): ParentNode | null => {
@@ -736,21 +845,44 @@ export function mountInteractionEmitters(
     }
   };
 
-  const onPointerDown = (event: Event): void => {
-    const pe = event as PointerEvent;
-    if (pe.button !== 0 || prefersReduced() || !isInteractiveClickTarget(pe)) {
+  const emit = (
+    particles: readonly CompiledParticle[],
+    shouldCascade: boolean,
+    x: number,
+    y: number,
+  ): void => {
+    if (prefersReduced()) {
       return;
     }
-    if (cascadeOnClick) {
-      cascade(pe.clientX, pe.clientY);
+    if (shouldCascade) {
+      cascade(x, y);
     }
-    if (clickParticles.length > 0) {
-      spawnBatch(clickParticles, pe.clientX, pe.clientY);
+    spawnBatch(particles, x, y);
+  };
+
+  const clearMarginGesture = (): void => {
+    marginDown = null;
+  };
+
+  const onPointerDown = (event: Event): void => {
+    const pe = event as PointerEvent;
+    if (pe.button !== 0 || prefersReduced()) {
+      return;
     }
+    if (!isInteractiveClickTarget(pe)) {
+      if (clickAttached) {
+        marginDown = captureMarginDown(doc, pe.clientX, pe.clientY);
+      }
+      return;
+    }
+    marginDown = null;
+    emit(clickParticles, cascadeOnClick, pe.clientX, pe.clientY);
   };
 
   const onClick = (event: Event): void => {
     const me = event as MouseEvent;
+    const down = marginDown;
+    marginDown = null;
     if (
       disposed ||
       me.button !== 0 ||
@@ -760,21 +892,16 @@ export function mountInteractionEmitters(
     ) {
       return;
     }
-    const selection = doc.getSelection?.();
-    if (selection && !selection.isCollapsed) {
+    if (shouldSuppressMarginClick(doc.getSelection?.(), down, me.clientX, me.clientY)) {
       return;
     }
-    if (cascadeOnMargin) {
-      cascade(me.clientX, me.clientY);
-    }
-    if (marginParticles.length > 0) {
-      spawnBatch(marginParticles, me.clientX, me.clientY);
-    }
+    emit(marginParticles, cascadeOnMargin, me.clientX, me.clientY);
   };
 
   const syncListeners = (): void => {
-    const needPointer = !disposed && (clickParticles.length > 0 || cascadeOnClick);
     const needClick = !disposed && (marginParticles.length > 0 || cascadeOnMargin);
+    // Keep `pointerdown` attached whenever `click` is active to track `marginDown` drag/selection state.
+    const needPointer = !disposed && (clickParticles.length > 0 || cascadeOnClick || needClick);
     if (needPointer !== pointerAttached) {
       pointerAttached = needPointer;
       if (needPointer) {
@@ -787,11 +914,16 @@ export function mountInteractionEmitters(
       clickAttached = needClick;
       if (needClick) {
         doc.addEventListener('click', onClick, { capture: true, passive: true });
+        doc.addEventListener('pointercancel', clearMarginGesture, { capture: true, passive: true });
+        win.addEventListener('blur', clearMarginGesture);
       } else {
+        clearMarginGesture();
         doc.removeEventListener('click', onClick, { capture: true });
+        doc.removeEventListener('pointercancel', clearMarginGesture, { capture: true });
+        win.removeEventListener('blur', clearMarginGesture);
       }
     }
-    if (!needPointer && !needClick) {
+    if (!needPointer) {
       overlay?.remove();
       overlay = null;
       particleRoot = null;
@@ -823,10 +955,7 @@ export function mountInteractionEmitters(
       syncListeners();
     },
     triggerAt(clientX, clientY): void {
-      if (cascadeOnClick && !prefersReduced()) {
-        cascade(clientX, clientY);
-      }
-      spawnBatch(clickParticles, clientX, clientY);
+      emit(clickParticles, cascadeOnClick, clientX, clientY);
     },
     dispose(): void {
       if (disposed) {

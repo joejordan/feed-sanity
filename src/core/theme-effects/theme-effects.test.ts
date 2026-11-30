@@ -56,7 +56,7 @@ import {
   sameEffectParams,
   validateEffectParams,
 } from './index';
-import { resolveBackingSize } from './renderers/scene-host';
+import { mountScene, resolveBackingSize } from './renderers/scene-host';
 
 /* -------------------------------------------------------------------------- */
 /* Canvas, WebGL, and animation-frame test doubles                            */
@@ -934,6 +934,175 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(bursts.length).toBe(2);
   });
 
+  it('keeps margin clicks working across stale or snapped selections while still blocking text-selection drags and on-text double-clicks', () => {
+    document.body.innerHTML = '<div id="margin"></div><p id="post-text">Hello world</p>';
+    const margin = document.querySelector('#margin')!;
+    const postText = document.querySelector('#post-text')!;
+    const textNode = postText.firstChild!;
+    const bursts: Array<[number, number]> = [];
+    const fx = mountClickEffects(document, (x, y) => bursts.push([x, y]));
+    cleanups.push(() => fx.destroy());
+    fx.setEffect('matrix-burst', null, { cascade: true });
+
+    let mockSel: {
+      isCollapsed: boolean;
+      text: string;
+      anchorNode: Node | null;
+      anchorOffset: number;
+      focusNode: Node | null;
+      focusOffset: number;
+      rect: {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      };
+    } = {
+      isCollapsed: false,
+      text: 'Hello',
+      anchorNode: textNode,
+      anchorOffset: 0,
+      focusNode: textNode,
+      focusOffset: 5,
+      rect: { left: 400, right: 480, top: 200, bottom: 220, width: 80, height: 20 },
+    };
+    const toStringSpy = vi.fn(() => mockSel.text);
+    const fakeSelection = {
+      get isCollapsed() {
+        return mockSel.isCollapsed;
+      },
+      get rangeCount() {
+        return mockSel.isCollapsed ? 0 : 1;
+      },
+      get anchorNode() {
+        return mockSel.anchorNode;
+      },
+      get anchorOffset() {
+        return mockSel.anchorOffset;
+      },
+      get focusNode() {
+        return mockSel.focusNode;
+      },
+      get focusOffset() {
+        return mockSel.focusOffset;
+      },
+      toString: toStringSpy,
+      getRangeAt: () => ({ getBoundingClientRect: () => mockSel.rect }),
+    } as unknown as Selection;
+    vi.spyOn(document, 'getSelection').mockReturnValue(fakeSelection);
+
+    // 1. Stale selection elsewhere on the page does NOT block clicking in the empty margin,
+    //    and uses the O(1) endpoint snapshot without calling Selection.toString().
+    fire(margin, 'pointerdown', 40, 210);
+    fire(margin, 'click', 40, 210);
+    expect(bursts.length).toBe(1);
+    expect(toStringSpy).not.toHaveBeenCalled();
+
+    // 2. Rapid margin click that snaps selection to a distant column still fires.
+    mockSel = {
+      ...mockSel,
+      isCollapsed: true,
+      text: '',
+      anchorOffset: 0,
+      focusOffset: 0,
+    };
+    fire(margin, 'pointerdown', 40, 210);
+    mockSel = {
+      ...mockSel,
+      isCollapsed: false,
+      text: 'Hello',
+      anchorOffset: 0,
+      focusOffset: 5,
+      rect: { left: 400, right: 480, top: 200, bottom: 220, width: 80, height: 20 },
+    };
+    fire(margin, 'click', 40, 210);
+    expect(bursts.length).toBe(2);
+
+    // Whitespace-only selection near cursor also does not block margin clicks.
+    mockSel = {
+      ...mockSel,
+      isCollapsed: true,
+      text: '',
+      anchorOffset: 0,
+      focusOffset: 0,
+    };
+    fire(margin, 'pointerdown', 40, 210);
+    mockSel = {
+      ...mockSel,
+      isCollapsed: false,
+      text: '   \n',
+      anchorOffset: 0,
+      focusOffset: 3,
+      rect: { left: 30, right: 60, top: 200, bottom: 220, width: 30, height: 20 },
+    };
+    fire(margin, 'click', 40, 210);
+    expect(bursts.length).toBe(3);
+
+    // 3. Double-clicking directly ON text to select a word IS suppressed.
+    mockSel = {
+      ...mockSel,
+      isCollapsed: true,
+      text: '',
+      anchorOffset: 0,
+      focusOffset: 0,
+    };
+    fire(postText, 'pointerdown', 420, 210);
+    mockSel = {
+      ...mockSel,
+      isCollapsed: false,
+      text: 'Hello',
+      anchorOffset: 0,
+      focusOffset: 5,
+      rect: { left: 400, right: 480, top: 200, bottom: 220, width: 80, height: 20 },
+    };
+    fire(postText, 'click', 420, 210);
+    expect(bursts.length).toBe(3);
+
+    // 4. Dragging >6px to select text IS suppressed.
+    mockSel = {
+      ...mockSel,
+      isCollapsed: true,
+      text: '',
+      anchorOffset: 0,
+      focusOffset: 0,
+    };
+    fire(postText, 'pointerdown', 400, 210);
+    mockSel = {
+      ...mockSel,
+      isCollapsed: false,
+      text: 'Hello world',
+      anchorOffset: 0,
+      focusOffset: 11,
+      rect: { left: 400, right: 500, top: 200, bottom: 220, width: 100, height: 20 },
+    };
+    fire(postText, 'click', 460, 210);
+    expect(bursts.length).toBe(3);
+
+    // 5. Slight mouse jitter (<=24px) on empty background still fires, while long drags (>24px) suppress.
+    mockSel = {
+      ...mockSel,
+      isCollapsed: true,
+      text: '',
+      anchorOffset: 0,
+      focusOffset: 0,
+      rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    };
+    fire(margin, 'pointerdown', 40, 210);
+    fire(margin, 'click', 55, 212);
+    expect(bursts.length).toBe(4);
+    fire(margin, 'pointerdown', 40, 210);
+    fire(margin, 'click', 100, 210);
+    expect(bursts.length).toBe(4);
+
+    // 6. A cancelled pointer gesture clears marginDown so a subsequent click never inherits stale drag coords.
+    fire(margin, 'pointerdown', 40, 210);
+    margin.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+    fire(margin, 'click', 200, 210);
+    expect(bursts.length).toBe(5);
+  });
+
   it('routes every rain cascade through the click layer: Glyphs only, pointer reactions on', () => {
     const burst = vi.fn();
     vi.spyOn(BACKDROP_REGISTRY['digital-rain'], 'mount').mockImplementation(() => ({
@@ -1274,6 +1443,40 @@ describe('Creative Theme & Effects Studio engine', () => {
     }
     expect(capped).toBe(0);
 
+    // Once existing cascade heads move past the tight 3-row spot gap (~0.3s), the same spot
+    // immediately accepts new clicks again instead of waiting for the full trail length.
+    layer.step(0.35);
+    expect(layer.cascade(20, 15, 0)).toBe(1);
+
+    // Rapid clicks past MAX_CASCADE_STREAMS (600) recycle oldest cascades instead of dropping clicks.
+    let spawnedTotal = 0;
+    for (let i = 0; i < 120; i++) {
+      const col = (i * 7) % 40;
+      const row = 4 + ((i * 5) % 20);
+      if (i > 0 && i % 20 === 0) {
+        layer.step(0.15);
+      }
+      spawnedTotal += layer.cascade(col, row, 1);
+    }
+    expect(spawnedTotal).toBeGreaterThan(600);
+    // Advance past max ring delay (~0.35s) so every live cascade is visited and counted,
+    // and verify a fresh click still spawns while at the 600-stream cap.
+    layer.step(0.36);
+    expect(layer.cascade(10, 10, 1)).toBeGreaterThan(0);
+    layer.step(0.36);
+    let totalCascades = 0;
+    layer.visit((_col, _head, _trail, firstRow) => {
+      if (firstRow > 0) {
+        totalCascades += 1;
+      }
+    });
+    expect(totalCascades).toBeGreaterThan(120);
+    expect(totalCascades).toBeLessThanOrEqual(600);
+
+    // Partial compaction during step() marks column indices dirty and re-indexes on next cascade().
+    layer.step(1.2);
+    expect(layer.cascade(20, 10, 0)).toBe(1);
+
     // Stepping advances streams and compacts finished cascades cleanly.
     for (let i = 0; i < 60; i++) {
       layer.step(0.1);
@@ -1380,6 +1583,22 @@ describe('Creative Theme & Effects Studio engine', () => {
     frames.flush(700);
     frames.flush(1200);
     expect(cascadeSpy.mock.calls.length).toBe(afterSecondPress);
+
+    // Stale pending rAF (>2s old) is cancelled and re-armed on cascade() and focus.
+    const staleNow = performance.now() + 5000;
+    const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(staleNow);
+    try {
+      const pendingBeforeCascade = [...frames.pending.keys()][0];
+      rain.cascade(0.5, 0.5);
+      const pendingAfterCascade = [...frames.pending.keys()][0];
+      expect(pendingAfterCascade).not.toBe(pendingBeforeCascade);
+      nowSpy.mockReturnValue(staleNow + 5000);
+      globalThis.dispatchEvent(new Event('focus'));
+      const pendingAfterFocus = [...frames.pending.keys()][0];
+      expect(pendingAfterFocus).not.toBe(pendingAfterCascade);
+    } finally {
+      nowSpy.mockRestore();
+    }
 
     // Mounting with `intro: 'rain-in'` while already `paused: true` opens filled (never blank).
     stubs.calls2d.length = 0;
@@ -1633,5 +1852,76 @@ describe('Creative Theme & Effects Studio engine', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps on-demand scene bursts animating until settled and wakes stale rAF loops on burst', () => {
+    const frames = installFrameDriver();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const renderedAges: number[] = [];
+    const instance = mountScene(
+      {
+        doc: document,
+        container,
+        palette: null,
+        hostScheme: 'dark',
+        effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora', interactive: true },
+      },
+      {
+        factories: [
+          () => ({
+            kind: 'canvas2d',
+            render(frame) {
+              renderedAges.push(frame.click.age);
+            },
+          }),
+        ],
+        cssFallback: () => '#000',
+        fps: 20,
+        onDemand: true,
+        acceptsBursts: true,
+      },
+    );
+    cleanups.push(() => {
+      instance.destroy();
+      container.remove();
+    });
+
+    // Settled on-demand scene is idle until a burst arrives.
+    expect(frames.pending.size).toBe(0);
+    const beforeBurst = renderedAges.length;
+    instance.burst?.(0.5, 0.5);
+    expect(frames.pending.size).toBe(1);
+
+    // Burst keeps frames running beyond the first tick while click.age < 4s.
+    frames.flush(60);
+    expect(frames.pending.size).toBe(1);
+    frames.flush(120);
+    expect(frames.pending.size).toBe(1);
+    expect(renderedAges.length).toBe(beforeBurst + 2);
+    expect(renderedAges.at(-1)).toBeGreaterThan(0);
+    expect(renderedAges.at(-1)).toBeLessThan(4);
+
+    // A stale pending rAF (>2s old) is cleared and re-armed cleanly on the next burst.
+    const staleNow = performance.now() + 5000;
+    const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(staleNow);
+    try {
+      const pendingBefore = [...frames.pending.keys()][0];
+      instance.burst?.(0.25, 0.75);
+      const pendingAfter = [...frames.pending.keys()][0];
+      expect(pendingAfter).not.toBe(pendingBefore);
+      expect(frames.pending.size).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Once click.age advances past CLICK_SETTLE_SECONDS (4s), the on-demand scene sleeps again.
+    let t = 200;
+    for (let i = 0; i < 60 && frames.pending.size > 0; i++) {
+      t += 100;
+      frames.flush(t);
+    }
+    expect(frames.pending.size).toBe(0);
+    expect(renderedAges.at(-1)).toBeGreaterThanOrEqual(4);
   });
 });
