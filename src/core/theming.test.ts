@@ -80,7 +80,7 @@ describe('first-class multi-site theming engine', () => {
   });
 
   it('compiles shadowExtraCss and manages the synchronous zero-FOUC early theme cache', () => {
-    const resolved = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'))!;
+    const resolved = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'))!;
     const shadowCss = compileShadowThemeCss(resolved, {
       rootSelectors: [':root'],
       shadowExtraCss: (p) => `.card { background: ${p.surface}; }`,
@@ -427,7 +427,7 @@ describe('first-class multi-site theming engine', () => {
       expect(
         contrastRatio(p.accentText, p.accent),
         `${preset.id} accentText/accent`,
-      ).toBeGreaterThanOrEqual(preset.id === 'midnight' ? 3.5 : 4.5);
+      ).toBeGreaterThanOrEqual(preset.id === 'midnight-slate' ? 3.5 : 4.5);
     }
 
     const serifOnly = resolveTheme(updateThemeTypography(DEFAULT_THEME_DOCUMENT, 'serif'))!;
@@ -455,7 +455,7 @@ describe('first-class multi-site theming engine', () => {
     // !important custom CSS enters @layer fs-user (highest !important priority).
     const normalCustom = resolveTheme(
       updateThemeCustomCss(
-        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
         'article { border-radius: 12px; }',
       ),
     )!;
@@ -465,7 +465,7 @@ describe('first-class multi-site theming engine', () => {
 
     const importantCustom = resolveTheme(
       updateThemeCustomCss(
-        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
         'a { color: #ff0000 !important; }',
       ),
     )!;
@@ -1072,7 +1072,7 @@ describe('first-class multi-site theming engine', () => {
       cleanups.push(() => controller.dispose());
 
       const midnight = BUILTIN_THEMES[0]!.palette;
-      const nord = BUILTIN_THEMES.find((t) => t.id === 'nord')!.palette;
+      const nord = BUILTIN_THEMES.find((t) => t.id === 'nord-frost')!.palette;
 
       // Initial boot apply must NOT inject a transition sheet (zero first-paint lag).
       const transitionSelector = `#${THEME_TRANSITION_STYLE_ID}`;
@@ -1161,7 +1161,7 @@ describe('first-class multi-site theming engine', () => {
     cleanups.push(() => controller.dispose());
 
     const midnight = BUILTIN_THEMES[0]!.palette;
-    const nord = BUILTIN_THEMES.find((t) => t.id === 'nord')!.palette;
+    const nord = BUILTIN_THEMES.find((t) => t.id === 'nord-frost')!.palette;
     const warm = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
 
     // Initial boot runs synchronously without View Transition.
@@ -1237,7 +1237,7 @@ describe('first-class multi-site theming engine', () => {
         palette: lightPalette,
         effects: {
           ...DEFAULT_THEME_EFFECTS,
-          backdrop: 'canopy',
+          backdrop: 'jungle-canopy',
           surface: 'dappled',
         },
       },

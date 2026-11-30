@@ -136,7 +136,7 @@ describe('core/theming/audit', () => {
   });
 
   it('exempts nested inverted SVG icon buttons on dark hosts while still flagging badges inside large card links', () => {
-    const midnight = findThemePreset('midnight')!.palette;
+    const midnight = findThemePreset('midnight-slate')!.palette;
     document.body.style.backgroundColor = midnight.background;
     document.body.innerHTML = `
       <div id="nav-btn" role="button" aria-label="Next photo" style="color: rgb(228, 230, 235);">

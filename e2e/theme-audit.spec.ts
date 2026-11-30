@@ -686,7 +686,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
 
       // Switch to Miami Coast (retro horizon sunset + neon palms + spark click FX).
       await studioDialog.getByRole('button', { name: /Miami Coast/i }).click();
-      await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'vice-horizon');
+      await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'sunset-horizon');
       await expect(backdrop.locator('canvas')).toBeVisible();
       await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
 
@@ -819,7 +819,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           .getByRole('group', { name: 'Live themes' })
           .getByRole('button', { name: /Deep Space/i })
           .click();
-        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'starfield');
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'nebula');
         await expect(backdrop.locator('canvas')).toHaveCount(1);
         await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
         await expect(
@@ -888,7 +888,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           .getByRole('group', { name: 'Live themes' })
           .getByRole('button', { name: /Rainforest Canopy/i })
           .click();
-        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'canopy');
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'jungle-canopy');
         await expect(backdrop.locator('canvas')).toHaveCount(1);
         await expect(backdrop.locator('canvas')).toHaveAttribute(
           'data-fs-renderer',
@@ -951,7 +951,7 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           .getByRole('group', { name: 'Live themes' })
           .getByRole('button', { name: /Coral Lagoon/i })
           .click();
-        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'shoreline');
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'coral-shoreline');
         await expect(backdrop.locator('canvas')).toHaveCount(1);
         await expect(backdrop.locator('canvas')).toHaveAttribute(
           'data-fs-renderer',

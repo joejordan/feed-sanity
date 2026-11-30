@@ -227,8 +227,8 @@ describe('core/theming/color', () => {
     // Zero-alpha brand colors never match.
     expect(classifyBrandMatch({ r: 29, g: 155, b: 240, a: 0 }, xBlue)).toBeNull();
 
-    // Dark blue-accent preset (`midnight`) softBrandAccent is recognized as already mapped and never clobbered.
-    const midnight = findThemePreset('midnight')!.palette;
+    // Dark blue-accent preset (`midnight-slate`) softBrandAccent is recognized as already mapped and never clobbered.
+    const midnight = findThemePreset('midnight-slate')!.palette;
     const fbBlue = [rgbToOklch(parseCssColor('#0866ff')!)];
     const midnightAccentRgba = parseCssColor(midnight.accent)!;
     const midnightSoftRgba = parseCssColor(softBrandAccent(midnight))!;

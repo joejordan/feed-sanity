@@ -31,9 +31,9 @@ export interface SiteQuickConfig {
 
 export const QUICK_THEME_PRESET_IDS = [
   'prism-aurora',
-  'pastel-prism',
+  'cotton-candy-prism',
   'cyber-neon',
-  'sunset-vapor',
+  'miami-sunset',
   'catppuccin-mocha',
   'warm-paper',
   'crimson-velvet',

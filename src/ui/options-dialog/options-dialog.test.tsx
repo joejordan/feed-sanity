@@ -790,7 +790,7 @@ describe('OptionsDialog panels', () => {
   it('createStandaloneSiteSession matches all 5 site adapters, adopts global theme broadcasts, and silences CSS on dispose', async () => {
     const store = inMemoryStore({
       'v2/x/424242/options': { x_hide_grok: true },
-      [`v2/x/424242/${THEME_DATA_KEY}`]: applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord'),
+      [`v2/x/424242/${THEME_DATA_KEY}`]: applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost'),
     });
     const siteSettings = createSiteSettings(store);
     const themeLibrary = createThemeLibrary(store);

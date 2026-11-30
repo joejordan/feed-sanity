@@ -2,7 +2,7 @@ import type { ThemePreset } from './types';
 
 export const BUILTIN_THEMES: readonly ThemePreset[] = [
   {
-    id: 'midnight',
+    id: 'midnight-slate',
     name: 'Midnight Slate',
     description: 'Deep low-glare slate with crisp blue accents.',
     palette: {
@@ -36,7 +36,7 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
-    id: 'nord',
+    id: 'nord-frost',
     name: 'Nord Frost',
     description: 'Arctic blue-grey tones with calm frost accents.',
     palette: {
@@ -155,7 +155,7 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
-    id: 'matcha-porcelain',
+    id: 'botanical-matcha',
     name: 'Botanical Matcha',
     description: 'Editorial sage porcelain daylight theme with deep forest accents.',
     palette: {
@@ -225,7 +225,7 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
-    id: 'pastel-prism',
+    id: 'cotton-candy-prism',
     name: 'Cotton Candy Prism',
     description:
       'Iridescent pearl daylight canvas with a pastel rainbow ribbon and vivid orchid accents.',
@@ -296,7 +296,7 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
-    id: 'sunset-vapor',
+    id: 'miami-sunset',
     name: 'Miami Sunset',
     description: 'Deep twilight plum surfaces lit by tropical coral, magenta, and warm gold.',
     palette: {
@@ -330,7 +330,7 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
-    id: 'terminal-phosphor',
+    id: 'hacker-terminal',
     name: 'Hacker Terminal',
     description: 'Pitch CRT obsidian with luminous phosphor mint text and matrix green accents.',
     palette: {

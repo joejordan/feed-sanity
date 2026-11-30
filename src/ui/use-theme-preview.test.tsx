@@ -26,7 +26,7 @@ describe('useThemePreview', () => {
 
   it('deduplicates consecutive identical preview keys without re-invoking buildCandidate or onPreview', () => {
     const onPreview = vi.fn();
-    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     const buildCandidate = vi.fn(() => midnight);
     let controls!: ThemePreviewControls;
 
@@ -40,8 +40,8 @@ describe('useThemePreview', () => {
       />,
     );
 
-    controls.preview('preset:midnight', buildCandidate);
-    controls.preview('preset:midnight', buildCandidate);
+    controls.preview('preset:midnight-slate', buildCandidate);
+    controls.preview('preset:midnight-slate', buildCandidate);
 
     expect(buildCandidate).toHaveBeenCalledTimes(1);
     expect(onPreview).toHaveBeenCalledTimes(1);
@@ -51,8 +51,8 @@ describe('useThemePreview', () => {
 
   it('clears an active preview when moving back onto the active theme via matchesCurrent or JSON equality', () => {
     const onPreview = vi.fn();
-    const current = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord');
-    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    const current = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost');
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     let controls!: ThemePreviewControls;
 
     render(
@@ -65,7 +65,7 @@ describe('useThemePreview', () => {
       />,
     );
 
-    controls.previewDocument('preset:midnight', midnight);
+    controls.previewDocument('preset:midnight-slate', midnight);
     expect(onPreview).toHaveBeenLastCalledWith(midnight);
 
     // Explicit matchesCurrent short-circuit clears the prior preview.
@@ -74,15 +74,15 @@ describe('useThemePreview', () => {
     expect(controls.isActive()).toBe(false);
 
     // Re-enter midnight, then hover an equivalent clone of `current` (JSON equality fallback).
-    controls.previewDocument('preset:midnight', midnight);
-    controls.previewDocument('preset:nord', { ...current });
+    controls.previewDocument('preset:midnight-slate', midnight);
+    controls.previewDocument('preset:nord-frost', { ...current });
     expect(onPreview).toHaveBeenLastCalledWith(null);
     expect(controls.isActive()).toBe(false);
   });
 
   it('clears active preview when disabled, ignores calls while disabled, suppresses clear after commit, and cleans up on unmount', () => {
     const onPreview = vi.fn();
-    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     let controls!: ThemePreviewControls;
 
     const { rerender, unmount } = render(
@@ -96,7 +96,7 @@ describe('useThemePreview', () => {
       />,
     );
 
-    controls.previewDocument('preset:midnight', midnight);
+    controls.previewDocument('preset:midnight-slate', midnight);
     expect(controls.isActive()).toBe(true);
 
     // Disabling clears the active preview.
@@ -115,7 +115,7 @@ describe('useThemePreview', () => {
 
     // Previews while disabled are ignored.
     onPreview.mockClear();
-    controls.previewDocument('preset:midnight', midnight);
+    controls.previewDocument('preset:midnight-slate', midnight);
     expect(onPreview).not.toHaveBeenCalled();
 
     // Re-enable, preview, commit -> trailing clear() is a no-op.
@@ -129,14 +129,14 @@ describe('useThemePreview', () => {
         }}
       />,
     );
-    controls.previewDocument('preset:midnight', midnight);
+    controls.previewDocument('preset:midnight-slate', midnight);
     expect(controls.markCommitted()).toBe(true);
     onPreview.mockClear();
     controls.clear();
     expect(onPreview).not.toHaveBeenCalled();
 
     // Active preview clears automatically on unmount.
-    controls.previewDocument('preset:midnight', midnight);
+    controls.previewDocument('preset:midnight-slate', midnight);
     act(() => {
       unmount();
     });

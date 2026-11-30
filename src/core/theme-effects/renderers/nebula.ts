@@ -4,19 +4,18 @@
 // corner, and meteors cross now and then. Stars near the cursor link into
 // constellations, and a click sends a ripple of starlight outward.
 //
-// The sky is generated once (`starfield-nebula.ts`) and blitted each frame, so
+// The sky is generated once (`nebula-sky.ts`) and blitted each frame, so
 // the per-frame work is one scaled image, a rectangle per star and a few sprites.
 
 import type { Layer } from './canvas';
+import type { NebulaLook } from './nebula-look';
+import type { SkyBuilder, SkyRamp } from './nebula-sky';
 import type { Rgb, ScenePalette } from './palette';
 import type { Scene, SceneFactory, SceneSpec } from './scene-host';
-import type { StarfieldLook } from './starfield-look';
-import type { SkyBuilder, SkyRamp } from './starfield-nebula';
 import { clamp, createRandom, lerp } from '../digital-rain/math';
-import { deriveEffectParams, STARFIELD_PARAM_SPECS } from '../model';
+import { deriveEffectParams, NEBULA_PARAM_SPECS } from '../model';
 import { createLayer, createRadialSprite, releaseLayer } from './canvas';
-import { derivePalette, mixRgb, rgbCss, WHITE } from './palette';
-import { resolveStarfieldLook } from './starfield-look';
+import { resolveNebulaLook } from './nebula-look';
 import {
   BAND_OFFSET,
   BAND_SLOPE,
@@ -26,9 +25,10 @@ import {
   SKY_ASPECT,
   SKY_HEIGHT,
   SKY_WIDTH,
-} from './starfield-nebula';
+} from './nebula-sky';
+import { derivePalette, mixRgb, rgbCss, WHITE } from './palette';
 
-const starfieldParams = deriveEffectParams(STARFIELD_PARAM_SPECS, (p) => ({
+const nebulaParams = deriveEffectParams(NEBULA_PARAM_SPECS, (p) => ({
   density: p.density as number,
   nebula: p.nebula as number,
   planet: p.planet as boolean,
@@ -36,7 +36,7 @@ const starfieldParams = deriveEffectParams(STARFIELD_PARAM_SPECS, (p) => ({
   shootingStars: p.shootingStars as boolean,
 }));
 
-const starfieldLook = derivePalette(resolveStarfieldLook);
+const nebulaLook = derivePalette(resolveNebulaLook);
 
 type Tone = 0 | 1 | 2 | 3;
 
@@ -282,7 +282,7 @@ function flareSprite(doc: Document, color: Rgb): HTMLCanvasElement | null {
 }
 
 interface StarPaints {
-  /** The look these were made for (`StarfieldLook.key`). */
+  /** The look these were made for (`NebulaLook.key`). */
   readonly key: string;
   readonly tones: readonly string[];
   readonly link: string;
@@ -292,7 +292,7 @@ interface StarPaints {
   readonly meteorGlow: HTMLCanvasElement | null;
 }
 
-function starPaints(doc: Document, look: StarfieldLook): StarPaints {
+function starPaints(doc: Document, look: NebulaLook): StarPaints {
   return {
     key: look.key,
     tones: look.tones.map((tone) => rgbCss(tone)),
@@ -337,7 +337,7 @@ interface PlanetSprite {
 function paintPlanet(
   doc: Document,
   c: CanvasRenderingContext2D,
-  look: StarfieldLook,
+  look: NebulaLook,
   w: number,
   h: number,
 ): PlanetSprite | null {
@@ -404,7 +404,7 @@ function paintPlanet(
   return { layer, x, y, width, height, cx, cy, radius, rim };
 }
 
-const createStarfieldCanvas: SceneFactory = (canvas) => {
+const createNebulaCanvas: SceneFactory = (canvas) => {
   const c = canvas.getContext('2d');
   if (!c) {
     return null;
@@ -454,8 +454,8 @@ const createStarfieldCanvas: SceneFactory = (canvas) => {
     maxPixelRatio: 1.25,
     maxPixels: 1_200_000,
     render({ ctx, palette, view, time, dt, pointer, click, still }) {
-      const params = starfieldParams(ctx.effects.backdropParams);
-      const look = starfieldLook(palette);
+      const params = nebulaParams(ctx.effects.backdropParams);
+      const look = nebulaLook(palette);
       if (paints?.key !== look.key) {
         paints = starPaints(doc, look);
       }
@@ -745,8 +745,8 @@ const createStarfieldCanvas: SceneFactory = (canvas) => {
 };
 
 /** Static sky shown when no canvas context is available at all. */
-function starfieldCss(palette: ScenePalette): string {
-  const look = resolveStarfieldLook(palette);
+function nebulaCss(palette: ScenePalette): string {
+  const look = resolveNebulaLook(palette);
   const star = rgbCss(look.tones[1], look.light ? 0.6 : 0.85);
   // Each cloud at its brightest, laid where the scene puts it.
   const peak = (ramp: SkyRamp, alpha: number): string =>
@@ -767,9 +767,9 @@ function starfieldCss(palette: ScenePalette): string {
   ].join(', ');
 }
 
-export const STARFIELD_SCENE: SceneSpec = {
-  factories: [createStarfieldCanvas],
-  cssFallback: starfieldCss,
+export const NEBULA_SCENE: SceneSpec = {
+  factories: [createNebulaCanvas],
+  cssFallback: nebulaCss,
   fps: 20,
   startTime: 4,
   acceptsBursts: true,

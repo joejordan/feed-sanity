@@ -807,9 +807,9 @@ describe('Theme Engine: Coalesced Backdrop Graph & Full Flagship ThemeSpec Compi
     const matrix = defineTheme({
       format: THEME_SPEC_FORMAT,
       schemaVersion: THEME_SPEC_VERSION,
-      id: 'enter-the-matrix',
+      id: 'phosphor-rain',
       meta: { name: 'Phosphor Rain' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       typography: { preset: 'mono' },
       params: [
         {
@@ -845,7 +845,7 @@ describe('Theme Engine: Coalesced Backdrop Graph & Full Flagship ThemeSpec Compi
       schemaVersion: THEME_SPEC_VERSION,
       id: 'event-horizon-v2',
       meta: { name: 'Event Horizon' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       params: [
         {
           key: 'lensing',
@@ -989,7 +989,7 @@ describe('Theme Engine: Coalesced Backdrop Graph & Full Flagship ThemeSpec Compi
         schemaVersion: THEME_SPEC_VERSION,
         id: 'hostile',
         meta: { name: 'Hostile' },
-        palette: 'midnight',
+        palette: 'midnight-slate',
         params: [
           {
             key: 'x; void hack(){}//',
@@ -1301,7 +1301,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
   });
 
   it('round-trips ThemeDocumentV1 -> ThemeSpec v2 -> parseThemeDocument and updates layout tokens cleanly', () => {
-    let doc = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    let doc = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     doc = updateThemeLayout(doc, {
       density: 'compact',
       cardRadius: 4,
@@ -1427,7 +1427,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       schemaVersion: THEME_SPEC_VERSION,
       id: 'bad-params',
       meta: { name: 'Bad Params' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       params: [{ key: 'mode', kind: 'enum', label: 'Mode', defaultValue: 'a' }],
       paramValues: { mode: 'a' },
     });
@@ -1438,7 +1438,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       schemaVersion: THEME_SPEC_VERSION,
       id: 'bad-res',
       meta: { name: 'Bad Res' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       resources: { broken: null },
     });
     expect(badResources.ok).toBe(false);
@@ -1448,7 +1448,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       schemaVersion: THEME_SPEC_VERSION,
       id: 'bad-sig',
       meta: { name: 'Bad Sig' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       signals: { s: { kind: 'curve', from: 'dayPhase', output: 'number', stops: [null] } },
     });
     expect(badSignals.ok).toBe(false);
@@ -1458,7 +1458,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       schemaVersion: THEME_SPEC_VERSION,
       id: 'none-bd',
       meta: { name: 'None Backdrop' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       backdrop: 'none',
     });
     expect(noneBackdrop.ok).toBe(true);
@@ -1471,7 +1471,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       schemaVersion: THEME_SPEC_VERSION,
       id: 'site-css-theme',
       meta: { name: 'Site Scoped' },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       css: {
         sites: {
           facebook: '@import url("https://evil.example/x.css"); [role="banner"] { opacity: 0.9; }',
@@ -1511,7 +1511,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
     expect(resetLayoutCss).not.toContain('--fs-layout-pad:');
 
     // 5. Light hostScheme is honored by compileLayoutCss when palette is null, and LIVE_THEME_SPECS
-    //    preserves preset paramValues (e.g. enter-the-matrix).
+    //    preserves preset paramValues (e.g. phosphor-rain).
     const lightHeaderCss = compileLayoutCss(
       { headerStyle: 'solid' },
       null,
@@ -1519,10 +1519,10 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
       'light',
     );
     expect(lightHeaderCss).toContain('#ffffff');
-    const matrixSpec = LIVE_THEME_SPECS.find((s) => s.id === 'enter-the-matrix')!;
-    const matrixCompiled = compileThemeSpec(matrixSpec).compiled!;
-    expect(matrixCompiled.resolvedParams.intro).toBe('rain-in');
-    expect(matrixCompiled.resolvedParams.look).toBe('phosphor');
+    const phosphorSpec = LIVE_THEME_SPECS.find((s) => s.id === 'phosphor-rain')!;
+    const phosphorCompiled = compileThemeSpec(phosphorSpec).compiled!;
+    expect(phosphorCompiled.resolvedParams.intro).toBe('rain-in');
+    expect(phosphorCompiled.resolvedParams.look).toBe('phosphor');
   });
 
   it('keeps backdropFingerprint stable across live v2 param edits (zero-recompile) and matches docs/schemas/fstheme.schema.json to types.ts', () => {
@@ -1714,7 +1714,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
         schemaVersion: THEME_SPEC_VERSION,
         id: 'bad-int',
         meta: { name: 'Bad Int' },
-        palette: 'midnight',
+        palette: 'midnight-slate',
         interactions: { click: 123 },
       }).ok,
     ).toBe(false);
@@ -1724,7 +1724,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
         schemaVersion: THEME_SPEC_VERSION,
         id: 'bad-mat',
         meta: { name: 'Bad Mat' },
-        palette: 'midnight',
+        palette: 'midnight-slate',
         material: { cards: 'glass' },
       }).ok,
     ).toBe(false);
@@ -1734,7 +1734,7 @@ describe('Theme Engine: Milestone 2 Catalog, v2 Document Bridge, Layout Tokens &
         schemaVersion: THEME_SPEC_VERSION,
         id: 'bad-param-group',
         meta: { name: 'Bad Param' },
-        palette: 'midnight',
+        palette: 'midnight-slate',
         params: [
           {
             key: 'x',

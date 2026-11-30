@@ -987,7 +987,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
       surface: 'moonlit',
       click: 'tide',
     });
-    expect(BUILTIN_THEMES[0]?.id).toBe('midnight');
+    expect(BUILTIN_THEMES[0]?.id).toBe('midnight-slate');
     const presetIds = BUILTIN_THEMES.map((theme) => theme.id);
     expect(presetIds.indexOf('luminous-tide')).toBe(presetIds.indexOf('event-horizon') + 1);
     const preset = findThemePreset('luminous-tide')!;

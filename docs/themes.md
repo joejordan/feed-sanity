@@ -80,7 +80,7 @@ Combines multiple 2D layers into a single coalesced Canvas 2D host, declares a t
     "name": "Starlight Rain",
     "description": "Multi-layer Canvas 2D scene with glyph rain, twinkling stars, and frosted glass."
   },
-  "palette": "midnight",
+  "palette": "midnight-slate",
   "params": [
     {
       "key": "density",

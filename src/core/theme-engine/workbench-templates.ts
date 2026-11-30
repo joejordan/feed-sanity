@@ -59,7 +59,7 @@ export const WORKBENCH_TEMPLATES: readonly WorkbenchTemplate[] = [
         name: 'Starlight Rain',
         description: 'Multi-layer Canvas 2D scene with glyph rain, twinkling stars, and glass.',
       },
-      palette: 'midnight',
+      palette: 'midnight-slate',
       params: [
         {
           key: 'density',

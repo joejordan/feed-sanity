@@ -11,15 +11,15 @@ import { readClampedNumber } from './scene-schema';
 export const BACKDROP_EFFECT_IDS = [
   'none',
   'digital-rain',
-  'vice-horizon',
+  'sunset-horizon',
   'aurora',
   'silk',
-  'starfield',
+  'nebula',
   'cyber-grid',
   'prism-beams',
   'dot-spotlight',
-  'canopy',
-  'shoreline',
+  'jungle-canopy',
+  'coral-shoreline',
   'custom-scene',
   'custom-shader',
 ] as const;
@@ -203,7 +203,7 @@ export const DIGITAL_RAIN_PARAM_SPECS: readonly EffectParamSpec[] = [
   },
 ];
 
-export const VICE_HORIZON_PARAM_SPECS: readonly EffectParamSpec[] = [
+export const SUNSET_HORIZON_PARAM_SPECS: readonly EffectParamSpec[] = [
   {
     key: 'sunScale',
     kind: 'number',
@@ -291,7 +291,7 @@ export const AURORA_PARAM_SPECS: readonly EffectParamSpec[] = [
   },
 ];
 
-export const STARFIELD_PARAM_SPECS: readonly EffectParamSpec[] = [
+export const NEBULA_PARAM_SPECS: readonly EffectParamSpec[] = [
   {
     key: 'density',
     kind: 'number',
@@ -479,15 +479,15 @@ export const BACKDROP_PARAM_SPECS: Readonly<
   Record<Exclude<BackdropEffectId, 'none'>, readonly EffectParamSpec[]>
 > = {
   'digital-rain': DIGITAL_RAIN_PARAM_SPECS,
-  'vice-horizon': VICE_HORIZON_PARAM_SPECS,
+  'sunset-horizon': SUNSET_HORIZON_PARAM_SPECS,
   aurora: AURORA_PARAM_SPECS,
   silk: SILK_PARAM_SPECS,
-  starfield: STARFIELD_PARAM_SPECS,
+  nebula: NEBULA_PARAM_SPECS,
   'cyber-grid': CYBER_GRID_PARAM_SPECS,
   'prism-beams': PRISM_BEAMS_PARAM_SPECS,
   'dot-spotlight': DOT_SPOTLIGHT_PARAM_SPECS,
-  canopy: CANOPY_PARAM_SPECS,
-  shoreline: SHORELINE_PARAM_SPECS,
+  'jungle-canopy': CANOPY_PARAM_SPECS,
+  'coral-shoreline': SHORELINE_PARAM_SPECS,
   'custom-scene': [],
   'custom-shader': [],
 };

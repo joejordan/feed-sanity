@@ -145,7 +145,7 @@ describe('appearancePanel & initSiteTheme', () => {
     // Save persists ThemeDocumentV1, applies the resolved theme + font, and clears preview state.
     controller.clearPreviewMock.mockClear();
     const nextDoc: ThemeDocumentV1 = updateThemeTypography(
-      applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord'),
+      applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost'),
       'serif',
     );
     await panel.save(nextDoc);
@@ -161,7 +161,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
   it('hydrates stored theme in initSiteTheme, reacts to cross-tab storage updates, and unsubscribes on dispose', async () => {
     const store = inMemoryStore({
-      'acct/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+      'acct/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
     });
     const data = new SavedData(store, 'acct');
     const env = createDomEnvironment();
@@ -174,7 +174,9 @@ describe('appearancePanel & initSiteTheme', () => {
 
       // External storage update (e.g., QuickPopup toolbar toggle or another tab) clears any
       // lingering in-page preview and switches the theme live immediately.
-      runtime.controller.preview(resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord')));
+      runtime.controller.preview(
+        resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost')),
+      );
       expect(document.querySelector('#feed_sanity_user_theme')?.textContent).toContain('#2e3440');
       await store.set('acct/theme', applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'));
       await vi.waitFor(() =>
@@ -195,7 +197,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
   it('respects active: false on load and save, and clears both applied and previewed styles on setActive(false)', async () => {
     const store = inMemoryStore({
-      'acct/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+      'acct/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
     });
     const data = new SavedData(store, 'acct');
     const env = createDomEnvironment();
@@ -215,7 +217,9 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(document.querySelector('#feed_sanity_user_theme')?.textContent).toContain('#f4efe6');
 
       // Deactivating clears both live preview and applied theme without losing saved config.
-      runtime.controller.preview(resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord')));
+      runtime.controller.preview(
+        resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost')),
+      );
       expect(document.querySelector('#feed_sanity_user_theme')?.textContent).toContain('#2e3440');
       runtime.setActive(false);
       expect(document.querySelector('#feed_sanity_user_theme')).toBeNull();
@@ -274,7 +278,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
   it('runs theme audit and auto-heal from the Appearance panel and clears stale results on edit', async () => {
     const store = inMemoryStore({
-      'test/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+      'test/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
     });
     const options = new Options(store, 'test/options');
     await options.load();
@@ -344,7 +348,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
   it('reports remaining issues accurately when Auto-heal now returns 0 with unresolved contrast violations', async () => {
     const store = inMemoryStore({
-      'test/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+      'test/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
     });
     const options = new Options(store, 'test/options');
     await options.load();
@@ -397,7 +401,7 @@ describe('appearancePanel & initSiteTheme', () => {
     await userEvent.click(screen.getByRole('button', { name: /Phosphor Rain/i }));
     await vi.waitFor(() => {
       expect(screen.getByText('Phosphor Rain theme applied')).toBeTruthy();
-      expect(saved.get().id).toBe('enter-the-matrix');
+      expect(saved.get().id).toBe('phosphor-rain');
       expect(saved.get().typography?.preset).toBe('mono');
       expect(saved.get().effects?.backdrop?.id).toBe('digital-rain');
       expect(saved.get().effects?.backdrop?.params?.intro).toBe('rain-in');
@@ -429,8 +433,8 @@ describe('appearancePanel & initSiteTheme', () => {
     // Switching to Miami Coast vibe activates Sunset Horizon + Gradient + Sparks.
     await userEvent.click(screen.getByRole('button', { name: /Miami Coast/i }));
     await vi.waitFor(() => {
-      expect(saved.get().id).toBe('vice-city-vi');
-      expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon');
+      expect(saved.get().id).toBe('miami-coast');
+      expect(saved.get().effects?.backdrop?.id).toBe('sunset-horizon');
       expect(saved.get().effects?.surface?.finish).toBe('gradient');
       expect(saved.get().effects?.click?.id).toBe('spark');
     });
@@ -438,7 +442,7 @@ describe('appearancePanel & initSiteTheme', () => {
     // Reset effects clears all studio effects while keeping the color palette intact.
     await userEvent.click(screen.getByRole('button', { name: 'Reset effects' }));
     await vi.waitFor(() => {
-      expect(saved.get().id).toBe('sunset-vapor');
+      expect(saved.get().id).toBe('miami-sunset');
       expect(saved.get().effects).toBeUndefined();
     });
   });
@@ -573,7 +577,7 @@ describe('appearancePanel & initSiteTheme', () => {
       // Save Midnight Slate while previewing Warm Paper: sessionStorage must cache Midnight (`#0b0f17`).
       const warmPaper = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'));
       runtime.controller.preview(warmPaper);
-      await saved.set(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'));
+      await saved.set(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'));
       await vi.waitFor(() => expect(readEarlyThemeCss(siteId)).toContain('#0b0f17'));
       expect(readEarlyThemeCss(siteId)).not.toContain('#f4efe6');
     } finally {
@@ -884,7 +888,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
       // Apply Phosphor Rain vibe and save it to My Themes with a custom name.
       await userEvent.click(screen.getByRole('button', { name: /Phosphor Rain/i }));
-      await vi.waitFor(() => expect(saved.get().id).toBe('enter-the-matrix'));
+      await vi.waitFor(() => expect(saved.get().id).toBe('phosphor-rain'));
 
       await userEvent.click(screen.getByRole('button', { name: 'Save current' }));
       const nameInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Saved theme name' });
@@ -1094,13 +1098,13 @@ describe('appearancePanel & initSiteTheme', () => {
       ).toBe(true);
       expect(screen.queryByRole('button', { name: /Apply to all sites/i })).toBeNull();
       await userEvent.click(screen.getByRole('button', { name: /Nord/i }));
-      await vi.waitFor(() => expect(fbSaved.get().id).toBe('nord'));
+      await vi.waitFor(() => expect(fbSaved.get().id).toBe('nord-frost'));
 
       // Cross-site broadcast (triggered from the toolbar popup) adopts Nord across open & future tabs.
       await fbLibrary.applyToAllSites(fbSaved.get());
 
       // Open X tab adopts Nord live automatically.
-      await vi.waitFor(() => expect(xSaved.get().id).toBe('nord'));
+      await vi.waitFor(() => expect(xSaved.get().id).toBe('nord-frost'));
 
       // Unopened Reddit tab booting later adopts Nord on startup.
       const redditData = new SavedData(store, 'v2/reddit/u3');
@@ -1109,12 +1113,12 @@ describe('appearancePanel & initSiteTheme', () => {
         library: redditLibrary,
       });
       const redditSaved = redditData.value(THEME_DATA_KEY, readThemeDocument);
-      await vi.waitFor(() => expect(redditSaved.get().id).toBe('nord'));
+      await vi.waitFor(() => expect(redditSaved.get().id).toBe('nord-frost'));
 
       // Subsequent per-site edit on X stays local to X and persists across a full reload without re-adopting older Nord.
       await xSaved.set(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'));
       await vi.waitFor(() => expect(xSaved.get().id).toBe('warm-paper'));
-      expect(fbSaved.get().id).toBe('nord');
+      expect(fbSaved.get().id).toBe('nord-frost');
 
       const reloadedXEnv = createDomEnvironment();
       const reloadedXData = new SavedData(store, 'v2/x/u2');
@@ -1191,7 +1195,7 @@ describe('appearancePanel & initSiteTheme', () => {
     vi.mocked(controller.clearPreview).mockClear();
     fireEvent.mouseEnter(nordBtn);
     await userEvent.click(nordBtn);
-    await vi.waitFor(() => expect(saved.get().id).toBe('nord'));
+    await vi.waitFor(() => expect(saved.get().id).toBe('nord-frost'));
     vi.mocked(controller.clearPreview).mockClear();
     fireEvent.mouseLeave(presetsGroup);
     expect(controller.clearPreview).not.toHaveBeenCalled();
@@ -1217,7 +1221,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
     // Selecting Miami Coast automatically renders Sunset Horizon's declarative plugin controls.
     await userEvent.click(screen.getByRole('button', { name: /Miami Coast/i }));
-    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.id).toBe('vice-horizon'));
+    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.id).toBe('sunset-horizon'));
     const palmsSwitch = screen.getByRole('checkbox', { name: 'Palm silhouettes' });
     await userEvent.click(palmsSwitch);
     await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.palms).toBe(false));
@@ -1622,7 +1626,7 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().palette?.accent).toBe('#4be38a');
       expect(saved.get().palette?.accentSecondary).toBe('#f4c95d');
       expect(saved.get().chrome?.ribbon?.enabled).toBe(true);
-      expect(saved.get().effects?.backdrop?.id).toBe('canopy');
+      expect(saved.get().effects?.backdrop?.id).toBe('jungle-canopy');
       expect(saved.get().effects?.surface?.finish).toBe('dappled');
       expect(saved.get().effects?.click?.id).toBe('petals');
     });
@@ -1678,7 +1682,7 @@ describe('appearancePanel & initSiteTheme', () => {
     // Resetting the engine's tuners keeps the Live Theme; resetting effects keeps the palette.
     await userEvent.click(screen.getByRole('button', { name: 'Reset Jungle Canopy tuners' }));
     await vi.waitFor(() => {
-      expect(saved.get().effects?.backdrop?.id).toBe('canopy');
+      expect(saved.get().effects?.backdrop?.id).toBe('jungle-canopy');
       expect(saved.get().effects?.backdrop?.params?.time).toBe('morning');
     });
     await userEvent.click(screen.getByRole('button', { name: 'Reset effects' }));
@@ -1714,7 +1718,7 @@ describe('appearancePanel & initSiteTheme', () => {
       expect(saved.get().id).toBe('coral-lagoon');
       expect(saved.get().palette?.colorScheme).toBe('light');
       expect(saved.get().palette?.background).toBe('#eaf7f5');
-      expect(saved.get().effects?.backdrop?.id).toBe('shoreline');
+      expect(saved.get().effects?.backdrop?.id).toBe('coral-shoreline');
       expect(saved.get().effects?.surface?.finish).toBe('caustic');
       expect(saved.get().effects?.click?.id).toBe('seafoam');
     });
@@ -1759,7 +1763,7 @@ describe('appearancePanel & initSiteTheme', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Reset Coral Shoreline tuners' }));
     await vi.waitFor(() => {
-      expect(saved.get().effects?.backdrop?.id).toBe('shoreline');
+      expect(saved.get().effects?.backdrop?.id).toBe('coral-shoreline');
       expect(saved.get().effects?.backdrop?.params?.time).toBe('noon');
       expect(saved.get().effects?.backdrop?.params?.palms).toBe(true);
     });
@@ -1784,7 +1788,7 @@ describe('appearancePanel & initSiteTheme', () => {
     const data = new SavedData(store, 'test');
     const saved = data.value(THEME_DATA_KEY, readThemeDocument);
     await saved.ready;
-    await saved.set(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'));
+    await saved.set(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'));
     const controller = makeController();
     const panel = appearancePanel(saved, controller);
 

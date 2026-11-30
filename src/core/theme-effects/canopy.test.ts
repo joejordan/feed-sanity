@@ -57,8 +57,8 @@ import { resolveScenePalette } from './renderers/palette';
 
 const canopyVibe = LIVE_THEMES.find((vibe) => vibe.id === 'rainforest-canopy')!;
 const canopyPreset = findThemePreset('rainforest-canopy')!;
-const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight')!.palette;
-const matcha = BUILTIN_THEMES.find((theme) => theme.id === 'matcha-porcelain')!.palette;
+const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight-slate')!.palette;
+const matcha = BUILTIN_THEMES.find((theme) => theme.id === 'botanical-matcha')!.palette;
 
 function scenePalette(palette: ThemePalette | null, hostScheme: 'dark' | 'light' = 'dark') {
   return resolveScenePalette({
@@ -324,9 +324,14 @@ describe('Rainforest Canopy theme primitives', () => {
   });
 
   it('registers the backdrop, finish, and click effect everywhere the Studio reads them', () => {
-    expect(BACKDROP_EFFECT_IDS).toContain('canopy');
-    expect(BACKDROP_OPTIONS.find((option) => option.id === 'canopy')?.name).toBe('Jungle Canopy');
-    expect(BACKDROP_REGISTRY.canopy).toMatchObject({ id: 'canopy', reactsToClicks: true });
+    expect(BACKDROP_EFFECT_IDS).toContain('jungle-canopy');
+    expect(BACKDROP_OPTIONS.find((option) => option.id === 'jungle-canopy')?.name).toBe(
+      'Jungle Canopy',
+    );
+    expect(BACKDROP_REGISTRY['jungle-canopy']).toMatchObject({
+      id: 'jungle-canopy',
+      reactsToClicks: true,
+    });
     // Only scenes that answer clicks themselves take every click.
     expect(BACKDROP_REGISTRY['custom-scene'].reactsToClicks).toBe(true);
     expect(BACKDROP_REGISTRY['custom-shader'].reactsToClicks).toBe(true);
@@ -338,7 +343,7 @@ describe('Rainforest Canopy theme primitives', () => {
     expect(CLICK_EFFECT_OPTIONS.find((option) => option.value === 'petals')?.label).toBe('Petals');
     expect(getSurfaceParamSpecs('dappled').map((spec) => spec.key)).toEqual(['light', 'glow']);
     expect(getClickParamSpecs('petals').map((spec) => spec.key)).toEqual(['style', 'scale']);
-    expect(BACKDROP_PARAM_SPECS.canopy.map((spec) => spec.key)).toEqual([
+    expect(BACKDROP_PARAM_SPECS['jungle-canopy'].map((spec) => spec.key)).toEqual([
       'time',
       'rays',
       'foliage',
@@ -349,7 +354,7 @@ describe('Rainforest Canopy theme primitives', () => {
   });
 
   it('validates and clamps canopy, dappled, and petals parameters', () => {
-    expect(resolveEffectParams(BACKDROP_PARAM_SPECS.canopy, undefined)).toEqual({
+    expect(resolveEffectParams(BACKDROP_PARAM_SPECS['jungle-canopy'], undefined)).toEqual({
       time: 'morning',
       rays: 1,
       foliage: 1,
@@ -358,7 +363,7 @@ describe('Rainforest Canopy theme primitives', () => {
       breeze: 1,
     });
     const parsed = readThemeEffectsConfig({
-      backdrop: 'canopy',
+      backdrop: 'jungle-canopy',
       backdropParams: {
         time: 'noon',
         rays: 9,
@@ -373,14 +378,15 @@ describe('Rainforest Canopy theme primitives', () => {
       click: 'petals',
       clickParams: { style: 'confetti', scale: 3 },
     });
-    expect(parsed.backdrop).toBe('canopy');
+    expect(parsed.backdrop).toBe('jungle-canopy');
     // Unknown enum values, wrong types, and unknown keys are dropped; numbers are clamped.
     expect(parsed.backdropParams).toEqual({ rays: 1.6, foliage: 0.5, mist: 0, breeze: 0.33 });
     expect(parsed.surfaceParams).toEqual({ light: 1.8, glow: 0.3 });
     expect(parsed.clickParams).toEqual({ scale: 1.6 });
     for (const time of CANOPY_TIMES) {
       expect(
-        readThemeEffectsConfig({ backdrop: 'canopy', backdropParams: { time } }).backdropParams,
+        readThemeEffectsConfig({ backdrop: 'jungle-canopy', backdropParams: { time } })
+          .backdropParams,
       ).toEqual({ time });
     }
 
@@ -418,7 +424,7 @@ describe('Rainforest Canopy theme primitives', () => {
 
   it('round-trips the Live Theme through a .fstheme.json document and back to its palette', () => {
     expect(canopyVibe.effects).toMatchObject({
-      backdrop: 'canopy',
+      backdrop: 'jungle-canopy',
       surface: 'dappled',
       click: 'petals',
     });
@@ -433,7 +439,7 @@ describe('Rainforest Canopy theme primitives', () => {
     // Pure data: no custom CSS and no GPU code, so it imports without a trust prompt.
     expect(parsed.capabilities).toMatchObject({
       trust: 'data-only',
-      backdropEngine: 'canopy',
+      backdropEngine: 'jungle-canopy',
       surfaceFinish: 'dappled',
       clickEffect: 'petals',
       hasChrome: true,
@@ -442,7 +448,7 @@ describe('Rainforest Canopy theme primitives', () => {
     expect(analyzeThemeDocument(doc).minContrastRatio).toBeGreaterThanOrEqual(7);
 
     expect(documentEffectsToConfig(doc.effects)).toMatchObject({
-      backdrop: 'canopy',
+      backdrop: 'jungle-canopy',
       intensity: 0.92,
       glassStrength: 0.28,
       surface: 'dappled',

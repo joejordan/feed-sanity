@@ -21,13 +21,13 @@ import { mountCustomSceneBackdrop } from './renderers/custom-scene';
 import { mountCustomShaderBackdrop } from './renderers/custom-shader';
 import { CYBER_GRID_SCENE } from './renderers/cyber-grid';
 import { DOT_SPOTLIGHT_SCENE } from './renderers/dot-spotlight';
+import { NEBULA_SCENE } from './renderers/nebula';
 import { FALLBACK_COLORS } from './renderers/palette';
 import { PRISM_BEAMS_SCENE } from './renderers/prism-beams';
 import { createSceneCanvas, mountScene } from './renderers/scene-host';
 import { SHORELINE_SCENE } from './renderers/shoreline';
 import { SILK_SCENE } from './renderers/silk';
-import { STARFIELD_SCENE } from './renderers/starfield';
-import { VICE_HORIZON_SCENE } from './renderers/vice-horizon';
+import { SUNSET_HORIZON_SCENE } from './renderers/sunset-horizon';
 
 export type { BackdropContext, BackdropInstance } from './renderers/types';
 
@@ -116,24 +116,24 @@ export const BACKDROP_REGISTRY: Readonly<
     id: 'digital-rain',
     mount: mountDigitalRainBackdrop,
   },
-  'vice-horizon': { id: 'vice-horizon', mount: (ctx) => mountScene(ctx, VICE_HORIZON_SCENE) },
+  'sunset-horizon': { id: 'sunset-horizon', mount: (ctx) => mountScene(ctx, SUNSET_HORIZON_SCENE) },
   aurora: { id: 'aurora', mount: (ctx) => mountScene(ctx, AURORA_SCENE) },
   silk: { id: 'silk', mount: (ctx) => mountScene(ctx, SILK_SCENE) },
-  starfield: {
-    id: 'starfield',
-    mount: (ctx) => mountScene(ctx, STARFIELD_SCENE),
+  nebula: {
+    id: 'nebula',
+    mount: (ctx) => mountScene(ctx, NEBULA_SCENE),
     reactsToClicks: true,
   },
   'cyber-grid': { id: 'cyber-grid', mount: (ctx) => mountScene(ctx, CYBER_GRID_SCENE) },
   'prism-beams': { id: 'prism-beams', mount: (ctx) => mountScene(ctx, PRISM_BEAMS_SCENE) },
   'dot-spotlight': { id: 'dot-spotlight', mount: (ctx) => mountScene(ctx, DOT_SPOTLIGHT_SCENE) },
-  canopy: {
-    id: 'canopy',
+  'jungle-canopy': {
+    id: 'jungle-canopy',
     mount: (ctx) => mountScene(ctx, CANOPY_SCENE),
     reactsToClicks: true,
   },
-  shoreline: {
-    id: 'shoreline',
+  'coral-shoreline': {
+    id: 'coral-shoreline',
     mount: (ctx) => mountScene(ctx, SHORELINE_SCENE),
     reactsToClicks: true,
   },

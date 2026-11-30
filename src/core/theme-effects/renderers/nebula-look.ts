@@ -2,8 +2,8 @@
 // gas, starlight, planet and meteor colours the scene paints with. A dark
 // palette becomes a glowing night sky; a light one becomes an ink star chart.
 
+import type { SkyColors, SkyRamp } from './nebula-sky';
 import type { Rgb, ScenePalette } from './palette';
-import type { SkyColors, SkyRamp } from './starfield-nebula';
 import { clamp } from '../digital-rain/math';
 import { BLACK, hexRgb, mixRgb, rgbKey, rotateHue, WHITE } from './palette';
 
@@ -20,7 +20,7 @@ const STAR_AMBER = hexRgb('#ffc890');
 /** Hue step from the accent to the second cloud when the palette has no second accent. */
 const NEIGHBOUR_DEGREES = 62;
 
-export interface StarfieldLook {
+export interface NebulaLook {
   /** True for light palettes, where stars are ink on paper and nothing glows. */
   readonly light: boolean;
   readonly sky: SkyColors;
@@ -67,7 +67,7 @@ function greenBias(color: Rgb): number {
   return color[1] - (color[0] + color[2]) / 2;
 }
 
-export function resolveStarfieldLook(palette: ScenePalette): StarfieldLook {
+export function resolveNebulaLook(palette: ScenePalette): NebulaLook {
   const light = palette.scheme === 'light';
   const { background, text } = palette;
   const accent = palette.native ? SIGNATURE_ACCENT : palette.accent;

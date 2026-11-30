@@ -55,7 +55,7 @@ import { resolveShorelineLook, shorelineMoodAt } from './renderers/shoreline-loo
 
 const lagoonVibe = LIVE_THEMES.find((vibe) => vibe.id === 'coral-lagoon')!;
 const lagoonPreset = findThemePreset('coral-lagoon')!;
-const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight')!.palette;
+const midnight = BUILTIN_THEMES.find((theme) => theme.id === 'midnight-slate')!.palette;
 const warmPaper = BUILTIN_THEMES.find((theme) => theme.id === 'warm-paper')!.palette;
 
 function scenePalette(palette: ThemePalette | null, hostScheme: 'dark' | 'light' = 'light') {
@@ -229,14 +229,19 @@ describe('Coral Lagoon theme primitives', () => {
   });
 
   it('registers shoreline, caustic (Sea Glass), and seafoam everywhere in the Studio', () => {
-    expect(BACKDROP_EFFECT_IDS).toContain('shoreline');
-    expect(BACKDROP_OPTIONS.find((opt) => opt.id === 'shoreline')?.name).toBe('Coral Shoreline');
-    expect(BACKDROP_REGISTRY.shoreline).toMatchObject({ id: 'shoreline', reactsToClicks: true });
+    expect(BACKDROP_EFFECT_IDS).toContain('coral-shoreline');
+    expect(BACKDROP_OPTIONS.find((opt) => opt.id === 'coral-shoreline')?.name).toBe(
+      'Coral Shoreline',
+    );
+    expect(BACKDROP_REGISTRY['coral-shoreline']).toMatchObject({
+      id: 'coral-shoreline',
+      reactsToClicks: true,
+    });
     expect(SURFACE_FINISH_OPTIONS.find((opt) => opt.value === 'caustic')?.label).toBe('Sea Glass');
     expect(CLICK_EFFECT_OPTIONS.find((opt) => opt.value === 'seafoam')?.label).toBe('Seafoam');
     expect(getSurfaceParamSpecs('caustic').map((spec) => spec.key)).toEqual(['caustics', 'rim']);
     expect(getClickParamSpecs('seafoam').map((spec) => spec.key)).toEqual(['style', 'scale']);
-    expect(BACKDROP_PARAM_SPECS.shoreline.map((spec) => spec.key)).toEqual([
+    expect(BACKDROP_PARAM_SPECS['coral-shoreline'].map((spec) => spec.key)).toEqual([
       'time',
       'caustics',
       'tide',
@@ -248,7 +253,7 @@ describe('Coral Lagoon theme primitives', () => {
   });
 
   it('validates and clamps shoreline, caustic, and seafoam parameters safely', () => {
-    expect(resolveEffectParams(BACKDROP_PARAM_SPECS.shoreline, undefined)).toEqual({
+    expect(resolveEffectParams(BACKDROP_PARAM_SPECS['coral-shoreline'], undefined)).toEqual({
       time: 'noon',
       caustics: 1,
       tide: 1,
@@ -258,7 +263,7 @@ describe('Coral Lagoon theme primitives', () => {
       marineLife: true,
     });
     const parsed = readThemeEffectsConfig({
-      backdrop: 'shoreline',
+      backdrop: 'coral-shoreline',
       backdropParams: {
         time: 'twilight',
         caustics: 8,
@@ -274,7 +279,7 @@ describe('Coral Lagoon theme primitives', () => {
       click: 'seafoam',
       clickParams: { style: 'tsunami', scale: 5 },
     });
-    expect(parsed.backdrop).toBe('shoreline');
+    expect(parsed.backdrop).toBe('coral-shoreline');
     expect(parsed.backdropParams).toEqual({
       caustics: 1.6,
       tide: 0.3,
@@ -286,10 +291,11 @@ describe('Coral Lagoon theme primitives', () => {
     expect(parsed.clickParams).toEqual({ scale: 1.6 });
     for (const time of SHORELINE_TIMES) {
       expect(
-        readThemeEffectsConfig({ backdrop: 'shoreline', backdropParams: { time } }).backdropParams,
+        readThemeEffectsConfig({ backdrop: 'coral-shoreline', backdropParams: { time } })
+          .backdropParams,
       ).toEqual({ time });
     }
-    expect(mergeEffectsPatch(parsed, { backdrop: 'canopy' }).backdropParams).toBeUndefined();
+    expect(mergeEffectsPatch(parsed, { backdrop: 'jungle-canopy' }).backdropParams).toBeUndefined();
     expect(
       mergeEffectsPatch(parsed, { backdropParams: { time: 'sunset' } }).backdropParams,
     ).toEqual({
@@ -323,7 +329,7 @@ describe('Coral Lagoon theme primitives', () => {
 
   it('round-trips Coral Lagoon through .fstheme.json as pure data and restores cleanly', () => {
     expect(lagoonVibe.effects).toMatchObject({
-      backdrop: 'shoreline',
+      backdrop: 'coral-shoreline',
       surface: 'caustic',
       click: 'seafoam',
     });
@@ -337,7 +343,7 @@ describe('Coral Lagoon theme primitives', () => {
     expect(parsed.document).toEqual(doc);
     expect(parsed.capabilities).toMatchObject({
       trust: 'data-only',
-      backdropEngine: 'shoreline',
+      backdropEngine: 'coral-shoreline',
       surfaceFinish: 'caustic',
       clickEffect: 'seafoam',
       hasChrome: true,
@@ -346,7 +352,7 @@ describe('Coral Lagoon theme primitives', () => {
     expect(analyzeThemeDocument(doc).minContrastRatio).toBeGreaterThanOrEqual(7);
 
     expect(documentEffectsToConfig(doc.effects)).toMatchObject({
-      backdrop: 'shoreline',
+      backdrop: 'coral-shoreline',
       intensity: 0.92,
       glassStrength: 0.24,
       surface: 'caustic',

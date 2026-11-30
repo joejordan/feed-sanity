@@ -416,27 +416,27 @@ describe('Creative Theme & Effects Studio engine', () => {
   });
 
   it('resolves Studio Vibes (Phosphor Rain & Miami Coast) and compiles backdrop reveal + surface finishes', () => {
-    const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
-    const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
-    expect(matrixVibe).toBeDefined();
-    expect(viceVibe).toBeDefined();
+    const phosphorVibe = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
+    const miamiVibe = LIVE_THEMES.find((v) => v.id === 'miami-coast')!;
+    expect(phosphorVibe).toBeDefined();
+    expect(miamiVibe).toBeDefined();
 
-    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixVibe);
-    expect(readThemeDocument(matrixDoc).effects?.backdrop?.id).toBe('digital-rain');
-    expect(readThemeDocument(matrixDoc).effects?.click?.id).toBe('matrix-burst');
+    const phosphorDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorVibe);
+    expect(readThemeDocument(phosphorDoc).effects?.backdrop?.id).toBe('digital-rain');
+    expect(readThemeDocument(phosphorDoc).effects?.click?.id).toBe('matrix-burst');
 
-    const resolvedMatrix = resolveTheme(matrixDoc)!;
-    const hostCss = compileHostThemeCss(resolvedMatrix, xThemeMapping, 'dark');
+    const resolvedPhosphor = resolveTheme(phosphorDoc)!;
+    const hostCss = compileHostThemeCss(resolvedPhosphor, xThemeMapping, 'dark');
     expect(hostCss).toContain('[data-feed-sanity="theme-backdrop"]');
     expect(hostCss).toContain('#react-root');
     expect(hostCss).toContain('[data-fs-shell]');
     expect(hostCss).toContain('backdrop-filter: blur(');
 
-    const viceDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, viceVibe);
-    const resolvedVice = resolveTheme(viceDoc)!;
-    const viceCss = compileHostThemeCss(resolvedVice, xThemeMapping, 'dark');
-    expect(viceCss).toContain('linear-gradient(145deg');
-    expect(compileUiThemeCss(resolvedVice)).toContain('linear-gradient(160deg');
+    const miamiDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, miamiVibe);
+    const resolvedMiami = resolveTheme(miamiDoc)!;
+    const miamiCss = compileHostThemeCss(resolvedMiami, xThemeMapping, 'dark');
+    expect(miamiCss).toContain('linear-gradient(145deg');
+    expect(compileUiThemeCss(resolvedMiami)).toContain('linear-gradient(160deg');
 
     // Effects alone on Site Default still resolve cleanly without forcing a custom color palette.
     const effectsOnly = resolveTheme(
@@ -564,7 +564,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     const layer = createEffectsLayerController(document);
     cleanups.push(() => layer.dispose());
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'canopy' }, null, 'dark');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'jungle-canopy' }, null, 'dark');
     expect(rendererKind()).toBe('webgl');
     // The leaves are painted once with Canvas 2D paths and uploaded as a mipmapped data texture.
     expect(stubs.calls2d).toContain('fill');
@@ -580,7 +580,7 @@ describe('Creative Theme & Effects Studio engine', () => {
 
     // Tuning a parameter reaches the shader on the next frame without repainting the leaves.
     layer.sync(
-      { ...DEFAULT_THEME_EFFECTS, backdrop: 'canopy', backdropParams: { breeze: 0.5 } },
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'jungle-canopy', backdropParams: { breeze: 0.5 } },
       null,
       'dark',
     );
@@ -610,7 +610,7 @@ describe('Creative Theme & Effects Studio engine', () => {
       return stubs.calls2d.filter((call) => call === 'drawImage').length;
     };
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'canopy' }, null, 'dark');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'jungle-canopy' }, null, 'dark');
     expect(rendererKind()).toBe('canvas2d');
     const quiet = spritesDrawn();
     // A click on the page margin shakes a ring of pollen loose in the scene, with no click effect set.
@@ -619,7 +619,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(spritesDrawn()).toBe(quiet + 14);
 
     // With motion paused a click's age cannot advance, so a still repaint draws no frozen ring.
-    const paused = { ...DEFAULT_THEME_EFFECTS, backdrop: 'canopy', paused: true } as const;
+    const paused = { ...DEFAULT_THEME_EFFECTS, backdrop: 'jungle-canopy', paused: true } as const;
     layer.sync(paused, null, 'dark');
     fire(main, 'click', 200, 150);
     stubs.calls2d.length = 0;
@@ -628,7 +628,11 @@ describe('Creative Theme & Effects Studio engine', () => {
 
     // With pointer reactions off, a freshly mounted scene ignores clicks.
     layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'none' }, null, 'dark');
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'canopy', interactive: false }, null, 'dark');
+    layer.sync(
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'jungle-canopy', interactive: false },
+      null,
+      'dark',
+    );
     const still = spritesDrawn();
     fire(main, 'click', 200, 150);
     expect(spritesDrawn()).toBe(still);
@@ -641,7 +645,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     cleanups.push(() => layer.dispose());
     const main = document.querySelector('main')!;
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'shoreline' }, null, 'light');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'coral-shoreline' }, null, 'light');
     expect(rendererKind()).toBe('webgl');
     expect(stubs.glCalls.filter((call) => call === 'texImage2D')).toHaveLength(1);
     expect(stubs.glCalls).toContain('generateMipmap');
@@ -656,7 +660,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     layer.sync(
       {
         ...DEFAULT_THEME_EFFECTS,
-        backdrop: 'shoreline',
+        backdrop: 'coral-shoreline',
         backdropParams: { time: 'clock', caustics: 0.4, surf: 0, palms: false, marineLife: false },
       },
       null,
@@ -673,7 +677,11 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(stubs.glUniform4fv['uClicks[0]']?.[3]).toBe(1);
 
     // Paused still frames suppress frozen click rings in the shader uniform.
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'shoreline', paused: true }, null, 'light');
+    layer.sync(
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'coral-shoreline', paused: true },
+      null,
+      'light',
+    );
     expect(stubs.glUniform4fv['uClicks[0]']?.[3]).toBe(0);
 
     layer.sync(DEFAULT_THEME_EFFECTS, null, 'light');
@@ -698,7 +706,7 @@ describe('Creative Theme & Effects Studio engine', () => {
       return stubs.calls2d.filter((call) => call === 'arc').length;
     };
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'shoreline' }, null, 'light');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'coral-shoreline' }, null, 'light');
     expect(rendererKind()).toBe('canvas2d');
     const quiet = arcsDrawn();
     fire(main, 'click', 300, 220);
@@ -706,7 +714,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(arcsDrawn()).toBe(quiet + 1);
 
     // Paused still frames draw no frozen splash rings.
-    const paused = { ...DEFAULT_THEME_EFFECTS, backdrop: 'shoreline', paused: true } as const;
+    const paused = { ...DEFAULT_THEME_EFFECTS, backdrop: 'coral-shoreline', paused: true } as const;
     layer.sync(paused, null, 'light');
     stubs.calls2d.length = 0;
     layer.sync(paused, null, 'light');
@@ -717,7 +725,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     layer.sync(
       {
         ...DEFAULT_THEME_EFFECTS,
-        backdrop: 'shoreline',
+        backdrop: 'coral-shoreline',
         interactive: false,
         backdropParams: { palms: false, marineLife: false, caustics: 0, surf: 0 },
       },
@@ -760,15 +768,15 @@ describe('Creative Theme & Effects Studio engine', () => {
     const layer = createEffectsLayerController(document);
     cleanups.push(() => layer.dispose());
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'vice-horizon' }, null, 'dark');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'sunset-horizon' }, null, 'dark');
     expect(stubs.calls2d.length).toBeGreaterThan(0);
     expect(frames.pending.size).toBe(0);
     vi.mocked(globalThis.matchMedia).mockRestore();
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'starfield', paused: true }, null, 'dark');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'nebula', paused: true }, null, 'dark');
     expect(frames.pending.size).toBe(0);
 
-    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'starfield', paused: false }, null, 'dark');
+    layer.sync({ ...DEFAULT_THEME_EFFECTS, backdrop: 'nebula', paused: false }, null, 'dark');
     expect(frames.pending.size).toBe(1);
 
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
@@ -1155,8 +1163,8 @@ describe('Creative Theme & Effects Studio engine', () => {
     const controller = createThemeController(env, xThemeMapping, () => undefined);
     cleanups.push(() => controller.dispose());
 
-    const viceVibe = LIVE_THEMES.find((v) => v.id === 'vice-city-vi')!;
-    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, viceVibe));
+    const miamiVibe = LIVE_THEMES.find((v) => v.id === 'miami-coast')!;
+    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, miamiVibe));
     controller.apply(resolved);
 
     expect(backdropHost()).not.toBeNull();
@@ -1166,8 +1174,8 @@ describe('Creative Theme & Effects Studio engine', () => {
   });
 
   it('layers backdrop at z-index -1 without body stacking traps and keeps popups opaque without ancestor backdrop-filter', () => {
-    const matrixVibe = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
-    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixVibe))!;
+    const phosphorVibe = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
+    const resolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorVibe))!;
 
     const xCss = compileHostThemeCss(resolved, xThemeMapping, 'dark');
     expect(xCss).toContain('z-index: -1;');
@@ -1727,10 +1735,10 @@ describe('Creative Theme & Effects Studio engine', () => {
     expect(projectCalls).toBe(2);
 
     const customByBackdrop = {
-      'vice-horizon': { sunScale: 1.25, palms: false, sunSlices: false, clouds: false },
+      'sunset-horizon': { sunScale: 1.25, palms: false, sunSlices: false, clouds: false },
       aurora: { height: 1.25, shimmer: 1.3 },
       silk: { scale: 1.4, sheen: 1.3, angle: 25 },
-      starfield: { density: 1.5, constellations: false, shootingStars: false },
+      nebula: { density: 1.5, constellations: false, shootingStars: false },
       'cyber-grid': { gridDensity: 1.4, mountains: false, scanPulse: false },
       'prism-beams': { spread: 0.55, dust: false },
       'dot-spotlight': { spacing: 30, spotRadius: 320 },

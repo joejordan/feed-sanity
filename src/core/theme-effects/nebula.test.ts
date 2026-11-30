@@ -31,10 +31,8 @@ import {
   readThemeEffectsConfig,
   resolveEffectParams,
 } from './index';
-import { resolveScenePalette } from './renderers/palette';
-import { mountScene } from './renderers/scene-host';
-import { STARFIELD_SCENE } from './renderers/starfield';
-import { gasTone, resolveStarfieldLook } from './renderers/starfield-look';
+import { NEBULA_SCENE } from './renderers/nebula';
+import { gasTone, resolveNebulaLook } from './renderers/nebula-look';
 import {
   BAND_OFFSET,
   BAND_SLOPE,
@@ -45,11 +43,13 @@ import {
   SKY_HEIGHT,
   SKY_MAPS,
   SKY_WIDTH,
-} from './renderers/starfield-nebula';
+} from './renderers/nebula-sky';
+import { resolveScenePalette } from './renderers/palette';
+import { mountScene } from './renderers/scene-host';
 
 const deepSpace = LIVE_THEMES.find((vibe) => vibe.id === 'deep-space')!;
 const deepSpacePreset = findThemePreset('deep-space')!;
-const midnight = findThemePreset('midnight')!.palette;
+const midnight = findThemePreset('midnight-slate')!.palette;
 const crimson = findThemePreset('crimson-velvet')!.palette;
 const emerald = findThemePreset('emerald-obsidian')!.palette;
 const cobalt = findThemePreset('royal-cobalt')!.palette;
@@ -65,7 +65,7 @@ function scenePalette(palette: ThemePalette | null, hostScheme: 'dark' | 'light'
 }
 
 const lookOf = (palette: ThemePalette | null, hostScheme: 'dark' | 'light' = 'dark') =>
-  resolveStarfieldLook(scenePalette(palette, hostScheme));
+  resolveNebulaLook(scenePalette(palette, hostScheme));
 
 const buildSky = (seed?: number): Uint8Array =>
   createSkyBuilder(seed).step(Number.POSITIVE_INFINITY)!;
@@ -83,7 +83,7 @@ const VEIL = SKY_MAPS.indexOf('veil');
 const BAND = SKY_MAPS.indexOf('band');
 /** The galactic core, on the band's centre line. */
 const CORE_V = BAND_OFFSET + BAND_SLOPE * CORE_U;
-/** Centre of the bright knot in the cool cloud (`COOL_KNOT` in starfield-nebula.ts). */
+/** Centre of the bright knot in the cool cloud (`COOL_KNOT` in nebula-sky.ts). */
 const COOL_KNOT_U = 0.118;
 const COOL_KNOT_V = 0.238;
 
@@ -309,11 +309,11 @@ describe('Nebula colours', () => {
   });
 
   it('provides a pure-CSS static sky with no external assets', () => {
-    const css = STARFIELD_SCENE.cssFallback(scenePalette(deepSpacePreset.palette));
+    const css = NEBULA_SCENE.cssFallback(scenePalette(deepSpacePreset.palette));
     expect(css.match(/radial-gradient\(/g)).toHaveLength(10);
     expect(css).not.toContain('url(');
     expect(css.trim().endsWith(')')).toBe(true);
-    expect(STARFIELD_SCENE.cssFallback(scenePalette(cobalt, 'light'))).not.toBe(css);
+    expect(NEBULA_SCENE.cssFallback(scenePalette(cobalt, 'light'))).not.toBe(css);
   });
 });
 
@@ -433,11 +433,11 @@ describe('Nebula scene', () => {
       container,
       palette,
       hostScheme: 'dark' as const,
-      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'starfield' as const, ...effects },
+      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'nebula' as const, ...effects },
     };
   };
   const mount = (effects: Partial<ThemeEffectsConfig>, palette: ThemePalette | null = null) => {
-    const instance = mountScene(context(effects, palette), STARFIELD_SCENE);
+    const instance = mountScene(context(effects, palette), NEBULA_SCENE);
     mounted.push(instance);
     return instance;
   };
@@ -604,22 +604,22 @@ describe('Deep Space live theme', () => {
   });
 
   it('registers the Nebula backdrop, its tuners, and the Stardust click effect', () => {
-    expect(BACKDROP_OPTIONS.find((opt) => opt.id === 'starfield')?.name).toBe('Nebula');
-    expect(BACKDROP_REGISTRY.starfield).toMatchObject({ id: 'starfield', reactsToClicks: true });
-    expect(STARFIELD_SCENE.acceptsBursts).toBe(true);
-    expect(STARFIELD_SCENE.factories).toHaveLength(1);
+    expect(BACKDROP_OPTIONS.find((opt) => opt.id === 'nebula')?.name).toBe('Nebula');
+    expect(BACKDROP_REGISTRY.nebula).toMatchObject({ id: 'nebula', reactsToClicks: true });
+    expect(NEBULA_SCENE.acceptsBursts).toBe(true);
+    expect(NEBULA_SCENE.factories).toHaveLength(1);
     // The scene keeps the old 20fps cadence and never asks for a WebGL context.
-    expect(STARFIELD_SCENE.fps).toBe(20);
-    expect(STARFIELD_SCENE.watchdog).toBeUndefined();
+    expect(NEBULA_SCENE.fps).toBe(20);
+    expect(NEBULA_SCENE.watchdog).toBeUndefined();
 
-    expect(BACKDROP_PARAM_SPECS.starfield.map((spec) => spec.key)).toEqual([
+    expect(BACKDROP_PARAM_SPECS.nebula.map((spec) => spec.key)).toEqual([
       'density',
       'nebula',
       'planet',
       'constellations',
       'shootingStars',
     ]);
-    expect(resolveEffectParams(BACKDROP_PARAM_SPECS.starfield, undefined)).toEqual({
+    expect(resolveEffectParams(BACKDROP_PARAM_SPECS.nebula, undefined)).toEqual({
       density: 1,
       nebula: 1,
       planet: true,
@@ -631,7 +631,7 @@ describe('Deep Space live theme', () => {
     expect(getClickParamSpecs('stardust').map((spec) => spec.key)).toEqual(['style', 'scale']);
 
     const parsed = readThemeEffectsConfig({
-      backdrop: 'starfield',
+      backdrop: 'nebula',
       backdropParams: { density: 9, nebula: -2, planet: 'yes', constellations: false, moons: 3 },
       click: 'stardust',
       clickParams: { style: 'comet', scale: 5 },
@@ -659,7 +659,7 @@ describe('Deep Space live theme', () => {
     expect(deepSpacePreset.swatches).toHaveLength(6);
 
     // Midnight Slate is still the first Color Theme, with the palette saved themes point at.
-    expect(BUILTIN_THEMES[0]?.id).toBe('midnight');
+    expect(BUILTIN_THEMES[0]?.id).toBe('midnight-slate');
     expect(midnight).toMatchObject({ background: '#0b0f17', accent: '#3b82f6' });
     expect(midnight.accentSecondary).toBeUndefined();
   });
@@ -668,7 +668,7 @@ describe('Deep Space live theme', () => {
     expect(deepSpace).toMatchObject({
       name: 'Deep Space',
       preset: 'deep-space',
-      effects: { backdrop: 'starfield', surface: 'glass', click: 'stardust' },
+      effects: { backdrop: 'nebula', surface: 'glass', click: 'stardust' },
     });
     expect(deepSpace.effects.customShader).toBeUndefined();
 
@@ -680,7 +680,7 @@ describe('Deep Space live theme', () => {
     expect(parsed.document).toEqual(doc);
     expect(parsed.capabilities).toMatchObject({
       trust: 'data-only',
-      backdropEngine: 'starfield',
+      backdropEngine: 'nebula',
       surfaceFinish: 'glass',
       clickEffect: 'stardust',
       hasChrome: true,
@@ -706,7 +706,7 @@ describe('Deep Space live theme', () => {
       ...liveThemeToDocument(deepSpace),
       palette: midnight,
       effects: {
-        backdrop: { id: 'starfield', intensity: 0.9, speed: 0.85 },
+        backdrop: { id: 'nebula', intensity: 0.9, speed: 0.85 },
         surface: { finish: 'glass', glassStrength: 0.26 },
         click: { id: 'glow-pulse' },
       },
@@ -714,11 +714,11 @@ describe('Deep Space live theme', () => {
     expect(saved.id).toBe('deep-space');
     expect(saved.palette).toEqual(midnight);
     expect(documentEffectsToConfig(saved.effects)).toMatchObject({
-      backdrop: 'starfield',
+      backdrop: 'nebula',
       surface: 'glass',
       click: 'glow-pulse',
     });
-    expect(resolveTheme(saved)?.effects?.backdrop).toBe('starfield');
+    expect(resolveTheme(saved)?.effects?.backdrop).toBe('nebula');
     expect(describeThemeDocument(saved)).toEqual({ overriding: true, label: 'Deep Space' });
   });
 

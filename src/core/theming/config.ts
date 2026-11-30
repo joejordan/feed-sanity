@@ -287,7 +287,7 @@ function withPalettePatch(
   const inferredLight = background !== null && relativeLuminance(background) > 0.45;
   const base =
     basePalette ??
-    (findThemePreset(inferredLight ? 'warm-paper' : 'midnight')?.palette as ThemePalette);
+    (findThemePreset(inferredLight ? 'warm-paper' : 'midnight-slate')?.palette as ThemePalette);
 
   const resolvedBg = background ?? base.background;
   const resolvedSurface = surface ?? base.surface;

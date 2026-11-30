@@ -336,7 +336,7 @@ describe('core/theming/adaptive-compiler', () => {
   });
 
   it('preserves context-fixed and polarity-invariant tokens while flipping paired --filter-* tokens across polarities', () => {
-    const midnight = findThemePreset('midnight')!.palette;
+    const midnight = findThemePreset('midnight-slate')!.palette;
     const style = document.createElement('style');
     style.textContent = `
       :root, .__fb-light-mode:root, .__fb-light-mode {
@@ -400,7 +400,7 @@ describe('core/theming/adaptive-compiler', () => {
   });
 
   it('pairs un-scoped :root defaults with html.dark overrides and avoids substring false positives like html.highlight', () => {
-    const midnight = findThemePreset('midnight')!.palette;
+    const midnight = findThemePreset('midnight-slate')!.palette;
     const style = document.createElement('style');
     style.textContent = `
       :root {
@@ -534,7 +534,7 @@ describe('core/theming/adaptive-compiler', () => {
   });
 
   it('discovers bare RGB/HSL triplet custom properties, remaps hairline/glow shadows, and reveals canvas under Site Default + backdrop', () => {
-    const midnight = findThemePreset('midnight')!.palette;
+    const midnight = findThemePreset('midnight-slate')!.palette;
     const style = document.createElement('style');
     style.textContent = `
       :root {

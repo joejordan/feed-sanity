@@ -381,9 +381,9 @@ test('keeps the Home caret menu clickable and visible while a Studio theme backd
   store,
   stored,
 }) => {
-  const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+  const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
   await store({
-    [THEME_KEY]: liveThemeToDocument(matrixTheme),
+    [THEME_KEY]: liveThemeToDocument(phosphorTheme),
   });
 
   await page.goto(GROUPS);

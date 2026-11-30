@@ -15,7 +15,7 @@ import { findThemePreset } from './presets';
 
 const warmPaper = findThemePreset('warm-paper')!.palette;
 const crimsonVelvet = findThemePreset('crimson-velvet')!.palette;
-const midnight = findThemePreset('midnight')!.palette;
+const midnight = findThemePreset('midnight-slate')!.palette;
 
 describe('core/theming/healer', () => {
   afterEach(() => {
@@ -125,7 +125,7 @@ describe('core/theming/healer', () => {
     const env = createDomEnvironment({ pierceShadow: true });
     const scope = new Scope();
     const healer = createThemeHealer(env, scope);
-    healer.setPalette(findThemePreset('midnight')!.palette);
+    healer.setPalette(findThemePreset('midnight-slate')!.palette);
 
     // 1. Late-inserted dark-on-light node inside an open ShadowRoot heals automatically via Shadow MutationObserver.
     const host = document.createElement('div');
@@ -195,7 +195,7 @@ describe('core/theming/healer', () => {
   });
 
   it('never stamps opaque heal backgrounds on transparentShell wrappers while a Studio backdrop is active and strips stale shell heals', () => {
-    const darkPalette = findThemePreset('sunset-vapor')!.palette;
+    const darkPalette = findThemePreset('miami-sunset')!.palette;
     document.body.innerHTML = `
       <div id="react-root">
         <div id="shell-wrap" style="background-color: rgb(255, 255, 255);">
@@ -266,7 +266,7 @@ describe('core/theming/healer', () => {
     vi.stubGlobal('cancelIdleCallback', cancelIdle);
 
     try {
-      const darkPalette = findThemePreset('midnight')!.palette;
+      const darkPalette = findThemePreset('midnight-slate')!.palette;
       const env = createDomEnvironment();
       const scope = new Scope();
       const healer = createThemeHealer(env, scope);

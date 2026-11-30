@@ -15,7 +15,7 @@ import {
 
 describe('core/theming/library', () => {
   it('validates stored library payloads, deduplicates entry IDs, skips malformed items, and enforces cap', () => {
-    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     const warm = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper');
 
     expect(readGlobalThemeRevision(undefined)).toBe(0);
@@ -26,9 +26,9 @@ describe('core/theming/library', () => {
     const parsed = readThemeLibraryState({
       schemaVersion: 1,
       themes: [
-        { id: 'midnight', document: midnight, savedAt: 100, updatedAt: 200 },
+        { id: 'midnight-slate', document: midnight, savedAt: 100, updatedAt: 200 },
         // Duplicate ID is dropped.
-        { id: 'midnight', document: warm, savedAt: 300, updatedAt: 400 },
+        { id: 'midnight-slate', document: warm, savedAt: 300, updatedAt: 400 },
         // Invalid document is skipped cleanly.
         { id: 'broken', document: { format: 'wrong' }, savedAt: 500, updatedAt: 500 },
         { id: 'warm-paper', document: warm, savedAt: 600, updatedAt: 500 },
@@ -37,7 +37,7 @@ describe('core/theming/library', () => {
     });
 
     expect(parsed.themes).toHaveLength(2);
-    expect(parsed.themes[0]?.id).toBe('midnight');
+    expect(parsed.themes[0]?.id).toBe('midnight-slate');
     expect(parsed.themes[1]?.id).toBe('warm-paper');
     // updatedAt is never earlier than savedAt.
     expect(parsed.themes[1]?.updatedAt).toBe(600);
@@ -89,10 +89,13 @@ describe('core/theming/library', () => {
       expect(second.document.customCss).toBe('.card { border-radius: 12px; }');
 
       // In-place overwrite preserves entry ID and moves it to the top.
-      const overwritten = await libA.saveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord'), {
-        entryId: first.id,
-        name: 'Nord Updated',
-      });
+      const overwritten = await libA.saveTheme(
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost'),
+        {
+          entryId: first.id,
+          name: 'Nord Updated',
+        },
+      );
       expect(overwritten.id).toBe(first.id);
       expect(overwritten.document.meta.name).toBe('Nord Updated');
       expect(libA.list()[0]?.id).toBe(first.id);
@@ -122,7 +125,9 @@ describe('core/theming/library', () => {
     const lib = createThemeLibrary(store);
     try {
       await lib.ready;
-      const first = await lib.applyToAllSites(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'));
+      const first = await lib.applyToAllSites(
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
+      );
       const second = await lib.applyToAllSites(
         applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'),
       );
@@ -158,7 +163,7 @@ describe('core/theming/library', () => {
   });
 
   it('enforces MAX_LIBRARY_THEMES on add while allowing overwrite, no-ops duplicate/full restores, and avoids double-hyphen IDs', async () => {
-    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight');
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
     const fullEntries = Array.from({ length: MAX_LIBRARY_THEMES }, (_, idx) => ({
       id: `theme-${idx}`,
       document: { ...midnight, id: `theme-${idx}`, meta: { name: `Theme ${idx}` } },

@@ -225,7 +225,9 @@ describe('data transfer', () => {
     const theme = data.value(THEME_DATA_KEY, readThemeDocument);
     await Promise.all([stores.filters.ready, stores.locators.ready, theme.ready]);
     const customNord = updateThemeTypography(
-      updateThemePalette(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord'), { accent: '#88c0d0' }),
+      updateThemePalette(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost'), {
+        accent: '#88c0d0',
+      }),
       'serif',
     );
     await theme.set(customNord);
@@ -233,7 +235,7 @@ describe('data transfer', () => {
     const withTheme = { ...stores, theme };
     const exported = exportBackup(withTheme);
     expect(JSON.parse(exported).theme).toMatchObject({
-      id: 'nord',
+      id: 'nord-frost',
       typography: { preset: 'serif' },
     });
 
@@ -249,7 +251,7 @@ describe('data transfer', () => {
     const summary = await applyBackup(parsed, withTheme);
     expect(summary).toContain('theme');
     expect(theme.get()).toMatchObject({
-      id: 'nord',
+      id: 'nord-frost',
       palette: { accent: '#88c0d0' },
       typography: { preset: 'serif' },
     });
@@ -310,7 +312,7 @@ describe('data transfer', () => {
       siteSettings.ready,
     ]);
 
-    const nord = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord');
+    const nord = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost');
     const paper = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper');
     await themeLibrary.saveTheme(nord, { name: 'Nord Saved' });
     await siteSettings.setEnabled('reddit', true);

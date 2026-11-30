@@ -45,6 +45,7 @@ export {
   getBackdropParamSpecs,
   getClickParamSpecs,
   getSurfaceParamSpecs,
+  NEBULA_PARAM_SPECS,
   PRISM_BEAMS_PARAM_SPECS,
   RAIN_CHARSET_NAMES,
   RAIN_INTRO_NAMES,
@@ -52,12 +53,11 @@ export {
   resolveEffectParams,
   SHORELINE_PARAM_SPECS,
   SILK_PARAM_SPECS,
-  STARFIELD_PARAM_SPECS,
+  SUNSET_HORIZON_PARAM_SPECS,
   SURFACE_FINISH_IDS,
   SURFACE_PARAM_SPECS,
   sameEffectParams,
   THEME_EFFECT_BOUNDS,
-  VICE_HORIZON_PARAM_SPECS,
   validateEffectParams,
 } from './param-specs';
 
@@ -279,7 +279,7 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
     preview: 'linear-gradient(180deg, #031508 0%, #0a3d1c 55%, #1fdf64 100%)',
   },
   {
-    id: 'vice-horizon',
+    id: 'sunset-horizon',
     name: 'Sunset Horizon',
     tagline: 'Retro dusk, Deco skyline, ocean & palms',
     preview:
@@ -300,7 +300,7 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
       'linear-gradient(128deg, #12060b 0%, #6d1430 32%, #e48aa0 47%, #8f1d3a 58%, #2a0a14 100%)',
   },
   {
-    id: 'starfield',
+    id: 'nebula',
     name: 'Nebula',
     tagline: 'Gas clouds, a galaxy core & shooting stars',
     preview:
@@ -328,14 +328,14 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
       'radial-gradient(circle at 50% 45%, rgb(59 130 246 / 55%) 0%, transparent 60%), radial-gradient(rgb(255 255 255 / 35%) 1px, transparent 1.4px) 0 0 / 8px 8px, #111827',
   },
   {
-    id: 'canopy',
+    id: 'jungle-canopy',
     name: 'Jungle Canopy',
     tagline: 'Leaf-cast sunbeams, mist & fireflies',
     preview:
       'radial-gradient(ellipse 60% 70% at 0% 100%, #06120c 0%, transparent 70%), radial-gradient(ellipse 60% 70% at 100% 100%, #06120c 0%, transparent 70%), conic-gradient(from 152deg at 34% -20%, transparent 0deg, rgb(244 201 93 / 55%) 9deg, transparent 18deg, rgb(244 201 93 / 38%) 30deg, transparent 42deg, transparent 360deg), linear-gradient(180deg, #2c6b47 0%, #123524 60%, #06120c 100%)',
   },
   {
-    id: 'shoreline',
+    id: 'coral-shoreline',
     name: 'Coral Shoreline',
     tagline: 'Aerial lagoon caustics, lacy surf & palms',
     preview:
@@ -471,7 +471,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     swatch:
       'radial-gradient(ellipse 46% 74% at 0% 100%, #06120c 0%, rgb(6 18 12 / 0%) 72%), radial-gradient(ellipse 46% 74% at 100% 100%, #06120c 0%, rgb(6 18 12 / 0%) 72%), conic-gradient(from 150deg at 30% -24%, rgb(244 201 93 / 0%) 0deg, rgb(244 201 93 / 60%) 8deg, rgb(244 201 93 / 0%) 17deg, rgb(244 201 93 / 42%) 28deg, rgb(244 201 93 / 0%) 40deg, rgb(244 201 93 / 0%) 360deg), linear-gradient(180deg, #2f7a4f 0%, #134029 58%, #06120c 100%)',
     effects: {
-      backdrop: 'canopy',
+      backdrop: 'jungle-canopy',
       intensity: 0.92,
       speed: 1,
       glassStrength: 0.28,
@@ -489,7 +489,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     swatch:
       'radial-gradient(ellipse 42% 48% at 72% 38%, rgb(255 250 225 / 55%) 0%, rgb(255 250 225 / 0%) 70%), linear-gradient(106deg, #f3e6cf 0%, #ddc7a3 24%, #ffffff 28%, #8be8df 36%, #24b9be 68%, #0a6f87 100%)',
     effects: {
-      backdrop: 'shoreline',
+      backdrop: 'coral-shoreline',
       intensity: 0.92,
       speed: 1,
       glassStrength: 0.24,
@@ -525,7 +525,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     swatch:
       'radial-gradient(ellipse 62% 130% at 14% 190%, #050616 0%, #050616 84%, #7fd6ff 86.5%, rgb(127 214 255 / 0%) 100%), radial-gradient(circle at 80% 70%, #ffd9a0 0%, rgb(255 198 128 / 0%) 20%), radial-gradient(ellipse 44% 58% at 84% 68%, #ff5fa8 0%, rgb(255 95 168 / 0%) 72%), radial-gradient(ellipse 56% 74% at 16% 24%, #4f6bff 0%, rgb(79 107 255 / 0%) 74%), radial-gradient(ellipse 26% 34% at 92% 10%, rgb(64 200 220 / 55%) 0%, rgb(64 200 220 / 0%) 72%), #050616',
     effects: {
-      backdrop: 'starfield',
+      backdrop: 'nebula',
       intensity: 0.96,
       speed: 0.85,
       glassStrength: 0.3,
@@ -536,10 +536,10 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     },
   },
   {
-    id: 'enter-the-matrix',
+    id: 'phosphor-rain',
     name: 'Phosphor Rain',
     tagline: 'Phosphor rain, frosted glass & glyph bursts',
-    preset: 'terminal-phosphor',
+    preset: 'hacker-terminal',
     font: 'mono',
     swatch: 'linear-gradient(135deg, #040c06 0%, #0d3b1b 50%, #1fdf64 100%)',
     effects: {
@@ -560,13 +560,13 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     },
   },
   {
-    id: 'vice-city-vi',
+    id: 'miami-coast',
     name: 'Miami Coast',
     tagline: 'Sliced sunset, Deco skyline, palms & sparks',
-    preset: 'sunset-vapor',
+    preset: 'miami-sunset',
     swatch: 'linear-gradient(135deg, #1f0e45 0%, #b3306c 45%, #ff6b4a 75%, #ffc46b 100%)',
     effects: {
-      backdrop: 'vice-horizon',
+      backdrop: 'sunset-horizon',
       intensity: 0.92,
       speed: 0.9,
       glassStrength: 0.24,
@@ -613,7 +613,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     },
   },
   {
-    id: 'night-city',
+    id: 'midnight-grid',
     name: 'Midnight Grid',
     tagline: 'Outrun horizon grid, neon rims & ripples',
     preset: 'cyber-neon',
@@ -630,7 +630,7 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     },
   },
   {
-    id: 'studio-blueprint',
+    id: 'blueprint-studio',
     name: 'Blueprint Studio',
     tagline: 'Daylight cobalt ink rain & crisp ripples',
     preset: 'royal-cobalt',

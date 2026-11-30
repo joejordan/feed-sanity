@@ -158,9 +158,9 @@ test('extension toolbar popup previews & switches My Themes, pauses live backdro
   store,
   openPopup,
 }) => {
-  const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+  const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
   const savedDoc = {
-    ...applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme),
+    ...applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorTheme),
     id: 'midnight-rain',
     meta: {
       name: 'Midnight Rain',

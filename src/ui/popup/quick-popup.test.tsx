@@ -142,11 +142,11 @@ describe('QuickPopup', () => {
   });
 
   it('shows active Studio Vibe strip with Pause/FX off, clears Studio FX + vibe font on Quick Theme pick with full Undo', async () => {
-    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
-    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme);
+    const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
+    const phosphorDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorTheme);
     const store = inMemoryStore({
       'x/123/options': { x_hide_sponsored: true, x_hide_suggested: true },
-      [`x/123/${THEME_DATA_KEY}`]: matrixDoc,
+      [`x/123/${THEME_DATA_KEY}`]: phosphorDoc,
     });
 
     renderXPopup(store);
@@ -172,7 +172,7 @@ describe('QuickPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await vi.waitFor(async () => {
       const saved = await readSavedXTheme(store);
-      expect(saved.id).toBe('enter-the-matrix');
+      expect(saved.id).toBe('phosphor-rain');
       expect(saved.effects?.backdrop?.id).toBe('digital-rain');
       expect(saved.typography?.preset).toBe('mono');
     });
@@ -181,7 +181,7 @@ describe('QuickPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'FX off' }));
     await vi.waitFor(async () => {
       const saved = await readSavedXTheme(store);
-      expect(saved.id).toBe('terminal-phosphor');
+      expect(saved.id).toBe('hacker-terminal');
       expect(saved.effects).toBeUndefined();
       expect(saved.typography).toBeUndefined();
     });
@@ -384,9 +384,9 @@ describe('QuickPopup', () => {
   it('switches saved My Themes with hover preview, toggles polarity, pauses motion, and omits Apply to all sites', async () => {
     const store = inMemoryStore();
     const lib = createThemeLibrary(store);
-    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
-    const matrixDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme);
-    await lib.saveTheme(matrixDoc, { name: 'Midnight Rain' });
+    const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
+    const phosphorDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorTheme);
+    await lib.saveTheme(phosphorDoc, { name: 'Midnight Rain' });
     lib.dispose();
 
     const onPreviewTheme = vi.fn();
@@ -456,8 +456,8 @@ describe('QuickPopup', () => {
   it('shows My Themes on unsupported tabs and broadcasts global theme on click', async () => {
     const store = inMemoryStore();
     const lib = createThemeLibrary(store);
-    const matrixTheme = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
-    await lib.saveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrixTheme), {
+    const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
+    await lib.saveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorTheme), {
       name: 'Matrix Everywhere',
     });
     lib.dispose();
@@ -611,7 +611,7 @@ describe('QuickPopup', () => {
     expect(grokToggle.checked).toBe(true);
 
     // 2. An external update on sibling themeKey must apply immediately.
-    emitExternal(`x/123/${THEME_DATA_KEY}`, applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord'));
+    emitExternal(`x/123/${THEME_DATA_KEY}`, applyThemePreset(DEFAULT_THEME_DOCUMENT, 'nord-frost'));
     await vi.waitFor(() => expect(screen.getByText('Nord Frost')).toBeTruthy());
 
     // 3. Once the optionsKey save completes, subsequent external optionsKey updates apply again.

@@ -9,14 +9,14 @@ import type { RandomSource } from '../digital-rain/math';
 import type { Layer } from './canvas';
 import type { Rgb } from './palette';
 import type { Scene, SceneFactory, SceneSpec, SceneViewport } from './scene-host';
-import type { Palm } from './vice-palms';
+import type { Palm } from './sunset-palms';
 import { createRandom } from '../digital-rain/math';
-import { deriveEffectParams, VICE_HORIZON_PARAM_SPECS } from '../model';
+import { deriveEffectParams, SUNSET_HORIZON_PARAM_SPECS } from '../model';
 import { createLayer, createRadialSprite, wrap } from './canvas';
 import { hexRgb, mixRgb, rgbCss } from './palette';
-import { createFronds, drawPalm } from './vice-palms';
+import { createFronds, drawPalm } from './sunset-palms';
 
-const viceHorizonParams = deriveEffectParams(VICE_HORIZON_PARAM_SPECS, (p) => ({
+const sunsetHorizonParams = deriveEffectParams(SUNSET_HORIZON_PARAM_SPECS, (p) => ({
   sunScale: p.sunScale as number,
   palms: p.palms as boolean,
   sunSlices: p.sunSlices as boolean,
@@ -399,7 +399,7 @@ interface GlintLayout {
 }
 
 /** Everything that depends only on the viewport, rebuilt on resize. */
-interface ViceFrame {
+interface SunsetFrame {
   readonly horizonY: number;
   readonly oceanH: number;
   readonly sunScale: number;
@@ -440,7 +440,7 @@ function buildFrame(
     readonly len: number;
     readonly phase: number;
   }>,
-): ViceFrame {
+): SunsetFrame {
   const w = view.cssWidth;
   const h = view.cssHeight;
   const horizonY = Math.round(h * HORIZON);
@@ -614,14 +614,14 @@ function buildPalms(rand: RandomSource, w: number, h: number): Palm[] {
     });
 }
 
-const createViceCanvas: SceneFactory = (canvas) => {
+const createSunsetCanvas: SceneFactory = (canvas) => {
   const c = canvas.getContext('2d');
   if (!c) {
     return null;
   }
   const doc = canvas.ownerDocument;
   const seed = 0x0c_17_56;
-  let frame: ViceFrame | null = null;
+  let frame: SunsetFrame | null = null;
   let sunStaticClean = false;
   let skyline: Skyline | null = null;
   let clouds: CloudBank[] = [];
@@ -730,7 +730,7 @@ const createViceCanvas: SceneFactory = (canvas) => {
         palms: showPalms,
         sunSlices: showSunSlices,
         clouds: showClouds,
-      } = viceHorizonParams(ctx.effects.backdropParams);
+      } = sunsetHorizonParams(ctx.effects.backdropParams);
       if (!frame || frame.sunScale !== sunScale) {
         releaseLayer(frame?.sun ?? null);
         frame = buildFrame(c, doc, view, sunScale, stars, glints);
@@ -1011,16 +1011,16 @@ const createViceCanvas: SceneFactory = (canvas) => {
   return scene;
 };
 
-function viceCss(): string {
+function sunsetCss(): string {
   return [
     'radial-gradient(circle at 50% 56%, rgba(255,214,110,0.95) 0 11%, rgba(255,120,90,0.5) 17%, rgba(255,64,140,0.18) 30%, transparent 46%)',
     'linear-gradient(180deg, #0a0520 0%, #1f0e45 20%, #5a1a62 40%, #b3306c 54%, #ffa24f 66.5%, #5c1a5e 66.6%, #1a0a2f 80%, #080411 100%)',
   ].join(', ');
 }
 
-export const VICE_HORIZON_SCENE: SceneSpec = {
-  factories: [createViceCanvas],
-  cssFallback: viceCss,
+export const SUNSET_HORIZON_SCENE: SceneSpec = {
+  factories: [createSunsetCanvas],
+  cssFallback: sunsetCss,
   fps: 20,
   startTime: 3.2,
 };

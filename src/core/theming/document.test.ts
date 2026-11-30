@@ -268,7 +268,7 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
   it('keeps mixed !important and normal custom CSS rules in their proper cascade layers', () => {
     const resolved = resolveTheme(
       updateThemeCustomCss(
-        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
         '.normal { border-radius: 12px; }\n.forced { color: #ff00ff !important; }\n@media (min-width: 800px) { .wide { padding: 8px; } }',
       ),
     )!;
@@ -285,7 +285,7 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
   it('re-hydrates secondary tokens on polarity flips, rejects non-v1 records cleanly, and reverts tweaked Studio Vibes on effect clear', () => {
     // Flip a dark preset to a light background override
     const flipped = resolveTheme(
-      updateThemePalette(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'), {
+      updateThemePalette(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'), {
         background: '#f8fafc',
         surface: '#ffffff',
         text: '#111111',
@@ -322,17 +322,21 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
     });
     expect(readCorruptV1).toEqual(DEFAULT_THEME_DOCUMENT);
 
-    expect(readThemeDocument({ preset: 'nord', font: 'serif' })).toEqual(DEFAULT_THEME_DOCUMENT);
+    expect(readThemeDocument({ preset: 'nord-frost', font: 'serif' })).toEqual(
+      DEFAULT_THEME_DOCUMENT,
+    );
 
     // Tweaking a Studio Vibe and then clearing effects (or manually turning all effects off)
     // still reverts vibe identity & vibe-owned font cleanly while preserving custom palette swatches.
-    const matrix = LIVE_THEMES.find((v) => v.id === 'enter-the-matrix')!;
+    const phosphorRain = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
     const tweakedLiveTheme = updateThemeEffects(
-      updateThemePalette(applyLiveTheme(DEFAULT_THEME_DOCUMENT, matrix), { accent: '#ff0066' }),
+      updateThemePalette(applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorRain), {
+        accent: '#ff0066',
+      }),
       { backdrop: 'aurora' },
     );
     const clearedTweaked = clearThemeEffects(tweakedLiveTheme);
-    expect(clearedTweaked.id).toBe('terminal-phosphor');
+    expect(clearedTweaked.id).toBe('hacker-terminal');
     expect(clearedTweaked.typography).toBeUndefined();
     expect(clearedTweaked.meta.swatches).toContain('#ff0066');
 
@@ -341,7 +345,7 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
       surface: 'default',
       click: 'none',
     });
-    expect(manuallyOff.id).toBe('terminal-phosphor');
+    expect(manuallyOff.id).toBe('hacker-terminal');
     expect(manuallyOff.effects).toBeUndefined();
     expect(manuallyOff.typography).toBeUndefined();
 
@@ -493,7 +497,7 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
   it('routes comments, strings, ! important whitespace, statement at-rules, and unclosed blocks safely in formatUserCustomCss', () => {
     const resolved = resolveTheme(
       updateThemeCustomCss(
-        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight'),
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate'),
         [
           '@layer external;',
           '/* avoid !important here */ .commented { color: green; }',
