@@ -360,6 +360,51 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
     },
   },
   {
+    id: 'deep-space',
+    name: 'Deep Space',
+    description: 'Indigo void with starlight type, nebula violet, and hot rose gas.',
+    palette: {
+      colorScheme: 'dark',
+      background: '#060716',
+      surface: '#0d0f26',
+      surfaceAlt: '#171a3b',
+      text: '#eef0ff',
+      textMuted: '#a3a9d6',
+      border: '#2a2e5c',
+      accent: '#8b9dff',
+      accentSecondary: '#ff6fb5',
+      accentText: '#070824',
+      danger: '#ff7a90',
+    },
+    swatches: ['#060716', '#171a3b', '#8b9dff', '#ff6fb5', '#56d4ff', '#ffd29a'],
+    swatchGradient:
+      'radial-gradient(circle at 78% 70%, #ffd29a 0 7%, transparent 26%), radial-gradient(ellipse 60% 70% at 84% 72%, #ff6fb5 0%, transparent 70%), radial-gradient(ellipse 70% 80% at 16% 24%, #8b9dff 0%, transparent 72%), #060716',
+    chrome: {
+      // A band of starlight: cold blue at the edges, warming through rose to the core.
+      ribbon: {
+        enabled: true,
+        stops: [
+          'transparent',
+          '#56d4ff',
+          '#8b9dff',
+          '#ff6fb5',
+          '#ffd29a',
+          '#ff6fb5',
+          'transparent',
+        ],
+        height: 2,
+      },
+      ambientGlow: {
+        enabled: true,
+        spots: [
+          { color: '#8b9dff', alpha: 0.13, x: 14, y: 8, radiusX: 58, radiusY: 44 },
+          { color: '#ff6fb5', alpha: 0.11, x: 88, y: 86, radiusX: 56, radiusY: 42 },
+          { color: '#56d4ff', alpha: 0.07, x: 90, y: 6, radiusX: 44, radiusY: 34 },
+        ],
+      },
+    },
+  },
+  {
     id: 'event-horizon',
     name: 'Event Horizon',
     description: 'Deep-space obsidian with incandescent accretion gold and ultraviolet plasma.',

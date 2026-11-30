@@ -21,7 +21,7 @@ export interface ClickEffectOptions {
   /**
    * Forward primary non-selection clicks to `onBurst` regardless of the active
    * `ClickEffectId` (used by backdrops that react to clicks themselves: Tier 2
-   * `custom-scene` click bursts, Tier 3 `u_click`, Jungle Canopy, and Coral Shoreline).
+   * `custom-scene` click bursts, Tier 3 `u_click`, Jungle Canopy, Coral Shoreline, and Nebula).
    */
   readonly alwaysCascade?: boolean;
   /** Optional validated click-effect parameter overrides (`scale`, `count`, `glyphs`, `style`). */

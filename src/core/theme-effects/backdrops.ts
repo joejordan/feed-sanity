@@ -1,5 +1,5 @@
 // Pluggable live backdrop registry: Digital Rain, Sunset Horizon,
-// Aurora, Silk, Constellations, Cyber Grid, Prism Beams, Dot Spotlight,
+// Aurora, Silk, Nebula, Cyber Grid, Prism Beams, Dot Spotlight,
 // Jungle Canopy, and Coral Shoreline.
 //
 // Every renderer is Trusted Types safe (canvas drawing and CSSOM styling only,
@@ -119,7 +119,11 @@ export const BACKDROP_REGISTRY: Readonly<
   'vice-horizon': { id: 'vice-horizon', mount: (ctx) => mountScene(ctx, VICE_HORIZON_SCENE) },
   aurora: { id: 'aurora', mount: (ctx) => mountScene(ctx, AURORA_SCENE) },
   silk: { id: 'silk', mount: (ctx) => mountScene(ctx, SILK_SCENE) },
-  starfield: { id: 'starfield', mount: (ctx) => mountScene(ctx, STARFIELD_SCENE) },
+  starfield: {
+    id: 'starfield',
+    mount: (ctx) => mountScene(ctx, STARFIELD_SCENE),
+    reactsToClicks: true,
+  },
   'cyber-grid': { id: 'cyber-grid', mount: (ctx) => mountScene(ctx, CYBER_GRID_SCENE) },
   'prism-beams': { id: 'prism-beams', mount: (ctx) => mountScene(ctx, PRISM_BEAMS_SCENE) },
   'dot-spotlight': { id: 'dot-spotlight', mount: (ctx) => mountScene(ctx, DOT_SPOTLIGHT_SCENE) },

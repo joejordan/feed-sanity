@@ -301,10 +301,10 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
   },
   {
     id: 'starfield',
-    name: 'Constellations',
-    tagline: 'Deep stars, shooting stars & cursor links',
+    name: 'Nebula',
+    tagline: 'Gas clouds, a galaxy core & shooting stars',
     preview:
-      'radial-gradient(1.5px 1.5px at 22% 30%, #fff, transparent), radial-gradient(1px 1px at 70% 60%, #fff, transparent), radial-gradient(circle at 25% 25%, #1e3a8a 0%, #050814 70%)',
+      'radial-gradient(1.5px 1.5px at 22% 30%, #fff, transparent), radial-gradient(1px 1px at 62% 22%, #fff, transparent), radial-gradient(circle at 80% 72%, #ffd9a0 0%, rgb(255 198 128 / 0%) 22%), radial-gradient(ellipse 46% 60% at 84% 70%, #ff5fa8 0%, rgb(255 95 168 / 0%) 72%), radial-gradient(ellipse 58% 76% at 16% 26%, #4f6bff 0%, rgb(79 107 255 / 0%) 74%), #050616',
   },
   {
     id: 'cyber-grid',
@@ -391,6 +391,7 @@ export const CLICK_EFFECT_OPTIONS: ReadonlyArray<{
   { value: 'tide', label: 'Tide' },
   { value: 'petals', label: 'Petals' },
   { value: 'seafoam', label: 'Seafoam' },
+  { value: 'stardust', label: 'Stardust' },
 ];
 
 const SURFACE_FINISH_LABEL_BY_ID: ReadonlyMap<SurfaceFinishId, string> = new Map(
@@ -517,6 +518,24 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
     },
   },
   {
+    id: 'deep-space',
+    name: 'Deep Space',
+    tagline: 'Glowing nebulae, a galaxy core, a planet horizon, meteors & stardust',
+    preset: 'deep-space',
+    swatch:
+      'radial-gradient(ellipse 62% 130% at 14% 190%, #050616 0%, #050616 84%, #7fd6ff 86.5%, rgb(127 214 255 / 0%) 100%), radial-gradient(circle at 80% 70%, #ffd9a0 0%, rgb(255 198 128 / 0%) 20%), radial-gradient(ellipse 44% 58% at 84% 68%, #ff5fa8 0%, rgb(255 95 168 / 0%) 72%), radial-gradient(ellipse 56% 74% at 16% 24%, #4f6bff 0%, rgb(79 107 255 / 0%) 74%), radial-gradient(ellipse 26% 34% at 92% 10%, rgb(64 200 220 / 55%) 0%, rgb(64 200 220 / 0%) 72%), #050616',
+    effects: {
+      backdrop: 'starfield',
+      intensity: 0.96,
+      speed: 0.85,
+      glassStrength: 0.3,
+      surface: 'glass',
+      click: 'stardust',
+      paused: false,
+      interactive: true,
+    },
+  },
+  {
     id: 'enter-the-matrix',
     name: 'Phosphor Rain',
     tagline: 'Phosphor rain, frosted glass & glyph bursts',
@@ -606,23 +625,6 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
       glassStrength: 0.22,
       surface: 'neon',
       click: 'ripple',
-      paused: false,
-      interactive: true,
-    },
-  },
-  {
-    id: 'deep-space',
-    name: 'Deep Space',
-    tagline: 'Shooting stars, constellations & soft glow',
-    preset: 'midnight',
-    swatch: 'linear-gradient(135deg, #0b0f17 0%, #1e3a8a 58%, #60a5fa 100%)',
-    effects: {
-      backdrop: 'starfield',
-      intensity: 0.9,
-      speed: 0.85,
-      glassStrength: 0.26,
-      surface: 'glass',
-      click: 'glow-pulse',
       paused: false,
       interactive: true,
     },

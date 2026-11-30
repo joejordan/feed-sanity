@@ -48,6 +48,7 @@ export const CLICK_EFFECT_IDS = [
   'tide',
   'petals',
   'seafoam',
+  'stardust',
 ] as const;
 export type ClickEffectId = (typeof CLICK_EFFECT_IDS)[number];
 
@@ -300,6 +301,13 @@ export const STARFIELD_PARAM_SPECS: readonly EffectParamSpec[] = [
     step: 0.1,
     defaultValue: 1,
     unit: '×',
+  },
+  backdropScaleParam('nebula', 'Nebula glow'),
+  {
+    key: 'planet',
+    kind: 'boolean',
+    label: 'Planet horizon',
+    defaultValue: true,
   },
   {
     key: 'constellations',
@@ -793,6 +801,21 @@ export const CLICK_PARAM_SPECS: Readonly<Record<ClickEffectId, readonly EffectPa
       defaultValue: 'both',
     },
     clickScaleParam('Splash size'),
+  ],
+  stardust: [
+    {
+      key: 'style',
+      kind: 'enum',
+      label: 'Burst style',
+      options: ['both', 'flare', 'dust'],
+      optionLabels: {
+        both: 'Flare & Dust',
+        flare: 'Star Flare',
+        dust: 'Drifting Dust',
+      },
+      defaultValue: 'both',
+    },
+    clickScaleParam('Burst size'),
   ],
 };
 

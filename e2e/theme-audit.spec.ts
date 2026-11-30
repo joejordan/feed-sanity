@@ -813,6 +813,75 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
         await page.mouse.move(520, 600, { steps: 6 });
         expect(shaderErrors).toEqual([]);
 
+        // Deep Space: the Nebula backdrop (always Canvas 2D, never the static CSS wash) with
+        // generated tuners, the Glass finish, and Stardust click FX.
+        await studioDialog
+          .getByRole('group', { name: 'Live themes' })
+          .getByRole('button', { name: /Deep Space/i })
+          .click();
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'starfield');
+        await expect(backdrop.locator('canvas')).toHaveCount(1);
+        await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
+        await expect(
+          studioDialog
+            .getByRole('group', { name: 'Live background effect' })
+            .getByRole('button', { name: /Nebula/i }),
+        ).toHaveAttribute('aria-pressed', 'true');
+        await expect(studioDialog.getByRole('slider', { name: 'Nebula glow' })).toBeVisible();
+        await expect(studioDialog.getByRole('checkbox', { name: 'Planet horizon' })).toBeChecked();
+
+        // The sky is built over the first few frames and faded in: the galactic core ends up
+        // far brighter than the empty corner of the sky above it.
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const canvas = document.querySelector<HTMLCanvasElement>(
+                '[data-feed-sanity="theme-backdrop"] canvas',
+              );
+              const g = canvas?.getContext('2d');
+              if (!canvas || !g) {
+                return false;
+              }
+              const brightness = (u: number, v: number): number => {
+                const size = 24;
+                const { data } = g.getImageData(
+                  Math.floor(canvas.width * u),
+                  Math.floor(canvas.height * v),
+                  size,
+                  size,
+                );
+                let sum = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                  sum += data[i]! + data[i + 1]! + data[i + 2]!;
+                }
+                return sum / (size * size);
+              };
+              return brightness(0.78, 0.68) > brightness(0.5, 0.03) + 120;
+            }),
+          )
+          .toBe(true);
+
+        // A press spawns eight rays, a core flash, and six drifting motes in the click-FX shadow root.
+        const glassButton = studioDialog.getByRole('button', { name: 'Glass', exact: true });
+        await expect(glassButton).toHaveAttribute('aria-pressed', 'true');
+        const stardustBurst = await glassButton.evaluate((button) => {
+          const overlaySelector = '[data-feed-sanity="theme-click-fx"]';
+          document.querySelector(overlaySelector)?.shadowRoot?.replaceChildren();
+          button.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              button: 0,
+              clientX: 60,
+              clientY: 60,
+              bubbles: true,
+              composed: true,
+            }),
+          );
+          return {
+            particles: document.querySelector(overlaySelector)?.shadowRoot?.childElementCount ?? 0,
+          };
+        });
+        expect(stardustBurst).toEqual({ particles: 15 });
+
         // Rainforest Canopy: a built-in engine (WebGL, or Canvas 2D on GPU-less runners, never
         // the static CSS wash) with generated tuners, the Dappled finish, and Petals click FX.
         await studioDialog

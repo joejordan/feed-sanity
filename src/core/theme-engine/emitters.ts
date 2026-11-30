@@ -415,6 +415,45 @@ export const EMITTER_PRESETS: Readonly<Record<string, InteractionSpec>> = {
       },
     ],
   },
+  stardust: {
+    click: [
+      {
+        when: 'style!=dust',
+        shape: 'spark',
+        layout: 'radial',
+        motion: 'radiate',
+        count: 8,
+        size: 6,
+        spread: '26 * $param.scale',
+        duration: 380,
+        colors: ['alpha(text, 0.95)', 'accent', 'alpha(text, 0.95)', 'accent2'],
+      },
+      {
+        when: 'style!=dust',
+        shape: 'orb',
+        layout: 'center',
+        motion: 'expand',
+        count: 1,
+        size: '22 * $param.scale',
+        duration: 300,
+        colors: ['alpha(text, 0.92)'],
+      },
+      {
+        when: 'style!=flare',
+        shape: 'orb',
+        layout: 'golden-spiral',
+        motion: 'drift-up',
+        count: 6,
+        size: 'max(2, 3 * $param.scale)',
+        sizeVariance: 1,
+        spread: '30 * $param.scale',
+        duration: 760,
+        delay: 60,
+        stagger: 46,
+        colors: ['accent', 'accent2', 'alpha(text, 0.95)'],
+      },
+    ],
+  },
 };
 
 /** Resolves `InteractionSpec` preset references and `extends`. */
