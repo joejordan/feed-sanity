@@ -26,6 +26,12 @@ Short, high-signal rules for working in `feed-sanity` (TypeScript / Preact / WXT
 
 ## Architectural Invariants
 
+### Fix Depth & Layering (Root Cause First)
+- **Resolve at the lowest owning layer**: Before writing a site-specific DOM or CSS patch, inspect the host DOM/CSSOM to isolate the underlying mechanism and escalate upward only when a lower layer cannot safely generalize:
+  1. **Core engine** (`src/core/theming/`, `src/core/theme-engine/`, `src/core/dom-env.ts`, `src/features/shared/`): Own anything driven by general web-platform or SPA mechanics (token/CSSOM inference, shorthand variable resolution, polarity/color math, shared form/focus rules, chrome layout variables, watcher/filter behavior) — zero site-specific selectors here.
+  2. **Declarative site contract** (`src/sites/<site>/theme-mapping.ts` `surfaces` / `colorVars` / `adaptive`, `selectors.ts`): Express host topology through existing slots rather than ad-hoc CSS. Ensure `surfaces` selectors do not match nested parent + child pairs (e.g. a grid wrapper and its inner card) that would double-apply finishes, blur, or hover effects.
+  3. **Targeted site overrides** (`extraCss`, site-specific feature logic — last resort): Reserve strictly for proprietary host behaviors that cannot be generalized safely without collateral damage (e.g. JS-painted ambient `<canvas>` layers, dynamic inline site variables, or baked-color Lottie assets). If a second site needs the same override pattern, promote it to a declarative core slot instead of duplicating rules.
+
 ### Runtime & DOM Performance
 - **Shadow DOM & watchers**: Use `DomEnvironment` (`onShadowRoot`, `shadowWatcherOf`) and `PageWatcher` — never add full-document polling timers or duplicate `MutationObserver`s.
 - **Self-healing `OWN_ATTR`**: Filter `OWN_ATTR` from `PageWatcher` `added` notifications to prevent mutation storms, but **never** filter `OWN_ATTR` from `removed` (slots and overlays rely on removal notifications to self-heal).
