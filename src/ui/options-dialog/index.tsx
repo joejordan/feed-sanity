@@ -24,6 +24,8 @@ export interface OpenOptionsDialogConfig {
   readonly onToggleSite?: (enabled: boolean) => void | Promise<void>;
   readonly onSiteEnabledChange?: (listener: (enabled: boolean) => void) => () => void;
   readonly initialSection?: string;
+  /** Opens these settings in their own window; resolves true once it shows, closing the dialog. */
+  readonly onPopOut?: (section?: string) => Promise<boolean>;
 }
 
 /**
@@ -58,6 +60,9 @@ export async function openOptionsDialog(
       }
     }
   };
+  const { onPopOut } = config;
+  // Ignores further clicks while a pop-out is opening, so a double click opens one window.
+  let popOutPending = false;
   const unmount = mount(
     <OptionsDialog
       options={options}
@@ -73,6 +78,24 @@ export async function openOptionsDialog(
         }
       }}
       onClose={close}
+      {...(onPopOut
+        ? {
+            onPopOut: (section?: string) => {
+              if (popOutPending) {
+                return;
+              }
+              popOutPending = true;
+              void onPopOut(section)
+                .catch(() => false)
+                .then((shown) => {
+                  popOutPending = false;
+                  if (shown) {
+                    close();
+                  }
+                });
+            },
+          }
+        : {})}
     />,
     {
       id: HOST_ID,

@@ -105,7 +105,9 @@ export function matchAttachableSite(
 
 export interface AutoAttachTab {
   readonly id?: number | undefined;
+  readonly windowId?: number | undefined;
   readonly url?: string | undefined;
+  readonly lastAccessed?: number | undefined;
   readonly discarded?: boolean | undefined;
   readonly status?: string | undefined;
 }
@@ -261,7 +263,8 @@ export function attachTab(
 
 let inFlightSweep: Promise<number> | undefined;
 
-async function queryCandidateTabs(
+/** Open tabs on any of `sites`, or every tab where the browser can't filter by URL. */
+export async function queryCandidateTabs(
   tabs: AutoAttachTabsApi,
   sites: readonly AttachableSiteSpec[],
 ): Promise<AutoAttachTab[]> {

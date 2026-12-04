@@ -157,6 +157,8 @@ function createStandaloneThemeController(onUiThemeCss: (css: string) => void): T
 export interface StandaloneSiteSession {
   readonly siteId: SiteId;
   readonly displayName: string;
+  /** The account these settings belong to, as `v2/<site>/<account>`. */
+  readonly storagePrefix: string;
   readonly options: Options;
   readonly panels: readonly OptionsPanel[];
   readonly ready: Promise<void>;
@@ -278,6 +280,7 @@ export function createStandaloneSiteSession({
   return {
     siteId,
     displayName,
+    storagePrefix,
     options,
     panels,
     ready,

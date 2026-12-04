@@ -66,6 +66,10 @@ export interface OptionsDialogProps {
   registerSectionJump?: (jump: ((section: string) => void) | undefined) => void;
   /** Called when the user closes the dialog (unused in standalone mode). */
   onClose?: () => void;
+  /** Moves the in-page dialog into its own window, opened on `section`. */
+  onPopOut?: (section?: string) => void;
+  /** Moves the standalone window back into a page showing `site`, opened on `section`. */
+  onPopIn?: (section?: string) => void;
 }
 
 /**
@@ -86,6 +90,8 @@ export function OptionsDialog({
   onSectionChange,
   registerSectionJump,
   onClose,
+  onPopOut,
+  onPopIn,
 }: OptionsDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const panelsRef = useRef(panels);
@@ -787,6 +793,21 @@ export function OptionsDialog({
         ...drag.handleProps,
       };
 
+  // The page offers to pop out into a window; the window offers to pop back in.
+  const windowMove = standalone
+    ? onPopIn && {
+        label: 'Pop in',
+        icon: 'popIn' as const,
+        hint: `Move settings back into the ${site?.displayName ?? 'site'} tab`,
+        run: onPopIn,
+      }
+    : onPopOut && {
+        label: 'Pop out',
+        icon: 'popOut' as const,
+        hint: 'Open settings in their own window',
+        run: onPopOut,
+      };
+
   const content = (
     <>
       <div className="shell">
@@ -917,11 +938,30 @@ export function OptionsDialog({
                 {sectionMeta?.subtitle && <p className="pane-subtitle">{sectionMeta.subtitle}</p>}
               </div>
             </div>
-            {!standalone && (
-              <button className="close" type="button" aria-label="Close" onClick={closeDialog}>
-                <UiIcon name="x" size={16} />
-              </button>
-            )}
+            <div className="pane-header-actions">
+              {windowMove && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label={windowMove.label}
+                  title={hasBufferedChanges ? 'Save or cancel your changes first' : windowMove.hint}
+                  disabled={hasBufferedChanges}
+                  onClick={() => windowMove.run(section)}
+                >
+                  <UiIcon name={windowMove.icon} size={15} />
+                </button>
+              )}
+              {!standalone && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label="Close"
+                  onClick={closeDialog}
+                >
+                  <UiIcon name="x" size={16} />
+                </button>
+              )}
+            </div>
           </header>
 
           <div ref={listRef} className="list">

@@ -1,4 +1,4 @@
-import type { PopupTabState } from '../core/platform';
+import type { PopOutOptionsRequest, PopupTabState } from '../core/platform';
 import type { ThemeDocumentV1 } from '../core/theming/document';
 import type { ThemeUrlFetchResult } from '../core/theming/url-import';
 import { isRecord } from '../core/storage';
@@ -82,6 +82,39 @@ export function parseNavigateOptionsMessage(
     ...(siteId ? { siteId } : {}),
     ...(section ? { section } : {}),
   };
+}
+
+/** Sent by a content script to move its in-page Settings dialog into its own window. */
+export const POP_OUT_OPTIONS = 'feed-sanity/pop-out-options';
+
+export interface PopOutOptionsMessage extends PopOutOptionsRequest {
+  readonly type: typeof POP_OUT_OPTIONS;
+}
+
+export function popOutOptionsMessage(request: PopOutOptionsRequest): PopOutOptionsMessage {
+  return {
+    type: POP_OUT_OPTIONS,
+    siteId: request.siteId,
+    accountId: request.accountId,
+    ...(request.section ? { section: request.section } : {}),
+  };
+}
+
+export function parsePopOutOptionsMessage(message: unknown): PopOutOptionsMessage | null {
+  if (
+    !isRecord(message) ||
+    message.type !== POP_OUT_OPTIONS ||
+    typeof message.siteId !== 'string' ||
+    message.siteId.length === 0 ||
+    typeof message.accountId !== 'string'
+  ) {
+    return null;
+  }
+  return popOutOptionsMessage({
+    siteId: message.siteId,
+    accountId: message.accountId,
+    ...(typeof message.section === 'string' ? { section: message.section } : {}),
+  });
 }
 
 /** Sent from the toolbar popup to the active tab to inspect site, account prefix, and hidden count. */

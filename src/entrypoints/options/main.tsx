@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import type { SiteStatus } from '../../core/site-settings';
 import type { Store } from '../../core/storage';
+import type { PopInTarget } from '../../platform/pop-in';
+import type { WindowedTab } from '../../platform/settings-window';
 import type { SiteId } from '../../sites/manifest';
 import type { StandaloneSiteSession } from '../../ui/options-dialog/standalone-site';
 import { OPTIONS_TITLE } from '../../../project';
@@ -11,13 +13,16 @@ import { createNerdStatsClient } from '../../core/nerd-stats';
 import { createSiteSettings, isSiteVisible } from '../../core/site-settings';
 import {
   readSiteAccountsFromSnapshot,
+  readStoredAccountId,
   resolveSiteAccountId,
   siteStoragePrefix,
 } from '../../core/site-storage';
 import { createThemeLibrary } from '../../core/theming/library';
 import { extensionPlatform } from '../../platform/extension';
-import { extensionStore } from '../../platform/extension-store';
+import { extensionStore, subscribeBrowserEvent } from '../../platform/extension-store';
 import { parseNavigateOptionsMessage } from '../../platform/messages';
+import { findPopInTab, isSiteTab, openDialogInTab } from '../../platform/pop-in';
+import { readTabParam, showTab } from '../../platform/settings-window';
 import { extensionPageSiteAccess } from '../../platform/site-access';
 import {
   EXTENSION_THEME_TOKENS_CSS,
@@ -73,13 +78,29 @@ injectDocumentStyle(
   ].join('\n'),
 );
 
-function readInitialParams(): { readonly siteId: SiteId; readonly section?: string } {
-  const params = new URLSearchParams(globalThis.location.search);
+interface InitialParams {
+  readonly siteId: SiteId;
+  readonly section?: string;
+  /** The account to show for `siteId` when the settings were popped out of a tab. */
+  readonly accountId?: string;
+  /** The tab the settings were popped out of. */
+  readonly tabId?: number;
+}
+
+function readInitialParams(): InitialParams {
+  const { search } = globalThis.location;
+  const params = new URLSearchParams(search);
   const requestedSite = params.get('site');
   const requestedSection = params.get('section') ?? undefined;
+  const knownSite = isKnownSiteId(requestedSite);
+  // The account belongs to the requested site, so it is dropped with an unknown one.
+  const accountId = knownSite ? readStoredAccountId(params.get('account')) : undefined;
+  const tabId = readTabParam(search);
   return {
-    siteId: isKnownSiteId(requestedSite) ? requestedSite : DEFAULT_STANDALONE_SITE_ID,
+    siteId: knownSite ? requestedSite : DEFAULT_STANDALONE_SITE_ID,
     ...(requestedSection ? { section: requestedSection } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(tabId === undefined ? {} : { tabId }),
   };
 }
 
@@ -169,6 +190,101 @@ async function loadStorageBootstrap(): Promise<StorageBootstrap> {
   }
 }
 
+/** How long tab changes settle before looking again for a tab to pop back into. */
+const POP_IN_RECHECK_MS = 400;
+
+/**
+ * The open tab these settings can pop back into, or undefined when none is open,
+ * and a function that looks again at once. Also looks again when one of the site's
+ * tabs finishes loading, or the chosen tab navigates or closes.
+ */
+function usePopInTab(
+  target: PopInTarget | undefined,
+  preferredTabId: number | undefined,
+): readonly [WindowedTab | undefined, () => void] {
+  const [tab, setTab] = useState<WindowedTab | undefined>(undefined);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const checkRef = useRef<(() => void) | undefined>(undefined);
+  const siteId = target?.siteId;
+  const storagePrefix = target?.storagePrefix;
+  useEffect(() => {
+    setTab(undefined);
+    if (!siteId || !storagePrefix) {
+      return;
+    }
+    let run = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = (): void => {
+      const current = ++run;
+      void findPopInTab(browser.tabs, { siteId, storagePrefix }, preferredTabId).then((found) => {
+        if (current === run) {
+          setTab((previous) =>
+            previous?.id === found?.id && previous?.windowId === found?.windowId ? previous : found,
+          );
+        }
+      });
+    };
+    const schedule = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(check, POP_IN_RECHECK_MS);
+    };
+    checkRef.current = check;
+    check();
+    const stops = [
+      subscribeBrowserEvent(
+        () => browser.tabs?.onUpdated,
+        (tabId, change, updated) => {
+          if (
+            change.status === 'complete' &&
+            (tabId === tabRef.current?.id || isSiteTab(updated, siteId))
+          ) {
+            schedule();
+          }
+        },
+      ),
+      subscribeBrowserEvent(
+        () => browser.tabs?.onRemoved,
+        (tabId) => {
+          if (tabId === tabRef.current?.id) {
+            schedule();
+          }
+        },
+      ),
+    ];
+    return () => {
+      run += 1;
+      checkRef.current = undefined;
+      clearTimeout(timer);
+      for (const stop of stops) {
+        stop();
+      }
+    };
+  }, [siteId, storagePrefix, preferredTabId]);
+  const recheck = useCallback(() => checkRef.current?.(), []);
+  return [tab, recheck];
+}
+
+/**
+ * Opens the in-page dialog on `section` in `tab`, brings the tab forward and closes
+ * this window. Stays put, resolving false, if the tab no longer shows the same site
+ * and account.
+ */
+async function popInto(tab: WindowedTab, target: PopInTarget, section?: string): Promise<boolean> {
+  const own = browser.tabs.getCurrent().catch(() => undefined);
+  if (!(await openDialogInTab(browser.tabs, tab, target, section))) {
+    return false;
+  }
+  await showTab(tab).catch(() => undefined);
+  const ownId = (await own)?.id;
+  if (ownId === undefined) {
+    globalThis.close();
+    return true;
+  }
+  await browser.tabs.remove(ownId).catch(() => globalThis.close());
+  return true;
+}
+
 function StandaloneOptionsApp() {
   const initial = useMemo(readInitialParams, []);
   const [selectedSiteId, setSelectedSiteId] = useState<SiteId>(initial.siteId);
@@ -255,7 +371,10 @@ function StandaloneOptionsApp() {
     let alive = true;
     let committed = false;
     let pendingUiThemeCss: string | undefined;
-    const accountId = resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
+    const accountId =
+      selectedSiteId === initial.siteId && initial.accountId
+        ? initial.accountId
+        : resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
     const storagePrefix = siteStoragePrefix(selectedSiteId, accountId);
 
     const nextSession = createStandaloneSiteSession({
@@ -326,7 +445,7 @@ function StandaloneOptionsApp() {
         nextSession.dispose();
       }
     };
-  }, [selectedSiteId, bootstrap]);
+  }, [selectedSiteId, bootstrap, initial]);
 
   const switchSite = useCallback((nextSiteId: string, requestedSection?: string) => {
     if (!isKnownSiteId(nextSiteId)) {
@@ -447,6 +566,18 @@ function StandaloneOptionsApp() {
     };
   }, [sites, experimentalUnlocked, selectedSiteId, handleSelectSite]);
 
+  const [popInTab, recheckPopInTab] = usePopInTab(session ?? undefined, initial.tabId);
+  // A tab that stopped matching gets replaced by another one, or the button goes away.
+  const handlePopIn =
+    popInTab && session
+      ? (section?: string) =>
+          void popInto(popInTab, session, section).then((moved) => {
+            if (!moved) {
+              recheckPopInTab();
+            }
+          })
+      : undefined;
+
   const siteSettings = siteSettingsRef.current;
   if (!session || !siteSettings) {
     return (
@@ -474,6 +605,7 @@ function StandaloneOptionsApp() {
       {...(targetSection ? { initialSection: targetSection } : {})}
       onSectionChange={handleSectionChange}
       registerSectionJump={registerSectionJump}
+      {...(handlePopIn ? { onPopIn: handlePopIn } : {})}
     />
   );
 }

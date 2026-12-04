@@ -22,6 +22,14 @@ export interface PopupTabState {
   readonly hiddenCount: number;
 }
 
+/** Where a popped-out Settings window opens. */
+export interface PopOutOptionsRequest {
+  readonly siteId: string;
+  /** The account the dialog was showing, so the window opens on the same one. */
+  readonly accountId: string;
+  readonly section?: string;
+}
+
 /** Arguments passed when mounting the Userscript quick-controls overlay. */
 export interface QuickPopupRequest {
   readonly store: Store;
@@ -82,6 +90,12 @@ export interface Platform {
    * files from CORS-enabled hosts.
    */
   fetchThemeUrl?: ThemeUrlFetcher;
+  /**
+   * Opens the Settings page in its own window on `request`'s site, account and
+   * section. Resolves to true once the window is showing, so the in-page dialog
+   * can close. Absent in the userscript, which has no Settings page.
+   */
+  popOutOptions?: (request: PopOutOptionsRequest) => Promise<boolean>;
   /**
    * Creates the Sites panel's view of host grants for sites that ask for their
    * hosts at runtime. Absent in the userscript and in builds with no such site,

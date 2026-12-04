@@ -427,6 +427,70 @@ describe('openOptionsDialog', () => {
     expect(document.querySelectorAll(HOST_TAG)).toHaveLength(1);
     await click('button[aria-label=Close]');
   });
+
+  it('closes the in-page dialog once its pop-out window shows, and stays open when it fails', async () => {
+    fakeBrowser.reset();
+    const options = await loadedOptions();
+    const onPopOut = vi.fn<(section?: string) => Promise<boolean>>();
+    const popOut = () =>
+      act(async () => {
+        document
+          .querySelector(HOST_TAG)
+          ?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Pop out"]')
+          ?.click();
+      });
+
+    await act(() => openOptionsDialog(options, [], { initialSection: 'Advanced', onPopOut }));
+    onPopOut.mockResolvedValueOnce(false);
+    await popOut();
+
+    expect(onPopOut).toHaveBeenLastCalledWith('Advanced');
+    expect(document.querySelector(HOST_TAG)).not.toBeNull();
+
+    onPopOut.mockResolvedValueOnce(true);
+    await popOut();
+
+    expect(document.querySelector(HOST_TAG)).toBeNull();
+  });
+
+  it('offers Pop out only in the page and Pop in only in the standalone window', async () => {
+    fakeBrowser.reset();
+    const options = await loadedOptions();
+    const user = userEvent.setup();
+    const onPopOut = vi.fn();
+    const onPopIn = vi.fn();
+    const site = { id: 'facebook', displayName: 'Facebook' };
+    const { unmount } = render(
+      <OptionsDialog
+        options={options}
+        site={site}
+        initialSection="Advanced"
+        onClose={() => undefined}
+        onPopOut={onPopOut}
+        onPopIn={onPopIn}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Pop in' })).toBeNull();
+    await user.click(button('Pop out'));
+    expect(onPopOut).toHaveBeenCalledWith('Advanced');
+    unmount();
+
+    render(
+      <OptionsDialog
+        standalone
+        options={options}
+        site={site}
+        onPopOut={onPopOut}
+        onPopIn={onPopIn}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Pop out' })).toBeNull();
+    expect(button('Pop in').title).toBe('Move settings back into the Facebook tab');
+    await user.click(button('Pop in'));
+    expect(onPopIn).toHaveBeenCalledWith('General');
+  });
 });
 
 describe('OptionsDialog panels', () => {
@@ -499,6 +563,27 @@ describe('OptionsDialog panels', () => {
 
     expect(save).not.toHaveBeenCalled();
     expect(button('Words: a')).toBeTruthy();
+  });
+
+  it('holds Pop out until buffered panel edits are saved or dropped', async () => {
+    const user = userEvent.setup();
+    const options = await loadedOptions();
+    const { panel } = wordsPanel(['a'], 'General');
+    const onPopOut = vi.fn();
+    render(
+      <OptionsDialog
+        options={options}
+        panels={[panel]}
+        onClose={() => undefined}
+        onPopOut={onPopOut}
+      />,
+    );
+
+    await user.click(button('Words: a'));
+    expect(button('Pop out').disabled).toBe(true);
+    await user.click(button('Cancel'));
+
+    expect(button('Pop out').disabled).toBe(false);
   });
 
   it('does not save while a buffered panel says its value has a problem', async () => {

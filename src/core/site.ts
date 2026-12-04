@@ -594,6 +594,7 @@ export async function startSite<P, F extends PageFactory<P>>(
     };
   };
 
+  const { popOutOptions } = platform;
   const openOptions = (initialSection?: string): void => {
     if (disposed) {
       return;
@@ -622,6 +623,16 @@ export async function startSite<P, F extends PageFactory<P>>(
             onSiteEnabledChange: (listener) =>
               settings.onChange(() => listener(settings.isEnabled(site.id))),
             ...(initialSection ? { initialSection } : {}),
+            ...(popOutOptions
+              ? {
+                  onPopOut: (section?: string) =>
+                    popOutOptions({
+                      siteId: site.id,
+                      accountId: bootAccountId,
+                      ...(section ? { section } : {}),
+                    }),
+                }
+              : {}),
           });
         });
       })

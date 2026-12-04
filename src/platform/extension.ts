@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import type { Badge, Platform } from '../core/platform';
+import { isRecord } from '../core/storage';
 import { extensionStore, isExtensionContextAlive, subscribeBrowserEvent } from './extension-store';
 import {
   badgeMessage,
@@ -10,6 +11,7 @@ import {
   PING_RUNTIME,
   parseOpenOptionsMessage,
   parseThemePreviewMessage,
+  popOutOptionsMessage,
   THEME_PREVIEW_PORT,
 } from './messages';
 import { requestSafariPageWorld } from './safari-page-world';
@@ -202,6 +204,14 @@ export const extensionPlatform: Platform = {
         ok: false,
         error: 'Extension background is unavailable — reload the tab and retry.',
       };
+    }
+  },
+  async popOutOptions(request) {
+    try {
+      const reply: unknown = await browser.runtime.sendMessage(popOutOptionsMessage(request));
+      return isRecord(reply) && reply.ok === true;
+    } catch {
+      return false;
     }
   },
   // Content scripts have no permissions API, so the background reads the grants.

@@ -7,7 +7,20 @@
   border: 1px solid var(--fs-divider);
   border-radius: 14px;
   background: var(--fs-dialog-bg);
-  box-shadow: 0 24px 60px var(--fs-shadow-2);
+  /*
+   * Lifts the modal off the page: a faint rim that separates it from pages as dark as
+   * the dialog, a contact shadow, a mid shadow and a wide ambient one with a hint of
+   * accent. Theme surfaces that set their own box-shadow end it with this variable.
+   */
+  --fs-dialog-depth:
+    0 0 0 1px color-mix(in srgb, var(--fs-text) 8%, transparent),
+    0 1px 2px rgb(0 0 0 / 16%),
+    0 10px 22px -8px rgb(0 0 0 / 30%),
+    0 36px 80px -14px rgb(0 0 0 / 50%),
+    0 64px 140px -28px color-mix(in srgb, var(--fs-accent) 24%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    var(--fs-dialog-depth);
   color: var(--fs-text);
   overflow: hidden;
   position: fixed;
@@ -16,6 +29,25 @@
   transition:
     opacity 140ms ease,
     background 140ms ease;
+}
+
+/* Rises into place when opened. `scale` and `translate` leave the drag `transform` alone. */
+@keyframes fs-dialog-pop {
+  from {
+    opacity: 0;
+    scale: 0.965;
+    translate: 0 12px;
+  }
+}
+
+@keyframes fs-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+dialog.dialog[open] {
+  animation: fs-dialog-pop 220ms cubic-bezier(0.2, 0.9, 0.3, 1.12);
 }
 
 .dialog[data-standalone="true"] {
@@ -49,7 +81,9 @@ dialog.dialog:not([open]) {
 }
 
 .dialog::backdrop {
-  background: rgb(0 0 0 / 44%);
+  /* Darker at the edges, so the page falls away around the dialog. */
+  background: radial-gradient(ellipse 75% 70% at 50% 50%, rgb(0 0 0 / 36%), rgb(0 0 0 / 60%));
+  animation: fs-backdrop-in 200ms ease;
   backdrop-filter: blur(10px) saturate(115%);
   -webkit-backdrop-filter: blur(10px) saturate(115%);
   transition: background 180ms ease;
@@ -825,7 +859,14 @@ dialog.dialog:not([open]) {
   line-height: 1.4;
 }
 
-.close {
+.pane-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.icon-button {
   appearance: none;
   width: 30px;
   height: 30px;
@@ -843,12 +884,17 @@ dialog.dialog:not([open]) {
     color 120ms ease;
 }
 
-.close:hover {
+.icon-button:hover:not(:disabled) {
   background: var(--fs-hover);
   color: var(--fs-text);
 }
 
-.close:focus-visible {
+.icon-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-button:focus-visible {
   outline: 2px solid var(--fs-accent);
   outline-offset: 1px;
 }
@@ -880,6 +926,11 @@ dialog.dialog:not([open]) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  dialog.dialog[open],
+  .dialog::backdrop {
+    animation: none;
+  }
+
   .dialog::backdrop,
   .nav-active-pill,
   .nav-active-pill[data-animate="true"],

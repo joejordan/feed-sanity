@@ -43,6 +43,17 @@ export function compileChromeUiCss(chrome: ThemeChromeConfig | undefined): strin
   return compileRibbonRule(chrome?.ribbon, '.dialog::before, .qp-root::before', 'absolute', 50);
 }
 
+/**
+ * The in-page dialog's depth shadows (`--fs-dialog-depth` in `options-dialog.css`),
+ * so a surface's own shadows add to them. The toolbar popup has none and keeps the
+ * plain drop shadow.
+ */
+const DIALOG_DEPTH = 'var(--fs-dialog-depth, 0 24px 60px var(--fs-shadow-2))';
+
+/** A surface's own shadows on the dialog and popup, kept on top of their depth shadows. */
+const surfaceShadowRule = (shadows: string): string =>
+  `.dialog, .qp-root { box-shadow: ${shadows}, ${DIALOG_DEPTH}; }`;
+
 /** Subtle matching surface finish polish inside Feed Sanity's own Shadow DOM UI. */
 export function compileUiSurfaceCss(
   palette: ThemePalette | null,
@@ -54,14 +65,18 @@ export function compileUiSurfaceCss(
   const accent = palette?.accent ?? '#3b82f6';
   const secondary = palette?.accentSecondary ?? palette?.danger ?? '#ec4899';
   if (effects.surface === 'neon') {
-    return `.dialog, .qp-root { box-shadow: 0 0 0 1px ${hexWithAlpha(accent, 0.45)}, 0 18px 48px ${hexWithAlpha(accent, 0.22)}; }`;
+    return surfaceShadowRule(
+      `0 0 0 1px ${hexWithAlpha(accent, 0.45)}, 0 18px 48px ${hexWithAlpha(accent, 0.22)}`,
+    );
   }
   if (effects.surface === 'gradient') {
     return `.pane, .qp-body { background-image: linear-gradient(160deg, ${hexWithAlpha(accent, 0.08)} 0%, transparent 45%, ${hexWithAlpha(secondary, 0.06)} 100%); }`;
   }
   if (effects.surface === 'moonlit') {
     const text = palette?.text ?? '#f8fafc';
-    return `.dialog, .qp-root { box-shadow: inset 0 1px 0 0 ${hexWithAlpha(text, 0.1)}, 0 26px 54px -22px ${hexWithAlpha(accent, 0.4)}, 0 24px 60px var(--fs-shadow-2); }`;
+    return surfaceShadowRule(
+      `inset 0 1px 0 0 ${hexWithAlpha(text, 0.1)}, 0 26px 54px -22px ${hexWithAlpha(accent, 0.4)}`,
+    );
   }
   if (effects.surface === 'dappled') {
     const sun = palette?.accentSecondary ?? SUNLIGHT[palette?.colorScheme ?? 'dark'];
@@ -73,7 +88,9 @@ export function compileUiSurfaceCss(
     const sun = palette?.accentSecondary ?? SUNLIGHT[scheme];
     const aqua = mixHex(accent, SEA_GLASS_TINT[scheme], 0.42);
     return [
-      `.dialog, .qp-root { box-shadow: inset 0 1px 0 0 ${hexWithAlpha('#ffffff', isLight ? 0.7 : 0.16)}, inset 0 -1px 0 0 ${hexWithAlpha(aqua, 0.34)}, 0 24px 56px -18px ${hexWithAlpha(accent, isLight ? 0.24 : 0.38)}, 0 24px 60px var(--fs-shadow-2); }`,
+      surfaceShadowRule(
+        `inset 0 1px 0 0 ${hexWithAlpha('#ffffff', isLight ? 0.7 : 0.16)}, inset 0 -1px 0 0 ${hexWithAlpha(aqua, 0.34)}, 0 24px 56px -18px ${hexWithAlpha(accent, isLight ? 0.24 : 0.38)}`,
+      ),
       `.pane, .qp-body { background-image: radial-gradient(ellipse 46% 50% at 14% 0%, ${hexWithAlpha(aqua, 0.1)} 0%, transparent 72%), radial-gradient(ellipse 36% 40% at 72% 4%, ${hexWithAlpha(sun, 0.07)} 0%, transparent 72%), radial-gradient(ellipse 48% 52% at 96% 100%, ${hexWithAlpha(accent, 0.06)} 0%, transparent 74%); }`,
     ].join('\n');
   }

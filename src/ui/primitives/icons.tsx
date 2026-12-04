@@ -15,6 +15,8 @@ export type UiIconName =
   | 'x'
   | 'sparkles'
   | 'externalLink'
+  | 'popOut'
+  | 'popIn'
   | 'grip'
   | 'refresh'
   | 'sun'
@@ -29,6 +31,11 @@ export type UiIconName =
   | 'layoutGrid'
   | 'list'
   | 'barChart';
+
+/** Draws a 256-unit Phosphor icon in this set's 24-unit box. */
+const PHOSPHOR_SCALE = `scale(${24 / 256})`;
+/** This set's 1.8 stroke, in Phosphor's 256 units (their own is 16). */
+const PHOSPHOR_STROKE = (1.8 * 256) / 24;
 
 export interface UiIconProps {
   readonly name: UiIconName;
@@ -118,6 +125,25 @@ export function UiIcon({ name, size = 15, className }: UiIconProps) {
           <polyline points="15 3 21 3 21 9" />
           <line x1="10" y1="14" x2="21" y2="3" />
         </>
+      )}
+      {/*
+        Phosphor Icons' arrow-square-out and arrow-square-in (regular), copied from their
+        256-unit sources and scaled to 24 units. The stroke matches this set's 1.8.
+        Copyright (c) 2023 Phosphor Icons, MIT License: see public/THIRD_PARTY_NOTICES.txt.
+      */}
+      {name === 'popOut' && (
+        <g transform={PHOSPHOR_SCALE} strokeWidth={PHOSPHOR_STROKE}>
+          <polyline points="216 104 215.99 40.01 152 40" />
+          <line x1="136" y1="120" x2="216" y2="40" />
+          <path d="M184,136v72a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V80a8,8,0,0,1,8-8h72" />
+        </g>
+      )}
+      {name === 'popIn' && (
+        <g transform={PHOSPHOR_SCALE} strokeWidth={PHOSPHOR_STROKE}>
+          <polyline points="120 200 119.99 136.01 56 136" />
+          <line x1="40" y1="216" x2="120" y2="136" />
+          <path d="M160,184h48a8,8,0,0,0,8-8V48a8,8,0,0,0-8-8H80a8,8,0,0,0-8,8V96" />
+        </g>
       )}
       {name === 'grip' && (
         <>

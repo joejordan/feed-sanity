@@ -5,12 +5,17 @@ import { createLogger } from '../core/log';
 import { fetchThemeTextFromUrl } from '../core/theming/url-import';
 import { attachExistingTabs, attachTabListener } from '../platform/auto-attach';
 import { badgeListener } from '../platform/badge';
-import { PING_RUNTIME, parseFetchThemeUrlMessage } from '../platform/messages';
+import {
+  PING_RUNTIME,
+  parseFetchThemeUrlMessage,
+  parsePopOutOptionsMessage,
+} from '../platform/messages';
 import { syncOptionalSiteScripts } from '../platform/optional-sites';
 import {
   ensureSafariPageWorldScripts,
   safariPageWorldListener,
 } from '../platform/safari-page-world';
+import { openSettingsWindow } from '../platform/settings-window';
 import { SITE_SETTINGS_PATH, siteAccessListener } from '../platform/site-access';
 
 const BOOT_ATTACH_SESSION_KEY = 'feed-sanity/boot-attached';
@@ -48,6 +53,8 @@ export default defineBackground(() => {
     import.meta.env.BROWSER === 'firefox' ? badgeListener(action, null) : badgeListener(action);
   browser.runtime.onMessage.addListener(listener);
 
+  let popOutQueue: Promise<void> = Promise.resolve();
+
   // Liveness ping used by content scripts to authenticate cross-world teardown
   // events so untrusted host-page scripts cannot spoof instance replacement.
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -60,6 +67,20 @@ export default defineBackground(() => {
       void fetchThemeTextFromUrl(themeUrl).then(
         (result) => sendResponse(result),
         () => sendResponse({ ok: false, error: 'Could not fetch theme URL.' }),
+      );
+      return true;
+    }
+    // Content scripts can't open windows, so the dialog's pop-out asks here. Requests
+    // run one at a time, so two at once find the first one's window, not open two.
+    const popOut = parsePopOutOptionsMessage(message);
+    if (popOut && sender.id === browser.runtime.id) {
+      const opened = popOutQueue.then(() =>
+        openSettingsWindow({ ...popOut, tabId: sender.tab?.id }),
+      );
+      popOutQueue = opened.catch(() => undefined);
+      void opened.then(
+        () => sendResponse({ ok: true }),
+        () => sendResponse({ ok: false }),
       );
       return true;
     }
