@@ -37,6 +37,15 @@ const mountedStyles = new Map<HTMLStyleElement, MountedEntry>();
 /** Per-document scheme watchers active only while at least one shadow root is mounted in that document. */
 const docWatchers = new Map<Document, () => void>();
 
+interface PendingBrandSync {
+  readonly cancel: () => void;
+  /** True once `rAF` has run and we are only waiting for the post-paint macrotask. */
+  inPostPaintGap: boolean;
+}
+
+/** Per-document coalesced post-paint brand-scheme sync handles. */
+const pendingBrandSyncs = new Map<Document, PendingBrandSync>();
+
 const buildShadowCss = (extraCss: string): string =>
   [theme, siteThemeCss, extraCss, userThemeCss].filter(Boolean).join('\n');
 
@@ -70,8 +79,7 @@ function detectShadowUiScheme(host: HTMLElement): 'dark' | 'light' | null {
   return null;
 }
 
-function syncBrandScheme(host: HTMLElement): void {
-  const scheme = detectShadowUiScheme(host);
+function applyBrandScheme(host: HTMLElement, scheme: 'dark' | 'light' | null): void {
   if (scheme === null) {
     if (host.hasAttribute(BRAND_SCHEME_ATTR)) {
       host.removeAttribute(BRAND_SCHEME_ATTR);
@@ -84,19 +92,118 @@ function syncBrandScheme(host: HTMLElement): void {
 }
 
 function syncDocumentBrandSchemes(doc: Document): void {
-  let hasMountedInDoc = false;
+  const touchedDocs = new Set<Document>();
+  const connectedHosts: HTMLElement[] = [];
   for (const [style, entry] of mountedStyles) {
     if (!style.isConnected) {
       mountedStyles.delete(style);
+      touchedDocs.add(entry.host.ownerDocument);
       continue;
     }
     if (entry.host.ownerDocument === doc) {
-      hasMountedInDoc = true;
-      syncBrandScheme(entry.host);
+      connectedHosts.push(entry.host);
     }
   }
-  if (!hasMountedInDoc) {
-    releaseDocumentWatcher(doc);
+  if (connectedHosts.length === 0) {
+    touchedDocs.add(doc);
+  } else {
+    // Batch reads separately from attribute writes to avoid interleaved style recalcs.
+    const nextSchemes = connectedHosts.map((host) => [host, detectShadowUiScheme(host)] as const);
+    for (const [host, scheme] of nextSchemes) {
+      applyBrandScheme(host, scheme);
+    }
+  }
+  for (const touched of touchedDocs) {
+    releaseDocumentWatcher(touched);
+  }
+}
+
+function cancelPendingBrandSync(doc: Document): void {
+  const pending = pendingBrandSyncs.get(doc);
+  if (pending) {
+    pendingBrandSyncs.delete(doc);
+    pending.cancel();
+  }
+}
+
+/**
+ * Schedules a coalesced post-paint read of `--fs-background` / `--fs-surface`
+ * for all mounted shadow hosts in `doc`.
+ *
+ * Calling `getComputedStyle(host).getPropertyValue(...)` synchronously from an
+ * isolated-world content script during initial load or DOM mutations forces
+ * Blink to recalculate dirty host-page styles under the extension's world,
+ * causing `cross-world-for-csp` preload mismatch warnings for page CSS images.
+ * Waiting until `DOMContentLoaded` and reading in the macrotask after the
+ * browser's own `rAF` -> Style/Layout/Paint cycle ensures styles are already
+ * clean and page resources are fetched in the main world.
+ */
+function scheduleBrandSchemeSync(doc: Document): void {
+  const existing = pendingBrandSyncs.get(doc);
+  if (existing) {
+    if (!existing.inPostPaintGap) {
+      return;
+    }
+    // Styles were dirtied again after `rAF` fired; re-arm for the next paint.
+    cancelPendingBrandSync(doc);
+  }
+
+  let rafId: number | undefined;
+  let rafView: typeof globalThis | Window | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  let onDomReady: (() => void) | undefined;
+
+  const entry: PendingBrandSync = {
+    inPostPaintGap: false,
+    cancel: () => {
+      if (onDomReady) {
+        doc.removeEventListener('DOMContentLoaded', onDomReady);
+        onDomReady = undefined;
+      }
+      if (rafId !== undefined) {
+        rafView?.cancelAnimationFrame?.(rafId);
+        rafId = undefined;
+        rafView = undefined;
+      }
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+        timerId = undefined;
+      }
+    },
+  };
+
+  const flush = (): void => {
+    timerId = undefined;
+    if (pendingBrandSyncs.get(doc) === entry) {
+      pendingBrandSyncs.delete(doc);
+    }
+    syncDocumentBrandSchemes(doc);
+  };
+
+  const scheduleAfterPaint = (): void => {
+    const view = doc.defaultView ?? globalThis;
+    if (typeof view.requestAnimationFrame === 'function') {
+      rafView = view;
+      rafId = view.requestAnimationFrame(() => {
+        rafId = undefined;
+        rafView = undefined;
+        entry.inPostPaintGap = true;
+        timerId = setTimeout(flush, 0);
+      });
+    } else {
+      timerId = setTimeout(flush, 0);
+    }
+  };
+
+  pendingBrandSyncs.set(doc, entry);
+  if (doc.readyState === 'loading') {
+    onDomReady = (): void => {
+      onDomReady = undefined;
+      scheduleAfterPaint();
+    };
+    doc.addEventListener('DOMContentLoaded', onDomReady, { once: true });
+  } else {
+    scheduleAfterPaint();
   }
 }
 
@@ -107,7 +214,7 @@ function ensureDocumentWatcher(doc: Document): void {
   const cleanups: Array<() => void> = [];
   const rootEl = doc.documentElement;
   if (rootEl && typeof MutationObserver === 'function') {
-    const observer = new MutationObserver(() => syncDocumentBrandSchemes(doc));
+    const observer = new MutationObserver(() => scheduleBrandSchemeSync(doc));
     observer.observe(rootEl, { attributes: true, attributeFilter: ROOT_SCHEME_ATTRS });
     cleanups.push(() => observer.disconnect());
   }
@@ -115,7 +222,7 @@ function ensureDocumentWatcher(doc: Document): void {
   const media =
     typeof view.matchMedia === 'function' ? view.matchMedia('(prefers-color-scheme: dark)') : null;
   if (media && typeof media.addEventListener === 'function') {
-    const onChange = (): void => syncDocumentBrandSchemes(doc);
+    const onChange = (): void => scheduleBrandSchemeSync(doc);
     media.addEventListener('change', onChange);
     cleanups.push(() => media.removeEventListener('change', onChange));
   }
@@ -132,6 +239,7 @@ function releaseDocumentWatcher(doc: Document): void {
       return;
     }
   }
+  cancelPendingBrandSync(doc);
   const stop = docWatchers.get(doc);
   if (stop) {
     docWatchers.delete(doc);
@@ -141,7 +249,7 @@ function releaseDocumentWatcher(doc: Document): void {
 
 const refreshMountedStyles = (): void => {
   const touchedDocs = new Set<Document>();
-  const connectedHosts: HTMLElement[] = [];
+  const activeDocs = new Set<Document>();
   for (const [style, entry] of mountedStyles) {
     if (!style.isConnected) {
       mountedStyles.delete(style);
@@ -149,16 +257,10 @@ const refreshMountedStyles = (): void => {
       continue;
     }
     style.textContent = buildShadowCss(entry.extraCss);
-    connectedHosts.push(entry.host);
+    activeDocs.add(entry.host.ownerDocument);
   }
-  // Batch reads separately from style textContent writes to avoid interleaved style recalcs.
-  const nextSchemes = connectedHosts.map((host) => [host, detectShadowUiScheme(host)] as const);
-  for (const [host, scheme] of nextSchemes) {
-    if (scheme) {
-      host.setAttribute(BRAND_SCHEME_ATTR, scheme);
-    } else {
-      host.removeAttribute(BRAND_SCHEME_ATTR);
-    }
+  for (const doc of activeDocs) {
+    scheduleBrandSchemeSync(doc);
   }
   for (const doc of touchedDocs) {
     releaseDocumentWatcher(doc);
@@ -247,8 +349,8 @@ export function renderInShadow(host: HTMLElement, ui: ReactNode, css = ''): () =
   mountedStyles.set(style, { host, extraCss: css });
   const container = document.createElement('div');
   shadow.append(style, container);
-  syncBrandScheme(host);
   ensureDocumentWatcher(host.ownerDocument);
+  scheduleBrandSchemeSync(host.ownerDocument);
   const root = createRoot(container);
   root.render(ui);
   return () => {

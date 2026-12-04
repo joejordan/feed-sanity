@@ -510,6 +510,64 @@ describe('SiteRegistry, capabilities, and startSite', () => {
     await vi.waitFor(() => expect(events).toEqual(['start', 'stop']));
   });
 
+  it('completes every teardown step on replacement even if a store unsubscribe throws', async () => {
+    const tornDown: string[] = [];
+    const backing = inMemoryStore();
+    const throwingStore: Store = {
+      get: (key) => backing.get(key),
+      set: (key, value) => backing.set(key, value),
+      onChange(key, listener) {
+        const stop = backing.onChange(key, listener);
+        return () => {
+          tornDown.push(`unsubscribe:${key}`);
+          stop?.();
+          throw new TypeError("Cannot read properties of undefined (reading 'onChanged')");
+        };
+      },
+    };
+    const site: SiteAdapter<Record<string, never>> = {
+      id: 'facebook',
+      displayName: 'Facebook',
+      matchesHost: () => true,
+      themeCss: '',
+      accountId: () => 'u1',
+      scrubPii: scrubCommonPii,
+      createPage: () => () => ({}),
+      features: [
+        defineFeature({
+          id: 'resilient_dispose_feature',
+          options: {},
+          setup({ data, scope }) {
+            void data.value('items', () => []);
+            scope.add(() => tornDown.push('feature:stop'));
+          },
+        }),
+      ],
+      createPanels: () => [],
+    };
+
+    await startSite(site, {
+      build: 'test',
+      store: throwingStore,
+      setBadge: () => undefined,
+      stopBadge: () => tornDown.push('badge:stop'),
+      onOpenOptions: () => () => tornDown.push('options-listener:stop'),
+      isContextInvalidated: () => true,
+      installPageWorld: () => Promise.resolve(),
+    });
+
+    // Replacement must not throw and must still dispose options, saved data, and site settings.
+    expect(() =>
+      document.dispatchEvent(new CustomEvent(SITE_INSTANCE_REPLACE_EVENT, { detail: 'next-ext' })),
+    ).not.toThrow();
+    expect(tornDown).toContain('options-listener:stop');
+    expect(tornDown).toContain('badge:stop');
+    expect(tornDown).toContain('feature:stop');
+    expect(tornDown).toContain('unsubscribe:v2/facebook/u1/options');
+    expect(tornDown).toContain('unsubscribe:v2/facebook/u1/items');
+    expect(tornDown).toContain(`unsubscribe:${SITES_STORAGE_KEY}`);
+  });
+
   it('disarms a stale MAIN-world hint with keepRemoteAlive and still activates live when re-enabled without reload', async () => {
     const toggleCalls: boolean[] = [];
     const server = servePageWorld({}, { 'reddit-active': (enabled) => toggleCalls.push(enabled) });

@@ -78,19 +78,28 @@ describe('mount', () => {
     expect(writes).toBe(3);
   });
 
-  it('syncs data-fs-brand-scheme from the host surface background and updates on root class flips', async () => {
-    let surfaceBg = '#ffffff';
-    const computedSpy = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation(
+  function mockComputedBg(readBg: () => string) {
+    return vi.spyOn(globalThis, 'getComputedStyle').mockImplementation(
       () =>
         ({
-          getPropertyValue: (name: string) => (name === '--fs-background' ? surfaceBg : ''),
+          getPropertyValue: (name: string) => (name === '--fs-background' ? readBg() : ''),
         }) as CSSStyleDeclaration,
     );
+  }
+
+  it('syncs data-fs-brand-scheme after paint without forcing synchronous getComputedStyle on mount or theme switches', async () => {
+    let surfaceBg = '#ffffff';
+    const computedSpy = mockComputedBg(() => surfaceBg);
 
     try {
       const shadow = show();
       const host = shadow.host as HTMLElement;
-      expect(host.getAttribute('data-fs-brand-scheme')).toBe('light');
+      // Must not force synchronous style recalc during mount.
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => {
+        expect(host.getAttribute('data-fs-brand-scheme')).toBe('light');
+      });
 
       // Flip host appearance (e.g. Facebook toggles `.__fb-dark-mode` on `<html>`).
       surfaceBg = '#242526';
@@ -99,18 +108,126 @@ describe('mount', () => {
         expect(host.getAttribute('data-fs-brand-scheme')).toBe('dark');
       });
 
-      // Switching to a light user theme updates the attribute synchronously.
+      // Switching to a light user theme defers the computed-style read until after paint.
+      computedSpy.mockClear();
       surfaceBg = '#f4efe6';
       setUserThemeCss(':host { --fs-background: #f4efe6; }');
-      expect(host.getAttribute('data-fs-brand-scheme')).toBe('light');
+      expect(computedSpy).not.toHaveBeenCalled();
+      await vi.waitFor(() => {
+        expect(host.getAttribute('data-fs-brand-scheme')).toBe('light');
+      });
 
       // Unresolved computed values clear the attribute so CSS fallbacks take over.
       surfaceBg = '';
       setUserThemeCss(':host { --fs-background: var(--unresolved); }');
-      expect(host.hasAttribute('data-fs-brand-scheme')).toBe(false);
+      await vi.waitFor(() => {
+        expect(host.hasAttribute('data-fs-brand-scheme')).toBe(false);
+      });
     } finally {
       document.documentElement.classList.remove('__fb-dark-mode');
       computedSpy.mockRestore();
+    }
+  });
+
+  it('waits for DOMContentLoaded before reading computed styles when mounted while document is loading', async () => {
+    const readyStateDesc = Object.getOwnPropertyDescriptor(document, 'readyState');
+    const computedSpy = mockComputedBg(() => '#18191a');
+    Object.defineProperty(document, 'readyState', {
+      configurable: true,
+      get: () => 'loading',
+    });
+
+    try {
+      const shadow = show();
+      const host = shadow.host as HTMLElement;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(computedSpy).not.toHaveBeenCalled();
+      expect(host.hasAttribute('data-fs-brand-scheme')).toBe(false);
+
+      Object.defineProperty(document, 'readyState', {
+        configurable: true,
+        get: () => 'interactive',
+      });
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+
+      await vi.waitFor(() => {
+        expect(host.getAttribute('data-fs-brand-scheme')).toBe('dark');
+      });
+    } finally {
+      if (readyStateDesc) {
+        Object.defineProperty(document, 'readyState', readyStateDesc);
+      } else {
+        Reflect.deleteProperty(document, 'readyState');
+      }
+      computedSpy.mockRestore();
+    }
+  });
+
+  it('cancels pending brand-scheme syncs when the last shadow host unmounts before paint', async () => {
+    const computedSpy = mockComputedBg(() => '#ffffff');
+
+    try {
+      show();
+      act(() => unmount?.());
+      unmount = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(computedSpy).not.toHaveBeenCalled();
+    } finally {
+      computedSpy.mockRestore();
+    }
+  });
+
+  it('re-arms for the next paint when styles change during the post-paint macrotask gap', () => {
+    vi.useFakeTimers();
+    let surfaceBg = '#ffffff';
+    const computedSpy = mockComputedBg(() => surfaceBg);
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
+      const index = rafQueue.findIndex((entry) => entry.id === id);
+      if (index !== -1) {
+        rafQueue.splice(index, 1);
+      }
+    });
+
+    try {
+      const shadow = show();
+      const host = shadow.host as HTMLElement;
+      expect(rafQueue).toHaveLength(1);
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // Run the first rAF: it must only queue the post-paint macrotask, not read computed style.
+      const firstFrame = rafQueue.shift()!;
+      firstFrame.cb(16);
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // Dirty styles during the post-paint macrotask gap: must cancel the queued timer and re-arm rAF.
+      surfaceBg = '#18191a';
+      setUserThemeCss(':host { --fs-background: #18191a; }');
+      expect(rafQueue).toHaveLength(1);
+
+      // Advancing timers before the second rAF must NOT run the cancelled first-frame macrotask.
+      vi.advanceTimersByTime(10);
+      expect(computedSpy).not.toHaveBeenCalled();
+      expect(host.hasAttribute('data-fs-brand-scheme')).toBe(false);
+
+      // Run the second rAF and its post-paint macrotask: style read runs once with the latest value.
+      const secondFrame = rafQueue.shift()!;
+      secondFrame.cb(32);
+      expect(computedSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(0);
+      expect(computedSpy).toHaveBeenCalledTimes(1);
+      expect(host.getAttribute('data-fs-brand-scheme')).toBe('dark');
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      computedSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { isContextInvalidatedError } from '../core/log';
 import { DEFAULT_THEME_DOCUMENT, findThemePreset, presetToThemeDocument } from '../core/theming';
 import { BADGE_DELAY_MS, buildName, extensionPlatform } from './extension';
+import { extensionStore } from './extension-store';
 import {
   badgeMessage,
   fetchThemeUrlMessage,
@@ -319,5 +321,144 @@ describe('extensionPlatform', () => {
     ).toEqual({});
     expect(parseNavigateOptionsMessage({ type: 'other', siteId: 'x' })).toBeNull();
     expect(parseNavigateOptionsMessage(null)).toBeNull();
+  });
+
+  it('tolerates missing or invalidated browser.storage and browser.runtime namespaces during subscribe and teardown', async () => {
+    vi.spyOn(browser.runtime.onConnect, 'addListener').mockImplementation(() => undefined);
+    const originalStorage = Object.getOwnPropertyDescriptor(browser, 'storage');
+    const originalRuntime = Object.getOwnPropertyDescriptor(browser, 'runtime');
+    try {
+      const stopStorage = extensionStore.onChange('k', vi.fn());
+      const stopOptions = extensionPlatform.onOpenOptions(vi.fn());
+      const stopPopup = extensionPlatform.onPopupStateRequest?.(async () => ({
+        siteId: 'facebook',
+        displayName: 'Facebook',
+        storagePrefix: 'facebook/u1',
+        enabled: true,
+        hiddenCount: 0,
+      }));
+      const stopPreview = extensionPlatform.onThemePreview?.(vi.fn());
+
+      // Simulate Chrome invalidating the content script context on extension reload.
+      Object.defineProperty(browser, 'storage', {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(browser, 'runtime', {
+        configurable: true,
+        value: undefined,
+      });
+
+      // Teardown and fresh subscriptions must not throw `Cannot read properties of undefined`.
+      expect(() => stopStorage?.()).not.toThrow();
+      expect(() => stopOptions?.()).not.toThrow();
+      expect(() => stopPopup?.()).not.toThrow();
+      expect(() => stopPreview?.()).not.toThrow();
+      expect(() => extensionStore.onChange('k', vi.fn())?.()).not.toThrow();
+      expect(() => extensionPlatform.onOpenOptions(vi.fn())?.()).not.toThrow();
+      expect(extensionPlatform.isContextInvalidated?.()).toBe(true);
+
+      // Storage reads/writes reject with a recognized context-invalidation error.
+      const getErr = await extensionStore.get('k').catch((err: unknown) => err);
+      const getManyErr = await extensionStore.getMany?.(['k']).catch((err: unknown) => err);
+      const setErr = await extensionStore.set('k', 1).catch((err: unknown) => err);
+      expect(isContextInvalidatedError(getErr)).toBe(true);
+      expect(isContextInvalidatedError(getManyErr)).toBe(true);
+      expect(isContextInvalidatedError(setErr)).toBe(true);
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(browser, 'storage', originalStorage);
+      }
+      if (originalRuntime) {
+        Object.defineProperty(browser, 'runtime', originalRuntime);
+      }
+    }
+  });
+
+  it('swallows Extension context invalidated errors on listener teardown but rethrows unexpected live errors', () => {
+    const addSpy = vi.spyOn(browser.storage.onChanged, 'addListener');
+    const removeSpy = vi.spyOn(browser.storage.onChanged, 'removeListener');
+
+    removeSpy.mockImplementationOnce(() => {
+      throw new Error('Extension context invalidated.');
+    });
+    const stopInvalidated = extensionStore.onChange('k', vi.fn());
+    expect(() => stopInvalidated?.()).not.toThrow();
+
+    addSpy.mockImplementationOnce(() => {
+      throw new Error('Extension context invalidated.');
+    });
+    expect(() => extensionStore.onChange('k', vi.fn())).not.toThrow();
+
+    // While the extension runtime is alive, unrelated errors must still surface.
+    const liveError = new Error('Unexpected listener failure');
+    addSpy.mockImplementationOnce(() => {
+      throw liveError;
+    });
+    expect(() => extensionStore.onChange('k', vi.fn())).toThrow(liveError);
+
+    removeSpy.mockImplementationOnce(() => {
+      throw liveError;
+    });
+    const stopLive = extensionStore.onChange('k', vi.fn());
+    expect(() => stopLive?.()).toThrow(liveError);
+  });
+
+  it('normalizes throwing browser.storage and browser.runtime getters on invalidation and rethrows unrelated live getter errors', async () => {
+    const originalStorage = Object.getOwnPropertyDescriptor(browser, 'storage');
+    const originalRuntime = Object.getOwnPropertyDescriptor(browser, 'runtime');
+    try {
+      // Throwing runtime + storage getters when the extension context is invalidated.
+      const getterCause = new Error('Storage getter unavailable');
+      Object.defineProperty(browser, 'runtime', {
+        configurable: true,
+        get() {
+          throw new Error('Runtime getter unavailable');
+        },
+      });
+      Object.defineProperty(browser, 'storage', {
+        configurable: true,
+        get() {
+          throw getterCause;
+        },
+      });
+
+      expect(extensionPlatform.isContextInvalidated?.()).toBe(true);
+      expect(() => extensionStore.onChange('k', vi.fn())?.()).not.toThrow();
+      expect(() => extensionPlatform.onOpenOptions(vi.fn())?.()).not.toThrow();
+
+      for (const promise of [
+        extensionStore.get('k'),
+        extensionStore.getMany?.(['k']) ?? Promise.resolve(),
+        extensionStore.set('k', 1),
+      ]) {
+        const err = await promise.catch((caught: unknown) => caught);
+        expect(isContextInvalidatedError(err)).toBe(true);
+        expect((err as Error).cause).toBe(getterCause);
+      }
+
+      // Restore live runtime: an unrelated throwing browser.storage getter must surface as-is.
+      if (originalRuntime) {
+        Object.defineProperty(browser, 'runtime', originalRuntime);
+      }
+      const unexpectedGetterError = new Error('Unexpected storage getter failure');
+      Object.defineProperty(browser, 'storage', {
+        configurable: true,
+        get() {
+          throw unexpectedGetterError;
+        },
+      });
+
+      await expect(extensionStore.get('k')).rejects.toBe(unexpectedGetterError);
+      await expect(extensionStore.getMany?.(['k'])).rejects.toBe(unexpectedGetterError);
+      await expect(extensionStore.set('k', 1)).rejects.toBe(unexpectedGetterError);
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(browser, 'storage', originalStorage);
+      }
+      if (originalRuntime) {
+        Object.defineProperty(browser, 'runtime', originalRuntime);
+      }
+    }
   });
 });

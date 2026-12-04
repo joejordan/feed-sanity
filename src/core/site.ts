@@ -251,10 +251,20 @@ export async function startSite<P, F extends PageFactory<P>>(
 
   let disposed = false;
   const cleanups: Array<() => void> = [];
+  const runSafeCleanup = (fn: (() => void) | undefined): void => {
+    if (!fn) {
+      return;
+    }
+    try {
+      fn();
+    } catch {
+      // Ignore teardown errors so every remaining resource still disposes cleanly.
+    }
+  };
   const registerCleanup = (fn: (() => void) | void): void => {
     if (typeof fn === 'function') {
       if (disposed) {
-        fn();
+        runSafeCleanup(fn);
       } else {
         cleanups.push(fn);
       }
@@ -363,31 +373,31 @@ export async function startSite<P, F extends PageFactory<P>>(
     disposed = true;
     active = false;
     generation++;
-    stopScrollTelemetry?.();
+    const activeStopScrollTelemetry = stopScrollTelemetry;
     stopScrollTelemetry = undefined;
+    runSafeCleanup(activeStopScrollTelemetry);
     for (const cleanup of cleanups.splice(0)) {
-      try {
-        cleanup();
-      } catch {
-        // Ignore teardown errors.
-      }
+      runSafeCleanup(cleanup);
     }
-    platform.stopBadge?.();
-    closeOptionsDialog();
+    runSafeCleanup(() => platform.stopBadge?.());
+    runSafeCleanup(() => closeOptionsDialog());
     if (runtime) {
-      runtime.runner.stop();
-      runtime.theme?.dispose();
-      runtime.env.dispose();
-      runtime.options.dispose();
-      runtime.data.dispose();
-      runtime.nerdStats.dispose();
+      const activeRuntime = runtime;
       runtime = undefined;
+      runSafeCleanup(() => activeRuntime.runner.stop());
+      runSafeCleanup(() => activeRuntime.theme?.dispose());
+      runSafeCleanup(() => activeRuntime.env.dispose());
+      runSafeCleanup(() => activeRuntime.options.dispose());
+      runSafeCleanup(() => activeRuntime.data.dispose());
+      runSafeCleanup(() => activeRuntime.nerdStats.dispose());
     }
-    siteSettings?.dispose?.();
+    const activeSiteSettings = siteSettings;
     siteSettings = undefined;
-    themeLibrary?.dispose();
+    runSafeCleanup(() => activeSiteSettings?.dispose?.());
+    const activeThemeLibrary = themeLibrary;
     themeLibrary = undefined;
-    preloadedStore?.clear();
+    runSafeCleanup(() => activeThemeLibrary?.dispose());
+    runSafeCleanup(() => preloadedStore?.clear());
   };
 
   if (typeof document !== 'undefined') {

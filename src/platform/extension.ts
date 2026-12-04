@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import type { Badge, Platform } from '../core/platform';
-import { extensionStore } from './extension-store';
+import { extensionStore, isExtensionContextAlive, subscribeBrowserEvent } from './extension-store';
 import {
   badgeMessage,
   badgeVisualKey,
@@ -102,8 +102,7 @@ export const extensionPlatform: Platform = {
         listener(parsed.section);
       }
     };
-    browser.runtime.onMessage.addListener(onMessage);
-    return () => browser.runtime.onMessage.removeListener(onMessage);
+    return subscribeBrowserEvent(() => browser.runtime?.onMessage, onMessage);
   },
   onPopupStateRequest(handler) {
     const onMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (
@@ -120,8 +119,7 @@ export const extensionPlatform: Platform = {
       );
       return true;
     };
-    browser.runtime.onMessage.addListener(onMessage);
-    return () => browser.runtime.onMessage.removeListener(onMessage);
+    return subscribeBrowserEvent(() => browser.runtime?.onMessage, onMessage);
   },
   onThemePreview(listener) {
     const onConnect: Parameters<typeof browser.runtime.onConnect.addListener>[0] = (port) => {
@@ -149,8 +147,7 @@ export const extensionPlatform: Platform = {
       });
       port.onDisconnect.addListener(clearPreview);
     };
-    browser.runtime.onConnect.addListener(onConnect);
-    return () => browser.runtime.onConnect.removeListener(onConnect);
+    return subscribeBrowserEvent(() => browser.runtime?.onConnect, onConnect);
   },
   setBadge(badge) {
     if (!pageShowListener) {
@@ -182,7 +179,7 @@ export const extensionPlatform: Platform = {
     }
   },
   isContextInvalidated() {
-    if (!browser.runtime?.id) {
+    if (!isExtensionContextAlive()) {
       return true;
     }
     return Promise.resolve()
