@@ -97,6 +97,7 @@ export function createThreadFiltersFeature<P extends CapablePage>(
         },
         fallbackFields: fallbackRowFields,
         classifyHidden: (row) => (row.isAd === true ? 'ad' : 'custom'),
+        persistAcrossUnmount: false,
       });
 
       options.watch(adsKey, (val) => {

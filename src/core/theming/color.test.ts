@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  accentHoverColor,
   classifyBrandMatch,
   compositeOver,
   hasChromaticShadowColor,
@@ -329,5 +330,14 @@ describe('core/theming/color', () => {
     document.body.innerHTML = '<shreddit-app class="theme-dim"></shreddit-app>';
     expect(detectConfirmedHostColorScheme(document, [':root', 'shreddit-app'])).toBe('dark');
     document.body.innerHTML = '';
+  });
+
+  it('computes perceptible accentHoverColor shifts across light, dark mid-tone, and dark pastel accents', () => {
+    // Light theme always darkens toward black.
+    expect(accentHoverColor('#b45309', 'light', 0.14)).toBe(mixHex('#b45309', '#000000', 0.14));
+    // Dark theme mid-tone accent (L < 0.72) lightens toward white.
+    expect(accentHoverColor('#5448ee', 'dark', 0.14)).toBe(mixHex('#5448ee', '#ffffff', 0.14));
+    // Dark theme bright pastel accent (L >= 0.72) darkens toward black instead of washing out.
+    expect(accentHoverColor('#cba6f7', 'dark', 0.14)).toBe(mixHex('#cba6f7', '#000000', 0.14));
   });
 });

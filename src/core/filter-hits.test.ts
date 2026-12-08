@@ -57,6 +57,29 @@ describe('FilterHitTracker', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it('batches forgetItems into a single notification and isolates unrelated items', () => {
+    const tracker = new FilterHitTracker();
+    const f1 = rule('crypto');
+    const a = {};
+    const b = {};
+    const keep = {};
+    tracker.setItemMatches(a, [f1]);
+    tracker.setItemMatches(b, [f1]);
+    tracker.setItemMatches(keep, [f1]);
+    expect(tracker.countFor(f1)).toBe(3);
+
+    const listener = vi.fn();
+    const stop = tracker.onChange(listener);
+    tracker.forgetItems([]);
+    tracker.forgetItems([{}]);
+    expect(listener).not.toHaveBeenCalled();
+
+    tracker.forgetItems([a, b]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(tracker.countFor(f1)).toBe(1);
+    stop();
+  });
+
   it('returns an isolated tracker per data host via WeakMap', () => {
     const dataA = {};
     const dataB = {};

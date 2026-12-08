@@ -175,7 +175,7 @@ function mountReplyFilterBar(
 function updateReplyFilterBar(
   bar: ReplyFilterBar,
   state: {
-    readonly hiddenReasons: ReadonlyMap<HTMLElement, HideReason>;
+    readonly hiddenReasons: ReadonlyMap<string | HTMLElement, HideReason>;
     readonly hasHideRule: boolean;
     readonly revealAllActive: boolean;
     readonly shields: ContentShieldState;
@@ -287,8 +287,39 @@ export default defineTruthSocialFeature({
     let revealAllActive = false;
     let lastRoutePath = location.pathname;
 
-    const hiddenReasons = new Map<HTMLElement, HideReason>();
+    const hiddenReasons = new Map<string | HTMLElement, HideReason>();
+    let shieldHiddenCount = 0;
     const seenReplies = new Set<HTMLElement>();
+
+    const setHiddenReason = (key: string | HTMLElement, reason: HideReason): void => {
+      const prev = hiddenReasons.get(key);
+      if (prev === reason) {
+        return;
+      }
+      if (prev !== undefined && prev !== 'custom') {
+        shieldHiddenCount--;
+      }
+      if (reason !== 'custom') {
+        shieldHiddenCount++;
+      }
+      hiddenReasons.set(key, reason);
+    };
+
+    const deleteHiddenReason = (key: string | HTMLElement): void => {
+      const prev = hiddenReasons.get(key);
+      if (prev === undefined) {
+        return;
+      }
+      if (prev !== 'custom') {
+        shieldHiddenCount--;
+      }
+      hiddenReasons.delete(key);
+    };
+
+    const clearHiddenReasons = (): void => {
+      hiddenReasons.clear();
+      shieldHiddenCount = 0;
+    };
     let barStyleStop: (() => void) | undefined;
     let bar: ReplyFilterBar | null = null;
     let uiFlushQueued = false;
@@ -300,16 +331,9 @@ export default defineTruthSocialFeature({
       hasActiveContentShields(effectiveShields()) || keywords.length > 0;
 
     const emitShieldCount = (): void => {
-      if (scope.disposed) {
-        return;
+      if (!scope.disposed) {
+        shieldTracker.setScopeCount('replies', shieldHiddenCount);
       }
-      let shieldCount = 0;
-      for (const reason of hiddenReasons.values()) {
-        if (reason !== 'custom') {
-          shieldCount++;
-        }
-      }
-      shieldTracker.setScopeCount('replies', shieldCount);
     };
 
     const removeBar = (): void => {
@@ -320,7 +344,7 @@ export default defineTruthSocialFeature({
     };
 
     scope.add(() => {
-      hiddenReasons.clear();
+      clearHiddenReasons();
       seenReplies.clear();
       removeBar();
       shieldTracker.clearScope('replies');
@@ -443,17 +467,23 @@ export default defineTruthSocialFeature({
       isPaused: () => revealAllActive,
       shouldBuiltInHide: classifyReplyHide,
       onEvaluated: (status, result) => {
+        const stableId = !result.ephemeral && status.id ? status.id : null;
+        const key: string | HTMLElement = stableId ?? status.statusElement;
+        if (stableId !== null) {
+          deleteHiddenReason(status.statusElement);
+        }
         if (result.customHidden) {
-          hiddenReasons.set(status.statusElement, 'custom');
+          setHiddenReason(key, 'custom');
         } else if (result.builtInReason === null) {
-          hiddenReasons.delete(status.statusElement);
+          deleteHiddenReason(key);
         } else {
-          hiddenReasons.set(status.statusElement, result.builtInReason);
+          setHiddenReason(key, result.builtInReason);
         }
       },
       onForgotten: (status) => {
-        hiddenReasons.delete(status.statusElement);
+        deleteHiddenReason(status.statusElement);
       },
+      onClearTally: clearHiddenReasons,
       onFlush: () => {
         emitShieldCount();
         scheduleBarFlush();

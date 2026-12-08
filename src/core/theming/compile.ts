@@ -11,6 +11,7 @@ import { compileBackdropRevealCss, compileSurfaceFinishCss } from '../theme-effe
 import { compileLayoutCss, compileMaterialCss, expandSemanticCss } from '../theme-engine/materials';
 import { splitSelectorList } from './adaptive-compiler';
 import {
+  accentHoverColor,
   hexToRgbTriplet,
   hexWithAlpha,
   normalizeHex,
@@ -285,8 +286,12 @@ function compilePrimaryCtaCss(palette: ThemePalette, mapping: SiteThemeMapping):
   if (!primaryCtas || primaryCtas.length === 0) {
     return '';
   }
+  const ctaHover = accentHoverColor(palette.accent, palette.colorScheme, 0.14);
+  const ctaActive = accentHoverColor(palette.accent, palette.colorScheme, 0.22);
   return [
     `${primaryCtas.join(',\n')} {\n  background-color: ${palette.accent} !important;\n  border-color: ${palette.accent} !important;\n  color: ${palette.accentText} !important;\n}`,
+    `${primaryCtas.map((sel) => `${sel}:hover:not(:disabled, [aria-disabled="true"])`).join(',\n')} {\n  background-color: ${ctaHover} !important;\n  border-color: ${ctaHover} !important;\n}`,
+    `${primaryCtas.map((sel) => `${sel}:active:not(:disabled, [aria-disabled="true"])`).join(',\n')} {\n  background-color: ${ctaActive} !important;\n  border-color: ${ctaActive} !important;\n}`,
     `${primaryCtas.map((sel) => `${sel} :is(div, span, svg)`).join(',\n')} {\n  color: ${palette.accentText} !important;\n}`,
   ].join('\n');
 }

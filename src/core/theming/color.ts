@@ -662,6 +662,25 @@ export function softBrandAccent(palette: ThemePalette): string {
   return mixHex(palette.accent, palette.surface, 0.5);
 }
 
+/**
+ * Computes a perceptible hover/active shade for an accent fill: darkens bright
+ * accents (and mid-tone accents on light themes, matching Tailwind `500 -> 600`),
+ * and brightens mid/dark accents on dark themes so interactive buttons always
+ * shift visibly without washing out.
+ */
+export function accentHoverColor(
+  accentHex: string,
+  scheme: ThemeColorScheme,
+  amount = 0.14,
+): string {
+  if (scheme !== 'dark') {
+    return mixHex(accentHex, '#000000', amount);
+  }
+  const parsed = parseCssColor(accentHex);
+  const lighten = parsed !== null && rgbToOklch(parsed).L < 0.72;
+  return mixHex(accentHex, lighten ? '#ffffff' : '#000000', amount);
+}
+
 /** Parses site-declared brand hex strings into OKLCH colors for brand-hue matching. */
 export function parseBrandColorsOklch(brandColors: readonly string[] | undefined): OklchColor[] {
   if (!brandColors || brandColors.length === 0) {

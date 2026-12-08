@@ -113,15 +113,17 @@ export default defineTruthSocialFeature({
     let keywords: string[] = [];
 
     let statusBadgeCount = 0;
-    const shieldHiddenPosts = new Set<HTMLElement>();
-    // Map each ad marker element to its Virtuoso/modal wrapper with ref-counting so
-    // recycled `[data-index]` wrappers evict cleanly when their inner ad slot unmounts.
+    const shieldHiddenPosts = new Set<string | HTMLElement>();
+    // Track Virtuoso GPT ad rows cumulatively by `data-index` on the current page
+    // so scrolling past ad slots never drops the hidden count; non-Virtuoso ad slots
+    // (top banners, interstitials) stay ref-counted while mounted.
+    const seenVirtuosoAdIndices = new Set<string>();
     const adNodeToWrapper = new Map<Element, HTMLElement>();
     const wrapperRefCounts = new Map<HTMLElement, number>();
     let adSlotScope: Scope | undefined;
 
     const emitBadge = (): void => {
-      badge(statusBadgeCount + wrapperRefCounts.size);
+      badge(statusBadgeCount + seenVirtuosoAdIndices.size + wrapperRefCounts.size);
     };
 
     const emitShieldCount = (): void => {
@@ -146,6 +148,15 @@ export default defineTruthSocialFeature({
                 return;
               }
               const virtuosoItem = el.closest<HTMLElement>(TS_VIRTUOSO_ITEM_SELECTOR);
+              const virtuosoIndex = virtuosoItem?.getAttribute('data-index');
+              if (virtuosoItem && virtuosoIndex) {
+                if (!seenVirtuosoAdIndices.has(virtuosoIndex)) {
+                  seenVirtuosoAdIndices.add(virtuosoIndex);
+                  statsRecorder.recordHidden(virtuosoItem, 'ad');
+                  emitBadge();
+                }
+                return;
+              }
               const interstitialModal = virtuosoItem
                 ? null
                 : el.closest<HTMLElement>(TS_INTERSTITIAL_AD_SELECTOR);
@@ -183,7 +194,16 @@ export default defineTruthSocialFeature({
             },
           }),
         );
+        adSlotScope.add(
+          page.env.watcher.onUrlChange(() => {
+            if (seenVirtuosoAdIndices.size > 0) {
+              seenVirtuosoAdIndices.clear();
+              emitBadge();
+            }
+          }),
+        );
         adSlotScope.add(() => {
+          seenVirtuosoAdIndices.clear();
           adNodeToWrapper.clear();
           wrapperRefCounts.clear();
           emitBadge();
@@ -233,14 +253,22 @@ export default defineTruthSocialFeature({
         keywords.length > 0,
       shouldBuiltInHide,
       onEvaluated: (status, result) => {
-        if (result.builtInReason === 'shield') {
-          shieldHiddenPosts.add(status.element);
-        } else {
+        const stableId = !result.ephemeral && status.id ? status.id : null;
+        const key: string | HTMLElement = stableId ?? status.element;
+        if (stableId !== null) {
           shieldHiddenPosts.delete(status.element);
+        }
+        if (result.builtInReason === 'shield') {
+          shieldHiddenPosts.add(key);
+        } else {
+          shieldHiddenPosts.delete(key);
         }
       },
       onForgotten: (status) => {
         shieldHiddenPosts.delete(status.element);
+      },
+      onClearTally: () => {
+        shieldHiddenPosts.clear();
       },
       onFlush: emitShieldCount,
       fallbackFields: (status) => status.readFields(),

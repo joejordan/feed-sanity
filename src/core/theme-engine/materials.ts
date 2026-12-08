@@ -1813,7 +1813,8 @@ export function compileMaterialCss(
   const cardTargets = [hostTrimLeafCards.join(',\n'), popupTargets]
     .filter((s) => s.length > 0)
     .join(',\n');
-  const ctaTargets = surfaces?.primaryCtas?.join(',\n') ?? '';
+  const ctaList = expandSelectors(surfaces?.primaryCtas);
+  const ctaTargets = ctaList.join(',\n');
   const columnTargets = surfaces?.columns?.join(',\n') ?? '';
   const searchTargets = surfaces?.searchContainers?.join(',\n') ?? '';
 
@@ -1916,8 +1917,20 @@ export function compileMaterialCss(
       '  display: none !important;',
     ]);
   }
-  if (material.primaryCta) {
+  if (material.primaryCta && ctaTargets) {
     pushSlotRule(blocks, ctaTargets, compileSlotDeclarations(material.primaryCta, ctx));
+    const hoverFilter = scheme === 'dark' ? 'brightness(1.1)' : 'brightness(0.92)';
+    const activeFilter = scheme === 'dark' ? 'brightness(0.95)' : 'brightness(0.85)';
+    pushSlotRule(
+      blocks,
+      ctaList.map((sel) => `${sel}:hover:not(:disabled, [aria-disabled="true"])`).join(',\n'),
+      [`  filter: ${hoverFilter} !important;`],
+    );
+    pushSlotRule(
+      blocks,
+      ctaList.map((sel) => `${sel}:active:not(:disabled, [aria-disabled="true"])`).join(',\n'),
+      [`  filter: ${activeFilter} !important;`],
+    );
   }
   if (material.columns) {
     pushSlotRule(blocks, columnTargets, compileSlotDeclarations(material.columns, ctx));

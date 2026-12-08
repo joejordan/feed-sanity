@@ -1,6 +1,12 @@
 import type { SiteThemeMapping, ThemePalette } from '../../core/theming';
 import { OWN_ATTR } from '../../core/surface';
-import { hexToRgbTriplet, hexWithAlpha, mixHex, TEXT_INPUT_SELECTOR } from '../../core/theming';
+import {
+  accentHoverColor,
+  hexToRgbTriplet,
+  hexWithAlpha,
+  mixHex,
+  TEXT_INPUT_SELECTOR,
+} from '../../core/theming';
 import {
   TS_ANNOUNCEMENT_SELECTOR,
   TS_QUOTED_STATUS_SELECTOR,
@@ -11,6 +17,7 @@ import {
 } from './selectors';
 
 const placeholderToneOf = (p: ThemePalette): string => mixHex(p.surfaceAlt, p.border, 0.6);
+const secondaryAccentOf = (p: ThemePalette): string => p.accentSecondary ?? p.accent;
 
 const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => string>> = {
   // Shadcn semantic tokens (identical semantic roles in both light and .dark modes)
@@ -22,7 +29,7 @@ const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => strin
   '--popover-foreground': (p) => p.text,
   '--primary': (p) => p.accent,
   '--primary-foreground': (p) => p.accentText,
-  '--secondary': (p) => p.accentSecondary ?? p.accent,
+  '--secondary': secondaryAccentOf,
   '--secondary-foreground': (p) => p.accentText,
   '--muted': (p) => p.surfaceAlt,
   '--muted-foreground': (p) => p.textMuted,
@@ -35,17 +42,25 @@ const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => strin
   '--destructive-foreground': () => '#ffffff',
   '--placeholder': placeholderToneOf,
 
-  // Brand & gradient palette tokens
+  // Brand & gradient palette tokens (full hover/active ladder so Tailwind v4 hover:* utilities work)
+  '--color-primary-50': (p) => hexWithAlpha(p.accent, 0.08),
   '--color-primary-100': (p) => hexWithAlpha(p.accent, 0.14),
   '--color-primary-200': (p) => hexWithAlpha(p.accent, 0.24),
   '--color-primary-400': (p) => p.accent,
   '--color-primary-500': (p) => p.accent,
-  '--color-primary-600': (p) => mixHex(p.accent, p.text, 0.12),
-  '--color-secondary-400': (p) => p.accentSecondary ?? p.accent,
-  '--color-secondary-500': (p) => p.accentSecondary ?? p.accent,
+  '--color-primary-600': (p) => accentHoverColor(p.accent, p.colorScheme, 0.14),
+  '--color-primary-700': (p) => accentHoverColor(p.accent, p.colorScheme, 0.22),
+  '--color-primary-800': (p) => hexWithAlpha(p.accent, 0.24),
+  '--color-primary-900': (p) => hexWithAlpha(p.accent, 0.16),
+  '--color-secondary-100': (p) => hexWithAlpha(secondaryAccentOf(p), 0.14),
+  '--color-secondary-200': (p) => hexWithAlpha(secondaryAccentOf(p), 0.24),
+  '--color-secondary-400': secondaryAccentOf,
+  '--color-secondary-500': secondaryAccentOf,
+  '--color-secondary-600': (p) => accentHoverColor(secondaryAccentOf(p), p.colorScheme, 0.14),
+  '--color-secondary-700': (p) => accentHoverColor(secondaryAccentOf(p), p.colorScheme, 0.22),
   '--color-accent-blue': (p) => p.accent,
   '--color-gradient-start': (p) => p.accent,
-  '--color-gradient-end': (p) => p.accentSecondary ?? p.accent,
+  '--color-gradient-end': secondaryAccentOf,
   '--tp-base': (p) => p.surface,
   '--tp-glow': (p) => p.accent,
 };
@@ -89,6 +104,8 @@ export const truthSocialThemeMapping: SiteThemeMapping = {
   colorVars: TRUTHSOCIAL_COLOR_VARS,
   extraCss: (p) => {
     const hoverTint = hexWithAlpha(p.text, 0.07);
+    const navHoverTint = hexWithAlpha(p.text, p.colorScheme === 'dark' ? 0.12 : 0.09);
+    const controlHoverBg = mixHex(p.surfaceAlt, p.text, 0.1);
     const frostedBg = hexWithAlpha(p.background, 0.9);
     const placeholderTone = placeholderToneOf(p);
     const popupShadow =
@@ -97,6 +114,9 @@ export const truthSocialThemeMapping: SiteThemeMapping = {
         : '0 8px 28px rgb(0 0 0 / 14%), 0 0 1px rgb(0 0 0 / 12%)';
     const crossPolarityRoot = p.colorScheme === 'light' ? 'html.dark' : 'html:not(.dark)';
     const whiteInkExclude = `:not(:where(.bg-primary-500, .bg-primary-500 *, .bg-secondary-500, .bg-secondary-500 *, .bg-danger-500, .bg-danger-500 *, ${TRUTHSOCIAL_MEDIA_EXCLUDE}))`;
+    const navInteractive =
+      ':is(a, button):not(:where([data-testid="submit"], .bg-primary-500, .bg-secondary-500, .bg-danger-500, :has(> img[alt="Logo"]), :disabled, [aria-disabled="true"])):is(:hover, :focus-visible)';
+    const neutralControlExclude = `:not(:where(.bg-primary-500, .bg-secondary-500, .bg-danger-500, ${TRUTHSOCIAL_MEDIA_EXCLUDE}, [role="switch"], [role="switch"] *, :disabled, [aria-disabled="true"]))`;
 
     return `
 /* === 1. Polarity-aware Tailwind v4 gray ladder so all 4 host×theme combinations stay WCAG-crisp === */
@@ -276,13 +296,18 @@ div.messages-trigger {
   box-shadow: inset 0 0 0 1px ${p.border} !important;
   color: ${p.text} !important;
 }
-/* Crisp hover feedback for left-column navigation links and dropdown menu items
- * (Truth Social's dark-mode dark:hover:bg-primary-900 sits at canvas lightness). */
-[data-testid="sidebar-navigation-link"]:hover,
-[data-testid="sidebar-navigation-link"]:focus-visible,
-[data-testid="dropdown-menu"] :is(a, button):hover,
-[data-testid="dropdown-menu"] :is(a, button):focus-visible {
-  background-color: ${hoverTint} !important;
+/* Crisp hover feedback for left-column navigation links/buttons, dropdown menus,
+ * and neutral/secondary buttons whose base Tailwind backgrounds are pinned in @layer fs-mapping. */
+[data-testid="sidebar-navigation-link"]:is(:hover, :focus-visible),
+aside:not(${TS_RIGHT_RAIL_SELECTOR}) ${navInteractive},
+nav ${navInteractive},
+[data-testid="dropdown-menu"] :is(a, button):not(:where(.bg-danger-500, :disabled, [aria-disabled="true"])):is(:hover, :focus-visible) {
+  background-color: ${navHoverTint} !important;
+}
+button[data-testid="button"]${neutralControlExclude}:hover,
+:where(html.dark) :is(a, button):is(.dark\\:bg-gray-900, .dark\\:bg-gray-850, .dark\\:bg-gray-800, .dark\\:bg-primary-900)${neutralControlExclude}:hover,
+:where(html:not(.dark)) :is(a, button):is(.bg-white, .bg-gray-100, .bg-gray-200)${neutralControlExclude}:hover {
+  background-color: ${controlHoverBg} !important;
 }
 /* Keep notification badges (e.g. Alerts unread count) high-contrast on accent fill. */
 span.bg-secondary-500,
@@ -327,8 +352,8 @@ em-emoji-picker {
     popups: TRUTHSOCIAL_POPUP_SELECTORS,
     primaryCtas: [
       'button[data-testid="submit"]',
-      'button[data-testid="button"].bg-primary-500',
-      'button[data-testid="button"].bg-secondary-500',
+      ':is(a, button).bg-primary-500',
+      ':is(a, button).bg-secondary-500',
     ],
     feedCards: [TS_STATUS_SELECTOR],
     searchContainers: ['[role="combobox"]', TRUTHSOCIAL_AI_SEARCH_BOX_SELECTOR],

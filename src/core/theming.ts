@@ -80,6 +80,7 @@ export {
 } from './theme-engine';
 export { auditThemeCoverage, captureLayoutSnapshot } from './theming/audit';
 export {
+  accentHoverColor,
   type BrandMatchKind,
   classifyBrandMatch,
   colorSchemeOf,

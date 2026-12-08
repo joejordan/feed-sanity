@@ -381,6 +381,58 @@ describe('post_filters', () => {
     expect(tracker.countFor(filter)).toBe(0);
   });
 
+  it('preserves cumulative badge and filter hit counts across virtualized unmounts for identified posts until reset or reconfiguration', async () => {
+    const started = await start();
+    const filter = keepFilter({
+      conditions: [{ kind: 'text', part: 'text', test: 'contains', values: ['cats'] }],
+      actions: [{ kind: 'hide' }],
+    });
+    await setFilters([filter]);
+    const tracker = getFilterHitTracker(data);
+
+    const p1 = posts.add({ ...makePost('<p>cats one</p>'), id: 'fb-101' });
+    const p2 = posts.add({ ...makePost('<p>cats two</p>'), id: 'fb-102' });
+    expect(started.badge().count).toBe(2);
+    expect(tracker.countFor(filter)).toBe(2);
+
+    // Virtualized scroll unmounts p1: cumulative total stays at 2.
+    posts.remove(p1);
+    expect(started.badge().count).toBe(2);
+    expect(tracker.countFor(filter)).toBe(2);
+
+    // Remounting p1 with the same ID must not double-count.
+    const p1Remount = posts.add({ ...makePost('<p>cats one</p>'), id: 'fb-101' });
+    expect(started.badge().count).toBe(2);
+    expect(tracker.countFor(filter)).toBe(2);
+
+    // Updating filters clears stale off-screen counts and reflects mounted posts only.
+    posts.remove(p2);
+    const updatedFilter = keepFilter({
+      conditions: [{ kind: 'text', part: 'text', test: 'contains', values: ['cats one'] }],
+      actions: [{ kind: 'hide' }],
+    });
+    await setFilters([updatedFilter]);
+    expect(started.badge().count).toBe(1);
+    expect(tracker.countFor(updatedFilter)).toBe(1);
+
+    // Navigating away to a non-feed page clears cumulative totals once feed posts unmount,
+    // even if no new posts ever render (`Posts.onReset` never fires).
+    history.pushState({}, '', '/messages');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    posts.remove(p1Remount);
+    expect(started.badge().count).toBe(0);
+    expect(tracker.countFor(updatedFilter)).toBe(0);
+
+    // Re-add one identified post and clear via `posts.reset()` while `post_filters` stays active.
+    const p3 = posts.add({ ...makePost('<p>cats one</p>'), id: 'fb-103' });
+    expect(started.badge().count).toBe(1);
+    expect(tracker.countFor(updatedFilter)).toBe(1);
+    posts.remove(p3);
+    posts.reset();
+    expect(started.badge().count).toBe(0);
+    expect(tracker.countFor(updatedFilter)).toBe(0);
+  });
+
   describe('outcome parts', () => {
     it('adds classes and styles to the post or to matches inside it, and undoes them exactly', async () => {
       await start();

@@ -7,7 +7,9 @@ import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { enforceStrictTrustedTypes, inMemoryStore } from '../../core/testing';
+import { LIVE_THEMES } from '../../core/theme-effects';
 import {
+  applyLiveTheme,
   applyThemePreset,
   compileHostThemeCss,
   DEFAULT_THEME_DOCUMENT,
@@ -903,9 +905,20 @@ describe('truthSocialSite adapter', () => {
     expect(darkCss).toContain('html:not(.dark)');
     expect(darkCss).toContain('html:not(.dark) img[alt="Logo"][src^="data:image/svg+xml"]');
     expect(darkCss).toContain('[data-testid="dropdown-menu"]');
-    expect(darkCss).toContain('button[data-testid="button"].bg-secondary-500');
+    expect(darkCss).toContain(':is(a, button).bg-secondary-500');
+    expect(darkCss).toContain(
+      ':is(a, button).bg-primary-500:hover:not(:disabled, [aria-disabled="true"])',
+    );
+    expect(darkCss).toContain('--color-primary-900:');
+    expect(darkCss).toContain('--color-secondary-600:');
+    expect(darkCss).toContain('aside:not(main + aside)');
     expect(darkCss).toContain('em-emoji-picker');
     expect(darkCss).toContain('--rgb-background:');
+
+    // Live Theme with a primaryCta material also emits hover/active brightness shifts.
+    const liveResolved = resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, LIVE_THEMES[0]!))!;
+    const liveCss = compileHostThemeCss(liveResolved, truthSocialThemeMapping);
+    expect(liveCss).toContain('filter: brightness(');
 
     const lightResolved = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'))!;
     const lightCss = compileHostThemeCss(lightResolved, truthSocialThemeMapping);
@@ -933,7 +946,7 @@ describe('truthSocialSite adapter', () => {
       'form > div.rounded-2xl:has(textarea)',
     );
     expect(truthSocialThemeMapping.surfaces?.primaryCtas).toContain(
-      'button[data-testid="button"].bg-secondary-500',
+      ':is(a, button).bg-secondary-500',
     );
     expect(lightCss).toContain('.animate-pulse.dark\\:text-gray-800\\!');
     expect(lightCss).toContain(
@@ -1463,5 +1476,147 @@ describe('truthSocialSite adapter', () => {
       stop();
     }
     expect(upstreamStops).toBe(1);
+  });
+
+  it('tracks cumulative filtered counts across virtualized scroll unmount/remount until settings change or page navigation', async () => {
+    const { list } = mountShell('/@trump/posts/10000');
+
+    const focal = buildStatusItem({
+      index: 0,
+      id: '10000',
+      author: 'trump',
+      bodyHtml: 'Main announcement post.',
+    });
+    const gptAd = buildAdSlotItem(1, 'gpt');
+    const r1 = buildStatusItem({
+      index: 2,
+      id: '10001',
+      author: 'u1',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const r2 = buildStatusItem({
+      index: 3,
+      id: '10002',
+      author: 'u2',
+      bodyHtml: '🔥🔥🔥',
+      isReply: true,
+    });
+    const r3 = buildStatusItem({
+      index: 4,
+      id: '10003',
+      author: 'u3',
+      bodyHtml: 'Buy promo spamtoken now',
+      isReply: true,
+    });
+    list.append(focal, gptAd, r1, r2, r3);
+
+    const hideSpamToken = newFilter({
+      name: 'Hide spamtoken',
+      conditions: [{ ...newCondition('text'), values: ['spamtoken'] }],
+      actions: [newAction('hide')],
+    });
+
+    const session = await bootTruthSocial({
+      'v2/truthsocial/test/options': {
+        ts_hide_ads: true,
+        ts_replies_media_mode: 'media-only',
+        ts_replies_emoji_mode: 'emoji-only',
+        ts_replies_show_filter_bar: true,
+      },
+      [`v2/truthsocial/test/${CUSTOM_FILTERS_KEY}`]: [hideSpamToken],
+    });
+    cleanups.push(session.dispose);
+
+    const shieldTracker = getContentShieldTracker(session.data);
+    const hitTracker = getFilterHitTracker(session.data);
+
+    // Initially: 1 GPT ad + 2 shield-hidden replies + 1 custom-hidden reply = 4 total badge.
+    await vi.waitFor(() => {
+      expect(session.runner.badge().count).toBe(4);
+      expect(shieldTracker.countFor('replies')).toBe(2);
+      expect(hitTracker.countFor(hideSpamToken)).toBe(1);
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 3 replies',
+      );
+    });
+
+    // Simulate Virtuoso scrolling down: unmount earlier GPT ad + replies r1, r2, r3,
+    // and mount new hidden replies r4 & r5 further down the thread.
+    gptAd.remove();
+    r1.remove();
+    r2.remove();
+    r3.remove();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Cumulative totals must NOT drop when Virtuoso unmounts off-screen items!
+    expect(session.runner.badge().count).toBe(4);
+    expect(shieldTracker.countFor('replies')).toBe(2);
+    expect(hitTracker.countFor(hideSpamToken)).toBe(1);
+
+    const r4 = buildStatusItem({
+      index: 5,
+      id: '10004',
+      author: 'u4',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const r5 = buildStatusItem({
+      index: 6,
+      id: '10005',
+      author: 'u5',
+      bodyHtml: '🎉🎉',
+      isReply: true,
+    });
+    list.append(r4, r5);
+
+    await vi.waitFor(() => {
+      expect(session.runner.badge().count).toBe(6);
+      expect(shieldTracker.countFor('replies')).toBe(4);
+      expect(hitTracker.countFor(hideSpamToken)).toBe(1);
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 5 replies',
+      );
+    });
+
+    // Simulate scrolling back up: remounting previously counted r1 + gptAd must NOT double-count!
+    list.prepend(
+      buildAdSlotItem(1, 'gpt'),
+      buildStatusItem({
+        index: 2,
+        id: '10001',
+        author: 'u1',
+        bodyHtml: null,
+        hasImage: true,
+        isReply: true,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(session.runner.badge().count).toBe(6);
+    expect(shieldTracker.countFor('replies')).toBe(4);
+
+    // Changing settings resets stale off-screen tallies and recalculates from mounted items only.
+    session.options.set('ts_replies_emoji_mode', 'allow');
+    await vi.waitFor(() => {
+      // Mounted now: gptAd (1) + r1 (media-only) + r4 (media-only); r5 (emoji) is now visible.
+      expect(shieldTracker.countFor('replies')).toBe(2);
+      expect(session.runner.badge().count).toBe(3);
+      expect(hitTracker.countFor(hideSpamToken)).toBe(0);
+    });
+
+    // Navigating to a different post resets scrolled-past tallies cleanly even when React
+    // unmounts the previous page's DOM nodes one tick after `pushState`.
+    history.pushState({}, '', '/@other/posts/20000');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    list.textContent = '';
+
+    await vi.waitFor(() => {
+      expect(session.runner.badge().count).toBe(0);
+      expect(shieldTracker.countFor('replies')).toBe(0);
+      expect(hitTracker.countFor(hideSpamToken)).toBe(0);
+    });
   });
 });

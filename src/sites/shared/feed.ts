@@ -223,8 +223,10 @@ export class SiteFeed implements FeedCapability {
       },
     });
     this.#stopUrl = this.#env.onUrlChange(() => {
-      this.#stop?.refresh();
+      // Reset previous-route tallies BEFORE refreshing so newly revealed destination
+      // items enter fresh as persistent (non-ephemeral) entries without double-eval.
       this.#resetListeners.emit();
+      this.#stop?.refresh();
     });
   }
 

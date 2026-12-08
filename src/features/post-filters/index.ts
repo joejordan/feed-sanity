@@ -4,7 +4,6 @@
 
 import type { FeatureContext } from '../../core/feature';
 import type { FilterOutcome } from '../../core/filter-engine';
-import type { FilterHitTracker } from '../../core/filter-hits';
 import type { Filter } from '../../core/filter-types';
 import type { HiddenCategory, NerdStatsRecorder } from '../../core/nerd-stats';
 import type { Scope } from '../../core/scope';
@@ -27,6 +26,7 @@ import { readPostFields, SPONSORED } from '../../facebook/post-fields';
 import { hasPostText } from '../../facebook/post-text';
 import { isValidPostId, savedReadHistory, setPostsRead } from '../../facebook/read-history';
 import { FEED_FILTERING, POST_CHECKED } from '../../facebook/selectors';
+import { PageFilterTally } from '../shared/page-tally';
 import { applyStyling, replaceText } from './apply';
 import { BUILT_IN_IDS, builtInFilters, testsPart } from './built-ins';
 import { postConditions } from './conditions';
@@ -77,7 +77,7 @@ const isTransient = (error: unknown): boolean =>
 /** Filtering while it has something to do. Disposing its context's scope undoes all of it. */
 class Filtering {
   readonly #ctx: Context;
-  readonly #tracker: FilterHitTracker;
+  readonly #tally: PageFilterTally;
   readonly #stats: NerdStatsRecorder;
   readonly #status: FilterStatusController;
   readonly #states = new Map<HTMLElement, PostState>();
@@ -85,12 +85,13 @@ class Filtering {
   #settings: FilterSettings;
   #filters: readonly Filter[];
   #askAds: boolean;
-  #hiddenCount = 0;
+  #batching = false;
+  #navigated = false;
   #rail: Scope | undefined;
 
   constructor(ctx: Context, settings: FilterSettings, filters: readonly Filter[]) {
     this.#ctx = ctx;
-    this.#tracker = getFilterHitTracker(ctx.data);
+    this.#tally = new PageFilterTally(getFilterHitTracker(ctx.data));
     this.#stats = getNerdStatsRecorder(ctx.data);
     this.#status = createFilterStatus(ctx.scope, ctx.page, ctx.log);
     this.#settings = settings;
@@ -105,7 +106,16 @@ class Filtering {
     // Before the posts, so that the bridge is on its way when the first ads are asked about.
     this.#syncRail();
     this.#syncFlash();
-    scope.add(onUrlChange(() => this.#syncFlash()));
+    scope.add(
+      onUrlChange(() => {
+        this.#syncFlash();
+        if (this.#states.size === 0) {
+          this.#reset();
+        } else {
+          this.#navigated = true;
+        }
+      }),
+    );
     page.posts.onReset(() => this.#reset());
     page.posts.onTrack((post) => this.#see(post));
     page.posts.onAdd((post) => this.#see(post));
@@ -119,11 +129,18 @@ class Filtering {
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
     this.#status.clear();
+    this.#tally.clear();
     this.#syncRail();
     this.#syncFlash();
-    for (const state of this.#states.values()) {
-      this.#filter(state, true);
+    this.#batching = true;
+    try {
+      for (const state of this.#states.values()) {
+        this.#filter(state, true);
+      }
+    } finally {
+      this.#batching = false;
     }
+    this.#ctx.badge(this.#tally.count);
   }
 
   #see(post: Post): void {
@@ -200,7 +217,7 @@ class Filtering {
     const { locate } = this.#ctx.page;
     if (!filtersPageType(this.#settings, state.pageType)) {
       this.#undo(state);
-      this.#tracker.forgetItem(post.element);
+      this.#tally.setMatches(post.element, post.id, []);
       this.#setHidden(state, false);
       this.#markChecked(state);
       return;
@@ -230,7 +247,7 @@ class Filtering {
       onFilterMatch: (filter) => matched.push(filter),
       report: (message, error) => this.#ctx.log.debug(message, error),
     });
-    this.#tracker.setItemMatches(post.element, matched);
+    this.#tally.setMatches(post.element, post.id, matched);
     if (outcome.hiding === null) {
       this.#stats.recordSeen(post.element, post.id);
     } else {
@@ -381,12 +398,11 @@ class Filtering {
   }
 
   #setHidden(state: PostState, hidden: boolean): void {
-    if (state.hidden === hidden) {
-      return;
-    }
     state.hidden = hidden;
-    this.#hiddenCount += hidden ? 1 : -1;
-    this.#ctx.badge(this.#hiddenCount);
+    this.#tally.setHidden(state.post.element, state.post.id, hidden);
+    if (!this.#batching) {
+      this.#ctx.badge(this.#tally.count);
+    }
   }
 
   /** Undoes everything filtering did to the post, except replaced text. */
@@ -404,28 +420,37 @@ class Filtering {
     this.#status.forget(post.element);
     this.#remember(state);
     this.#undo(state);
-    this.#setHidden(state, false);
+    state.hidden = false;
     state.post.element.removeAttribute(POST_CHECKED);
     this.#states.delete(post.element);
-    this.#tracker.forgetItem(post.element);
+    this.#tally.unmount(post.element);
+    if (this.#navigated && this.#states.size === 0) {
+      this.#reset();
+      return;
+    }
+    this.#ctx.badge(this.#tally.count);
   }
 
   /** Numbering started again after an in-page move: every post from before has gone. */
   #reset(): void {
+    this.#navigated = false;
+    this.#tally.clear();
     if (this.#states.size === 0) {
-      this.#tracker.clear();
       this.#remembered.clear();
       this.#status.reset();
+    } else {
+      for (const state of this.#states.values()) {
+        if (state.hidden) {
+          // Track still-mounted pre-reset posts ephemerally by element so pending unmounts drop cleanly.
+          this.#tally.setHidden(state.post.element, null, true);
+        }
+      }
     }
-    let hidden = 0;
-    for (const state of this.#states.values()) {
-      hidden += state.hidden ? 1 : 0;
-    }
-    this.#hiddenCount = hidden;
-    this.#ctx.badge(hidden);
+    this.#ctx.badge(this.#tally.count);
   }
 
   #undoAll(): void {
+    this.#navigated = false;
     this.#status.reset();
     for (const state of this.#states.values()) {
       this.#undo(state);
@@ -433,7 +458,7 @@ class Filtering {
     }
     this.#states.clear();
     this.#remembered.clear();
-    this.#tracker.clear();
+    this.#tally.clear();
     document.documentElement.removeAttribute(FEED_FILTERING);
   }
 

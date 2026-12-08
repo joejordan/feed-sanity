@@ -15,6 +15,9 @@ import { isRunnable, savedFilters } from '../../core/filter-types';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { concealPending, markElement } from '../../core/surface';
 import { applyFilterOutcome } from './apply-filter-outcome';
+import { PageFilterTally } from './page-tally';
+
+const EMPTY_MATCHES: readonly Filter[] = [];
 
 export interface FilterableItem {
   readonly element: HTMLElement;
@@ -48,6 +51,8 @@ export interface ItemEvaluationResult<BuiltIn = boolean> {
   readonly builtInHidden: boolean;
   /** Non-null iff `builtInHidden` is true, carrying the truthy value returned by `shouldBuiltInHide`. */
   readonly builtInReason: BuiltInHideReason<BuiltIn> | null;
+  /** True when re-evaluated on a pre-reset node still connected during `onReset` (must not persist by ID). */
+  readonly ephemeral: boolean;
 }
 
 export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn = boolean> {
@@ -68,8 +73,10 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly onHide?: (element: HTMLElement) => void;
   /** Optional hook called after each item is evaluated (e.g. for per-reason UI counters). */
   readonly onEvaluated?: (item: Item, result: ItemEvaluationResult<BuiltIn>) => void;
-  /** Optional hook called when an item is removed or filtering pauses. */
+  /** Optional hook called when a mounted item unmounts from the DOM on the current page. */
   readonly onForgotten?: (item: Item) => void;
+  /** Optional hook called when the page-scoped tally resets (navigation, settings change, or teardown). */
+  readonly onClearTally?: () => void;
   /** Optional hook called once after a single-item or batch evaluation/removal/teardown pass. */
   readonly onFlush?: () => void;
   /** Optional hidden-item classifier for Stats for Nerds (`'ad' | 'suggested' | 'custom' | 'other'`). */
@@ -80,6 +87,13 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly conceal?: ConcealConfig;
   /** Hiding strategy (`'collapse'` leaves a 1 px wrapper for virtualized lists). */
   readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
+  /**
+   * When true (default), items with a stable `id` stay counted across DOM unmounts
+   * on the same page (e.g. virtualized feeds) until navigation or reconfiguration.
+   * Set to `false` for non-virtualized live lists (e.g. inbox tables) where removal
+   * means the item left the view.
+   */
+  readonly persistAcrossUnmount?: boolean;
 }
 
 /**
@@ -102,11 +116,13 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   onHide,
   onEvaluated,
   onForgotten,
+  onClearTally,
   onFlush,
   classifyHidden,
   testCondition: getTestCondition,
   conceal,
   hideMode = 'none',
+  persistAcrossUnmount = true,
 }: ItemFilterControllerConfig<Item, BuiltIn>): { readonly sync: () => void } {
   const customSaved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
@@ -120,32 +136,19 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     const tracked = new Map<HTMLElement, Item>();
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
-    // Controller-private tokens prevent two controllers sharing one `FilterHitTracker`
-    // from erasing each other's hits when a virtualized DOM element migrates between them.
-    const hitTokens = new Map<HTMLElement, object>();
-    let hiddenCount = 0;
+    const ephemeralElements = new Set<HTMLElement>();
+    const tally = new PageFilterTally(hitTracker);
     let lastBadge = -1;
 
-    const hitTokenFor = (el: HTMLElement): object => {
-      let token = hitTokens.get(el);
-      if (!token) {
-        token = {};
-        hitTokens.set(el, token);
-      }
-      return token;
-    };
-
-    const forgetHitToken = (el: HTMLElement): void => {
-      const token = hitTokens.get(el);
-      if (token) {
-        hitTokens.delete(el);
-        hitTracker.forgetItem(token);
-      }
+    const clearTally = (): void => {
+      tally.clear();
+      onClearTally?.();
     };
 
     const flushBatch = (): void => {
-      if (hiddenCount !== lastBadge) {
-        lastBadge = hiddenCount;
+      const nextBadge = tally.count;
+      if (nextBadge !== lastBadge) {
+        lastBadge = nextBadge;
         badge(lastBadge);
       }
       onFlush?.();
@@ -172,15 +175,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         activeScope = undefined;
         reevaluateActive = undefined;
       }
-      for (const [el, item] of tracked) {
-        forgetHitToken(el);
+      clearTally();
+      for (const item of tracked.values()) {
         onForgotten?.(item);
       }
-      hitTokens.clear();
       applied.clear();
       checkedRemovers.clear();
+      ephemeralElements.clear();
       tracked.clear();
-      hiddenCount = 0;
       lastBadge = 0;
       badge(0);
       onFlush?.();
@@ -191,9 +193,6 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       if (!prev) {
         return;
       }
-      if (prev.hidden) {
-        hiddenCount--;
-      }
       prev.dispose();
       applied.delete(element);
     };
@@ -203,27 +202,28 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       hideMode,
     };
 
-    const evaluateOne = (item: Item): void => {
+    const evaluateOne = (item: Item, ephemeral = false): void => {
       // Dispose prior DOM mutations (such as `replace` text redactions) before
       // re-evaluating rules so text-matching filters stay idempotent.
       clearApplied(item.element);
       const rawBuiltIn = shouldBuiltInHide(item);
       const builtInHide = Boolean(rawBuiltIn);
       let outcome = EMPTY_OUTCOME;
+      let matchedFilters: readonly Filter[] = EMPTY_MATCHES;
       if (customFilters.length > 0) {
-        const matchedFilters: Filter[] = [];
+        const matched: Filter[] = [];
         const itemTestCondition = getTestCondition?.(item);
         outcome = runFilters(customFilters, {
           fields: item.readFields ? item.readFields() : fallbackFields(item),
           element: item.element,
           itemNoun,
           ...(itemTestCondition ? { testCondition: itemTestCondition } : {}),
-          onFilterMatch: (filter) => matchedFilters.push(filter),
+          onFilterMatch: (filter) => matched.push(filter),
         });
-        hitTracker.setItemMatches(hitTokenFor(item.element), matchedFilters);
-      } else {
-        forgetHitToken(item.element);
+        matchedFilters = matched;
       }
+      const tallyId = ephemeral || !persistAcrossUnmount ? null : item.id;
+      tally.setMatches(item.element, tallyId, matchedFilters);
       const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
       const settled = willHide || item.pending !== true;
       if (conceal && settled && !checkedRemovers.has(item.element)) {
@@ -234,8 +234,8 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       }
       const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, applyOptions);
       const hidden = Boolean(next?.hidden);
+      tally.setHidden(item.element, tallyId, hidden);
       if (hidden) {
-        hiddenCount++;
         statsRecorder.recordHidden(
           item.element,
           classifyHidden ? classifyHidden(item) : 'custom',
@@ -253,12 +253,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         customHidden: outcome.hiding !== null,
         builtInHidden,
         builtInReason: builtInHidden ? (rawBuiltIn as BuiltInHideReason<BuiltIn>) : null,
+        ephemeral,
       });
     };
 
     const forgetOne = (item: Item): void => {
       tracked.delete(item.element);
-      forgetHitToken(item.element);
+      ephemeralElements.delete(item.element);
+      tally.unmount(item.element);
       clearApplied(item.element);
       const unmark = checkedRemovers.get(item.element);
       if (unmark) {
@@ -268,15 +270,30 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       onForgotten?.(item);
     };
 
-    const onItem = (item: Item): void => {
+    const onAddItem = (item: Item): void => {
+      ephemeralElements.delete(item.element);
       tracked.set(item.element, item);
-      evaluateOne(item);
+      evaluateOne(item, false);
       flushBatch();
     };
 
-    subScope.add(source.onAdd(onItem));
+    const onUpdateItem = (item: Item): void => {
+      const prev = tracked.get(item.element);
+      // Pre-reset nodes awaiting SPA unmount stay ephemeral across late in-flight updates
+      // unless recycled in-place to a brand-new item ID.
+      let ephemeral = ephemeralElements.has(item.element);
+      if (ephemeral && prev?.id && item.id && prev.id !== item.id) {
+        ephemeralElements.delete(item.element);
+        ephemeral = false;
+      }
+      tracked.set(item.element, item);
+      evaluateOne(item, ephemeral);
+      flushBatch();
+    };
+
+    subScope.add(source.onAdd(onAddItem));
     if (source.onUpdate) {
-      subScope.add(source.onUpdate(onItem));
+      subScope.add(source.onUpdate(onUpdateItem));
     }
     subScope.add(
       source.onRemove((item) => {
@@ -287,8 +304,16 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     if (source.onReset) {
       subScope.add(
         source.onReset(() => {
+          // Route/page changed: drop off-screen IDs from the previous page immediately.
+          // Any still-connected DOM nodes are re-recorded ephemerally (by element, not ID)
+          // so SPA unmounts occurring a frame later never contaminate the new page's tally.
+          clearTally();
+          ephemeralElements.clear();
           for (const item of tracked.values()) {
-            if (!item.element.isConnected) {
+            if (item.element.isConnected) {
+              ephemeralElements.add(item.element);
+              evaluateOne(item, true);
+            } else {
               forgetOne(item);
             }
           }
@@ -298,8 +323,12 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     }
 
     return () => {
+      // Rules or settings changed: off-screen IDs were evaluated under the previous
+      // configuration, so reset the tally and re-evaluate all mounted items freshly.
+      clearTally();
+      ephemeralElements.clear();
       for (const item of tracked.values()) {
-        evaluateOne(item);
+        evaluateOne(item, false);
       }
       flushBatch();
     };

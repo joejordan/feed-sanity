@@ -21,6 +21,7 @@ import {
   DEFAULT_SHELL_LANDMARKS,
 } from '../theme-effects/surfaces';
 import {
+  accentHoverColor,
   colorSchemeOf,
   compositeOver,
   DEFAULT_NEUTRAL_MAX_CHROMA,
@@ -890,6 +891,18 @@ const DARK_RGBA: RgbaColor = { r: 17, g: 17, b: 17, a: 1 };
 function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string, string>): string {
   const accentSoft = softBrandAccent(palette);
   const skeletonTone = mixHex(palette.surfaceAlt, palette.border, 0.6);
+  const interactiveHover =
+    ':is(a, button, [role="button"]):hover:not(:disabled, [aria-disabled="true"])';
+  const canvasHover = mixHex(
+    palette.background,
+    palette.text,
+    palette.colorScheme === 'dark' ? 0.12 : 0.08,
+  );
+  const surfaceHover = mixHex(palette.surface, palette.text, 0.08);
+  const surfaceAltHover = mixHex(palette.surfaceAlt, palette.text, 0.1);
+  const accentHover = accentHoverColor(palette.accent, palette.colorScheme, 0.14);
+  const accentSoftHover = mixHex(accentSoft, palette.text, 0.1);
+  const invertedHover = mixHex(palette.text, palette.background, 0.14);
   const rules = [
     `[${HEAL_BG_ATTR}="canvas"] { background-color: var(--fs-reveal-canvas, ${palette.background}) !important; }`,
     `[${HEAL_BG_ATTR}="surface"] { background-color: ${palette.surface} !important; }`,
@@ -897,6 +910,12 @@ function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string
     `[${HEAL_BG_ATTR}="accent"] { background-color: ${palette.accent} !important; }`,
     `[${HEAL_BG_ATTR}="accent-soft"] { background-color: ${accentSoft} !important; }`,
     `[${HEAL_BG_ATTR}="inverted"] { background-color: ${palette.text} !important; border-color: ${palette.text} !important; color: ${palette.background} !important; --fs-heal-ink: ${palette.background}; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="canvas"] { background-color: ${canvasHover} !important; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="surface"] { background-color: ${surfaceHover} !important; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="surface-alt"] { background-color: ${surfaceAltHover} !important; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="accent"] { background-color: ${accentHover} !important; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="accent-soft"] { background-color: ${accentSoftHover} !important; }`,
+    `${interactiveHover}[${HEAL_BG_ATTR}="inverted"] { background-color: ${invertedHover} !important; border-color: ${invertedHover} !important; }`,
     `[${HEAL_FG_ATTR}="text"] { color: ${palette.text} !important; --fs-heal-ink: ${palette.text}; }`,
     `[${HEAL_FG_ATTR}="muted"] { color: ${palette.textMuted} !important; --fs-heal-ink: ${palette.textMuted}; }`,
     `[${HEAL_FG_ATTR}="skeleton"] { color: ${skeletonTone} !important; --fs-heal-ink: ${skeletonTone}; }`,

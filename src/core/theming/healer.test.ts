@@ -56,7 +56,14 @@ describe('core/theming/healer', () => {
     expect(popup.getAttribute(HEAL_BG_ATTR)).toBe('surface');
     expect(washedText.getAttribute(HEAL_FG_ATTR)).toBe('text');
     expect(bioSpan.getAttribute(HEAL_FG_ATTR)).toBe('text');
-    expect(document.querySelector(`#${HEALER_STYLE_ID}`)).not.toBeNull();
+    const healerStyle = document.querySelector(`#${HEALER_STYLE_ID}`);
+    expect(healerStyle).not.toBeNull();
+    expect(healerStyle?.textContent).toContain(
+      `:is(a, button, [role="button"]):hover:not(:disabled, [aria-disabled="true"])[${HEAL_BG_ATTR}="accent"]`,
+    );
+    expect(healerStyle?.textContent).toContain(
+      `:is(a, button, [role="button"]):hover:not(:disabled, [aria-disabled="true"])[${HEAL_BG_ATTR}="surface"]`,
+    );
 
     // Compact high-contrast CTA pill is intentionally preserved.
     expect(cta.hasAttribute(HEAL_BG_ATTR)).toBe(false);

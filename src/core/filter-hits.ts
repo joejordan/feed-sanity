@@ -79,6 +79,25 @@ export class FilterHitTracker {
     this.#notify();
   }
 
+  /** Removes many items in one batch, notifying subscribers at most once. */
+  forgetItems(items: Iterable<object>): void {
+    let changed = false;
+    for (const item of items) {
+      const prev = this.#itemKeys.get(item);
+      if (!prev) {
+        continue;
+      }
+      this.#itemKeys.delete(item);
+      for (const key of prev) {
+        this.#decrement(key);
+      }
+      changed = true;
+    }
+    if (changed) {
+      this.#notify();
+    }
+  }
+
   /** Clears all recorded item matches (e.g. when filtering stops). */
   clear(): void {
     if (this.#itemKeys.size === 0 && this.#counts.size === 0) {
