@@ -18,8 +18,18 @@ export function isOwnUiElement(el: Element): boolean {
   return el.localName === OWN_UI_TAG || el.hasAttribute(OWN_ATTR);
 }
 
+export type HideMode = 'none' | 'collapse' | 'children';
+
+/** Shared 1 px collapse declarations so virtualized lists (e.g. `react-virtuoso`) never measure 0 px. */
+export const COLLAPSE_HIDE_DECLARATIONS =
+  'height: 1px !important; min-height: 1px !important; max-height: 1px !important; margin: 0 !important; padding: 0 !important; border: 0 !important; box-sizing: border-box !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; visibility: hidden !important;';
+
 const SURFACE_STYLE_ID = 'feed_sanity_surface';
-const SURFACE_HIDE_CSS = `[${HIDDEN_ATTR}="none"] { display: none !important; }`;
+const SURFACE_HIDE_CSS = [
+  `[${HIDDEN_ATTR}="none"] { display: none !important; }`,
+  `[${HIDDEN_ATTR}="collapse"] { ${COLLAPSE_HIDE_DECLARATIONS} }`,
+  `[${HIDDEN_ATTR}="children"] > :not([${OWN_ATTR}]) { display: none !important; }`,
+].join('\n');
 
 /**
  * Ref-counts for attributes managed by `markElement` and `hideElement`, so
@@ -137,12 +147,18 @@ export function markElement(
 }
 
 /**
- * Hides a host element via `data-feed-sanity-hidden="none"` while `scope` is
+ * Hides a host element via `data-feed-sanity-hidden="<mode>"` while `scope` is
  * alive, restoring it automatically when the last scope hiding it disposes.
  * Works in both light DOM and open Shadow Roots (injecting the shared rule
  * per root) and stays distinct from `video_scrubber`'s layout-preserving mark.
+ *
+ * - `'none'` (default): removes the element from layout with `display: none`.
+ * - `'collapse'`: collapses the element to an invisible 1 px box so virtualized
+ *   list engines such as `react-virtuoso` never measure a 0 px item.
+ * - `'children'`: hides direct non-Feed-Sanity children while keeping an
+ *   in-item revealable filter note visible inside a virtualized wrapper.
  */
-export function hideElement(scope: Scope, element: Element): () => void {
+export function hideElement(scope: Scope, element: Element, mode: HideMode = 'none'): () => void {
   if (scope.disposed) {
     return () => undefined;
   }
@@ -153,7 +169,7 @@ export function hideElement(scope: Scope, element: Element): () => void {
     rootHideState.set(root, state);
   }
   state.count++;
-  const releaseMark = markElement(scope, element, HIDDEN_ATTR, 'none');
+  const releaseMark = markElement(scope, element, HIDDEN_ATTR, mode);
   return scope.add(() => {
     releaseMark();
     const cur = rootHideState.get(root);
@@ -175,44 +191,27 @@ export interface HiddenTargetTracker {
   readonly releaseFor: (source: Element) => void;
 }
 
+interface HiddenEntry {
+  readonly release: () => void;
+  readonly sources: Set<Element>;
+}
+
 /**
  * Ref-counts `hideElement` handles across multiple source elements that resolve
  * to the same hidden container, releasing a hidden target only once every
  * linked source has been removed (or the container itself disconnects).
  */
-export function createHiddenTargetTracker(scope: Scope): HiddenTargetTracker {
-  const hidden = new Map<
-    Element,
-    { readonly release: () => void; readonly sources: Set<Element> }
-  >();
+export function createHiddenTargetTracker(
+  scope: Scope,
+  mode: HideMode = 'none',
+): HiddenTargetTracker {
+  const hidden = new Map<Element, HiddenEntry>();
   const sourceTargets = new WeakMap<Element, Element>();
   scope.add(() => {
     hidden.clear();
   });
 
-  const link = (
-    source: Element,
-    target: Element,
-    entry: { readonly release: () => void; readonly sources: Set<Element> },
-  ): void => {
-    const previous = sourceTargets.get(source);
-    if (previous && previous !== target) {
-      const prevEntry = hidden.get(previous);
-      if (prevEntry) {
-        prevEntry.sources.delete(source);
-        if (!previous.isConnected || prevEntry.sources.size === 0) {
-          releaseTarget(previous, prevEntry);
-        }
-      }
-    }
-    sourceTargets.set(source, target);
-    entry.sources.add(source);
-  };
-
-  const releaseTarget = (
-    target: Element,
-    entry: { readonly release: () => void; readonly sources: Set<Element> },
-  ): void => {
+  const releaseTarget = (target: Element, entry: HiddenEntry): void => {
     for (const source of entry.sources) {
       if (sourceTargets.get(source) === target) {
         sourceTargets.delete(source);
@@ -221,6 +220,26 @@ export function createHiddenTargetTracker(scope: Scope): HiddenTargetTracker {
     entry.sources.clear();
     entry.release();
     hidden.delete(target);
+  };
+
+  const detachSource = (source: Element, target: Element): void => {
+    const entry = hidden.get(target);
+    if (!entry) {
+      return;
+    }
+    entry.sources.delete(source);
+    if (!target.isConnected || entry.sources.size === 0) {
+      releaseTarget(target, entry);
+    }
+  };
+
+  const link = (source: Element, target: Element, entry: HiddenEntry): void => {
+    const previous = sourceTargets.get(source);
+    if (previous && previous !== target) {
+      detachSource(source, previous);
+    }
+    sourceTargets.set(source, target);
+    entry.sources.add(source);
   };
 
   return {
@@ -240,7 +259,7 @@ export function createHiddenTargetTracker(scope: Scope): HiddenTargetTracker {
       }
       let entry = hidden.get(target);
       if (!entry) {
-        entry = { release: hideElement(scope, target), sources: new Set() };
+        entry = { release: hideElement(scope, target, mode), sources: new Set() };
         hidden.set(target, entry);
       }
       link(source, target, entry);
@@ -251,14 +270,7 @@ export function createHiddenTargetTracker(scope: Scope): HiddenTargetTracker {
         return;
       }
       sourceTargets.delete(source);
-      const entry = hidden.get(target);
-      if (!entry) {
-        return;
-      }
-      entry.sources.delete(source);
-      if (!target.isConnected || entry.sources.size === 0) {
-        releaseTarget(target, entry);
-      }
+      detachSource(source, target);
     },
   };
 }

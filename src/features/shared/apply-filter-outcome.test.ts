@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Filter } from '../../core/filter-types';
 import { runFilters } from '../../core/filter-engine';
-import { newCondition, newFilter } from '../../core/filter-types';
+import { newAction, newCondition, newFilter } from '../../core/filter-types';
 import { Scope } from '../../core/scope';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { applyFilterOutcome } from './apply-filter-outcome';
@@ -147,6 +147,70 @@ describe('cross-site filter-engine & applyFilterOutcome', () => {
 
     state?.dispose();
     expect(body.textContent).toBe('Check out this spoiler about the finale!');
+    scope.dispose();
+  });
+
+  it('uses 1px collapse without notes and in-item children hiding with notes for virtualized lists', () => {
+    const list = document.createElement('div');
+    const item = document.createElement('div');
+    item.dataset.index = '0';
+    const card = document.createElement('article');
+    card.textContent = 'spammy post';
+    item.append(card);
+    list.append(item);
+    document.body.append(list);
+
+    const scope = new Scope();
+    // Without note: collapses the wrapper directly and leaves list children untouched.
+    const silentOutcome = runFilters(
+      [
+        newFilter({
+          name: 'Silent hide',
+          conditions: [{ ...newCondition(), values: ['spammy'] }],
+          actions: [{ ...newAction('hide'), note: false }],
+        }),
+      ],
+      { fields: { get: () => 'spammy post' }, element: item },
+    );
+    const silentState = applyFilterOutcome(scope, item, silentOutcome, false, {
+      hideMode: 'collapse',
+    });
+    expect(silentState?.hidden).toBe(true);
+    expect(item.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(list.children.length).toBe(1);
+    silentState?.dispose();
+    expect(item.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // With note: keeps list.children === 1 (Virtuoso invariant), prepends note inside item,
+    // and hides non-own children via HIDDEN_ATTR="children".
+    const notedOutcome = runFilters(
+      [
+        newFilter({
+          name: 'Noted hide',
+          conditions: [{ ...newCondition(), values: ['spammy'] }],
+          actions: [{ ...newAction('hide'), note: true, noteText: 'Muted “{match}”' }],
+        }),
+      ],
+      { fields: { get: () => 'spammy post' }, element: item },
+    );
+    const notedState = applyFilterOutcome(scope, item, notedOutcome, false, {
+      hideMode: 'collapse',
+    });
+    expect(notedState?.hidden).toBe(true);
+    expect(list.children.length).toBe(1);
+    expect(item.getAttribute(HIDDEN_ATTR)).toBe('children');
+    const noteBtn = item.querySelector<HTMLButtonElement>(`button[${OWN_ATTR}="filter-note"]`);
+    expect(noteBtn).not.toBeNull();
+    expect(item.firstElementChild).toBe(noteBtn);
+
+    noteBtn?.click();
+    expect(item.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    noteBtn?.click();
+    expect(item.getAttribute(HIDDEN_ATTR)).toBe('children');
+
+    notedState?.dispose();
+    expect(item.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(item.querySelector(`[${OWN_ATTR}]`)).toBeNull();
     scope.dispose();
   });
 });

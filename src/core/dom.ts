@@ -317,3 +317,13 @@ export function hasBadgeText(
     walkOptions,
   );
 }
+
+const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+
+/** True when an event target is an editable form control or `contentEditable` region. */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return EDITABLE_TAGS.has(target.tagName) || target.isContentEditable;
+}

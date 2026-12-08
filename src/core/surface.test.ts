@@ -186,4 +186,31 @@ describe('surface primitives', () => {
     scope.dispose();
     expect(slot.isConnected).toBe(false);
   });
+
+  it('supports collapse and children hiding modes for virtualized list containers', () => {
+    const item = document.createElement('div');
+    const child = document.createElement('article');
+    item.append(child);
+    document.body.append(item);
+
+    const scope = new Scope();
+    const tracker = createHiddenTargetTracker(scope, 'collapse');
+    tracker.hide(child, item);
+    expect(item.getAttribute('data-feed-sanity-hidden')).toBe('collapse');
+
+    const styleText = document.querySelector('#feed_sanity_surface')?.textContent ?? '';
+    expect(styleText).toContain('[data-feed-sanity-hidden="collapse"]');
+    expect(styleText).toContain('height: 1px !important');
+    expect(styleText).toContain('[data-feed-sanity-hidden="children"] > :not([data-feed-sanity])');
+
+    tracker.releaseFor(child);
+    expect(item.hasAttribute('data-feed-sanity-hidden')).toBe(false);
+
+    const releaseChildren = hideElement(scope, item, 'children');
+    expect(item.getAttribute('data-feed-sanity-hidden')).toBe('children');
+    releaseChildren();
+    expect(item.hasAttribute('data-feed-sanity-hidden')).toBe(false);
+
+    scope.dispose();
+  });
 });

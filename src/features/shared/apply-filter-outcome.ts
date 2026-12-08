@@ -5,8 +5,18 @@
 
 import type { FilterHiding, FilterOutcome } from '../../core/filter-engine';
 import type { Scope } from '../../core/scope';
+import type { HideMode } from '../../core/surface';
 import { queryDeepAll, walkDeepTextNodes } from '../../core/dom';
 import { hideElement, OWN_ATTR } from '../../core/surface';
+
+/** Pauses any playing `<video>` or `<audio>` descendants (piercing open shadow roots, skipping own UI). */
+export function pauseMediaIn(root: ParentNode): void {
+  for (const media of queryDeepAll(root, 'video, audio', OWN_ATTR)) {
+    if (media instanceof HTMLMediaElement && !media.paused) {
+      media.pause();
+    }
+  }
+}
 
 /** Splits a newline-separated keyword option into normalized lowercase phrases. */
 export function parseKeywords(raw: string): string[] {
@@ -81,6 +91,30 @@ export function applyClassesAndStyles(
   }
 }
 
+const NOTE_LABEL_CSS = 'min-width: 0; overflow: hidden; text-overflow: ellipsis;';
+const NOTE_PILL_CSS =
+  'flex-shrink: 0; padding: 2px 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); font-size: 11.5px; font-weight: 600;';
+const NOTE_BUTTON_CSS = [
+  'display: flex',
+  'align-items: center',
+  'justify-content: space-between',
+  'gap: 10px',
+  'width: 100%',
+  'box-sizing: border-box',
+  'padding: 8px 12px',
+  'margin: 4px 0',
+  'border: 1px solid color-mix(in srgb, currentColor 22%, transparent)',
+  'border-radius: 10px',
+  'background: color-mix(in srgb, currentColor 5%, transparent)',
+  'color: inherit',
+  'opacity: 0.84',
+  'font: inherit',
+  'font-size: 13px',
+  'text-align: left',
+  'cursor: pointer',
+  'transition: opacity 120ms ease, background 120ms ease',
+].join('; ');
+
 function createHideNote(
   element: HTMLElement,
   hiding: FilterHiding,
@@ -93,32 +127,12 @@ function createHideNote(
   note.setAttribute('aria-expanded', 'false');
   const label = doc.createElement('span');
   label.textContent = hiding.label;
-  label.style.cssText = 'min-width: 0; overflow: hidden; text-overflow: ellipsis;';
+  label.style.cssText = NOTE_LABEL_CSS;
   const pill = doc.createElement('span');
   pill.textContent = 'Show';
-  pill.style.cssText =
-    'flex-shrink: 0; padding: 2px 8px; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); font-size: 11.5px; font-weight: 600;';
+  pill.style.cssText = NOTE_PILL_CSS;
   note.append(label, pill);
-  note.style.cssText = [
-    'display: flex',
-    'align-items: center',
-    'justify-content: space-between',
-    'gap: 10px',
-    'width: 100%',
-    'box-sizing: border-box',
-    'padding: 8px 12px',
-    'margin: 4px 0',
-    'border: 1px solid color-mix(in srgb, currentColor 22%, transparent)',
-    'border-radius: 10px',
-    'background: color-mix(in srgb, currentColor 5%, transparent)',
-    'color: inherit',
-    'opacity: 0.84',
-    'font: inherit',
-    'font-size: 13px',
-    'text-align: left',
-    'cursor: pointer',
-    'transition: opacity 120ms ease, background 120ms ease',
-  ].join('; ');
+  note.style.cssText = NOTE_BUTTON_CSS;
 
   let revealed = false;
   note.addEventListener('click', () => {
@@ -177,6 +191,11 @@ const BUILT_IN_HIDING: FilterHiding = Object.freeze({
   forceNote: false,
 });
 
+export interface ApplyFilterOutcomeOptions {
+  readonly onHide?: (element: HTMLElement) => void;
+  readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
+}
+
 /**
  * Applies `outcome` (plus optional `builtInHide` fallback) onto `element`
  * inside `parentScope`. Returns `{ hidden, dispose }` when any effect was
@@ -187,8 +206,9 @@ export function applyFilterOutcome(
   element: HTMLElement,
   outcome: FilterOutcome,
   builtInHide: boolean,
-  onHide?: (element: HTMLElement) => void,
+  options: ApplyFilterOutcomeOptions = {},
 ): AppliedFilterState | null {
+  const { onHide, hideMode = 'none' } = options;
   const hiding: FilterHiding | null =
     outcome.hiding ?? (builtInHide && !outcome.kept ? BUILT_IN_HIDING : null);
   const hasEffects =
@@ -204,31 +224,38 @@ export function applyFilterOutcome(
 
   if (hiding) {
     onHide?.(element);
-    let releaseHide: (() => void) | undefined = hideElement(itemScope, element);
-    if (hiding.showNote && element.parentNode) {
+    const inItemNote = hideMode === 'collapse' && hiding.showNote;
+    const effectiveMode: HideMode = inItemNote ? 'children' : hideMode;
+    let releaseHide: (() => void) | undefined = hideElement(itemScope, element, effectiveMode);
+    if (hiding.showNote && (inItemNote || element.parentNode)) {
       const note = createHideNote(element, hiding, (revealed) => {
         if (revealed) {
           releaseHide?.();
           releaseHide = undefined;
         } else if (!releaseHide && !itemScope.disposed) {
-          releaseHide = hideElement(itemScope, element);
+          releaseHide = hideElement(itemScope, element, effectiveMode);
         }
       });
-      // When hiding a table row (e.g. Gmail `<tr>`), wrap the note inside a
-      // full-width `<tr><td colspan="100">` so it spans the entire table.
-      let inserted: HTMLElement = note;
-      if (element.localName === 'tr') {
-        const doc = element.ownerDocument ?? document;
-        const tr = doc.createElement('tr');
-        tr.setAttribute(OWN_ATTR, 'filter-note-row');
-        const td = doc.createElement('td');
-        td.colSpan = 100;
-        td.append(note);
-        tr.append(td);
-        inserted = tr;
+      if (inItemNote) {
+        element.prepend(note);
+        itemScope.add(() => note.remove());
+      } else {
+        // When hiding a table row (e.g. Gmail `<tr>`), wrap the note inside a
+        // full-width `<tr><td colspan="100">` so it spans the entire table.
+        let inserted: HTMLElement = note;
+        if (element.localName === 'tr') {
+          const doc = element.ownerDocument ?? document;
+          const tr = doc.createElement('tr');
+          tr.setAttribute(OWN_ATTR, 'filter-note-row');
+          const td = doc.createElement('td');
+          td.colSpan = 100;
+          td.append(note);
+          tr.append(td);
+          inserted = tr;
+        }
+        element.before(inserted);
+        itemScope.add(() => inserted.remove());
       }
-      element.before(inserted);
-      itemScope.add(() => inserted.remove());
     }
   }
 
