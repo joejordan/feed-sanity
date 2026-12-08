@@ -94,16 +94,21 @@ export function removeDarkReaderLockMeta(
   existing?.remove();
 }
 
-function findShadowLayerAnchor(shadow: ShadowRoot): {
+function findLayerAnchor(container: Element | ShadowRoot): {
   readonly firstHostStyle: Element | null;
   readonly ownLayerStyle: HTMLStyleElement | null;
+  readonly ownBeforeFirstHost: boolean;
 } {
   let firstHostStyle: Element | null = null;
   let ownLayerStyle: HTMLStyleElement | null = null;
-  for (const child of shadow.children) {
+  let ownBeforeFirstHost = false;
+  for (const child of container.children) {
     const tag = child.localName;
     if (tag === 'style' && child.id === LAYER_ORDER_STYLE_ID) {
       ownLayerStyle = child as HTMLStyleElement;
+      if (firstHostStyle) {
+        break;
+      }
       continue;
     }
     if (
@@ -117,8 +122,12 @@ function findShadowLayerAnchor(shadow: ShadowRoot): {
       continue;
     }
     firstHostStyle = child;
+    ownBeforeFirstHost = ownLayerStyle !== null;
+    if (ownLayerStyle) {
+      break;
+    }
   }
-  return { firstHostStyle, ownLayerStyle };
+  return { firstHostStyle, ownLayerStyle, ownBeforeFirstHost };
 }
 
 /**
@@ -130,11 +139,10 @@ function findShadowLayerAnchor(shadow: ShadowRoot): {
  * external host stylesheets finish loading, while keeping `#feed_sanity_user_theme`
  * at the end of `<head>` for normal unlayered user CSS.
  *
- * Inside open `ShadowRoot`s, inserts directly before the first non-own `<style>`
- * or `<link rel="stylesheet">` child (never prepending before component markup
- * when a shadow tree only uses `adoptedStyleSheets`, which CSSOM already orders
- * after `<style>` elements) so `:first-child` and `shadowRoot.firstElementChild`
- * stay intact.
+ * Inserts directly before the first non-own `<style>` or `<link rel="stylesheet">`
+ * child so `<meta charset>` / `<title>` stay untouched in `<head>` (avoiding no-op
+ * StyleEngine invalidations when SPAs prepend meta tags) and `:first-child` stays
+ * intact inside open `ShadowRoot`s.
  */
 export function ensureLayerOrderStyle(
   root: Document | ShadowRoot = document,
@@ -151,16 +159,24 @@ export function ensureLayerOrderStyle(
     if (!target) {
       return null;
     }
+    const { firstHostStyle, ownLayerStyle, ownBeforeFirstHost } = findLayerAnchor(target);
     owner = doc;
-    existing = tracked?.isConnected ? tracked : findStyleById(doc, LAYER_ORDER_STYLE_ID);
+    existing = tracked?.isConnected
+      ? tracked
+      : (ownLayerStyle ?? findStyleById(doc, LAYER_ORDER_STYLE_ID));
     place = (style) => {
-      if (style.parentNode !== target || target.firstElementChild !== style) {
+      if (firstHostStyle) {
+        if (style === ownLayerStyle && ownBeforeFirstHost) {
+          return;
+        }
+        firstHostStyle.before(style);
+      } else if (style.parentNode !== target) {
         target.prepend(style);
       }
     };
   } else {
     const shadow = root as ShadowRoot;
-    const { firstHostStyle, ownLayerStyle } = findShadowLayerAnchor(shadow);
+    const { firstHostStyle, ownLayerStyle, ownBeforeFirstHost } = findLayerAnchor(shadow);
     existing = tracked?.isConnected ? tracked : ownLayerStyle;
     if (!firstHostStyle) {
       existing?.remove();
@@ -168,9 +184,10 @@ export function ensureLayerOrderStyle(
     }
     owner = shadow.ownerDocument ?? document;
     place = (style) => {
-      if (style.nextElementSibling !== firstHostStyle) {
-        firstHostStyle.before(style);
+      if (style === ownLayerStyle && ownBeforeFirstHost) {
+        return;
       }
+      firstHostStyle.before(style);
     };
   }
 

@@ -35,7 +35,7 @@ import {
 import { TS_REPLIES_MATCH_POSTS_KEY, TS_REPLY_SHIELD_KEYS } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
 import { truthSocialPageType } from '../page';
-import { TS_ACCOUNT_SELECTOR } from '../selectors';
+import { TS_ACCOUNT_SELECTOR, TS_STATUS_SELECTOR } from '../selectors';
 
 const REPLY_UI_STYLE_ID = 'feed_sanity_ts_reply_ui';
 const REPLY_UI_CSS = `
@@ -125,40 +125,47 @@ function readPostOpHandle(loc: Pick<Location, 'pathname'> = location): string | 
 const SORT_MENU_OPTION_SELECTOR =
   '[role="menuitem"], [role="option"], [role="menu"] button, [role="listbox"] button';
 const SORT_MENU_WAIT_MS = 1500;
+const SORT_TRIGGER_WAIT_MS = 4000;
 
-function trySelectReplySort(
+function classifyReplySortButton(
+  btn: HTMLButtonElement,
+  targetSort: ReplySortTarget,
+  ignoreButton: HTMLButtonElement | null,
+): 'done' | 'trigger' | null {
+  if (btn.hasAttribute(OWN_ATTR) || btn.closest(TS_STATUS_SELECTOR) !== null) {
+    return null;
+  }
+  const text = (btn.textContent ?? '').trim().toLowerCase();
+  if (text === targetSort) {
+    return btn === ignoreButton ? null : 'done';
+  }
+  if (text === 'trending' || VALID_REPLY_SORTS.has(text) || text.startsWith('sort by')) {
+    return 'trigger';
+  }
+  return null;
+}
+
+function trySelectReplySortButton(
   doc: Document,
+  btn: HTMLButtonElement,
   targetSort: ReplySortTarget,
   ignoreButton: HTMLButtonElement | null,
 ): { readonly status: 'done' | 'clicked' | 'missing'; readonly button: HTMLButtonElement | null } {
-  let trigger: HTMLButtonElement | null = null;
-  for (const btn of doc.querySelectorAll<HTMLButtonElement>('main button')) {
-    if (btn.hasAttribute(OWN_ATTR)) {
-      continue;
-    }
-    const text = (btn.textContent ?? '').trim().toLowerCase();
-    if (text === targetSort) {
-      if (btn === ignoreButton) {
-        continue;
-      }
-      return { status: 'done', button: btn };
-    }
-    if (text === 'trending' || VALID_REPLY_SORTS.has(text) || text.startsWith('sort by')) {
-      trigger = btn;
-      break;
-    }
+  const match = classifyReplySortButton(btn, targetSort, ignoreButton);
+  if (match === 'done') {
+    return { status: 'done', button: btn };
   }
-  if (!trigger) {
+  if (match !== 'trigger') {
     return { status: 'missing', button: null };
   }
-  trigger.click();
+  btn.click();
   for (const opt of doc.querySelectorAll<HTMLElement>(SORT_MENU_OPTION_SELECTOR)) {
     if ((opt.textContent ?? '').trim().toLowerCase() === targetSort) {
       opt.click();
-      return { status: 'done', button: trigger };
+      return { status: 'done', button: btn };
     }
   }
-  return { status: 'clicked', button: trigger };
+  return { status: 'clicked', button: btn };
 }
 
 interface ReplyFilterBar {
@@ -426,9 +433,12 @@ export default defineTruthSocialFeature({
       if (revealAllActive) {
         return null;
       }
-      const shieldReason = evaluateContentShields(status.signals, effectiveShields());
-      if (shieldReason !== null) {
-        return shieldReason;
+      const shields = effectiveShields();
+      if (hasActiveContentShields(shields)) {
+        const shieldReason = evaluateContentShields(status.signals, shields);
+        if (shieldReason !== null) {
+          return shieldReason;
+        }
       }
       if (keywords.length > 0) {
         const lower = status.readLowerText();
@@ -590,6 +600,67 @@ export default defineTruthSocialFeature({
       flushUi();
     };
 
+    let sortWaitScope: Scope | undefined;
+
+    const watchTimedOnce = (
+      selector: string,
+      timeoutMs: number,
+      onMatch: (el: Element) => boolean | (() => void),
+    ): void => {
+      sortWaitScope?.dispose();
+      if (!watchScope || watchScope.disposed) {
+        return;
+      }
+      const waitScope = watchScope.child();
+      sortWaitScope = waitScope;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      waitScope.add(() => {
+        if (timer !== undefined) {
+          globalThis.clearTimeout(timer);
+          timer = undefined;
+        }
+        if (sortWaitScope === waitScope) {
+          sortWaitScope = undefined;
+        }
+      });
+      let matched = false;
+      let afterMatch: (() => void) | undefined;
+      waitScope.add(
+        watchOnce(page.watch, selector, (el) => {
+          const outcome = onMatch(el);
+          if (!outcome) {
+            return false;
+          }
+          matched = true;
+          if (typeof outcome === 'function') {
+            afterMatch = outcome;
+          }
+          waitScope.dispose();
+          afterMatch?.();
+          afterMatch = undefined;
+          return true;
+        }),
+      );
+      if (!matched && !waitScope.disposed) {
+        timer = globalThis.setTimeout(() => waitScope.dispose(), timeoutMs);
+      }
+    };
+
+    const waitForSortMenuOption = (targetSort: ReplySortTarget, path: string): void => {
+      watchTimedOnce(SORT_MENU_OPTION_SELECTOR, SORT_MENU_WAIT_MS, (opt) => {
+        if (location.pathname !== path || defaultSort !== targetSort) {
+          return true;
+        }
+        if ((opt.textContent ?? '').trim().toLowerCase() !== targetSort) {
+          return false;
+        }
+        if (opt instanceof HTMLElement) {
+          opt.click();
+        }
+        return true;
+      });
+    };
+
     const maybeApplyDefaultSort = (): void => {
       if (
         defaultSort === 'default' ||
@@ -599,28 +670,23 @@ export default defineTruthSocialFeature({
         return;
       }
       const targetSort = defaultSort;
-      const { status, button } = trySelectReplySort(page.doc, targetSort, lastAppliedSortButton);
-      if (status !== 'missing') {
-        sortAttemptedForPath = location.pathname;
-        lastAppliedSortButton = button;
-      }
-      if (status === 'clicked' && watchScope && !watchScope.disposed) {
-        const menuScope = watchScope.child();
-        const timer = globalThis.setTimeout(() => menuScope.dispose(), SORT_MENU_WAIT_MS);
-        menuScope.add(() => globalThis.clearTimeout(timer));
-        menuScope.add(
-          watchOnce(page.watch, SORT_MENU_OPTION_SELECTOR, (opt) => {
-            if ((opt.textContent ?? '').trim().toLowerCase() !== targetSort) {
-              return false;
-            }
-            if (opt instanceof HTMLElement) {
-              opt.click();
-            }
-            menuScope.dispose();
-            return true;
-          }),
-        );
-      }
+      const path = location.pathname;
+      sortAttemptedForPath = path;
+      // Run a single initial scan via `watchOnce` and wait briefly if the sort button mounts late.
+      watchTimedOnce('main button', SORT_TRIGGER_WAIT_MS, (el) => {
+        if (location.pathname !== path || defaultSort !== targetSort) {
+          return true;
+        }
+        if (!(el instanceof HTMLButtonElement)) {
+          return false;
+        }
+        const result = trySelectReplySortButton(page.doc, el, targetSort, lastAppliedSortButton);
+        if (result.status === 'missing') {
+          return false;
+        }
+        lastAppliedSortButton = result.button;
+        return result.status === 'clicked' ? () => waitForSortMenuOption(targetSort, path) : true;
+      });
     };
 
     const shouldWatchCurrentRoute = (): boolean =>
@@ -690,6 +756,7 @@ export default defineTruthSocialFeature({
           revealAllActive = false;
           sortAttemptedForPath = null;
           lastAppliedSortButton = null;
+          sortWaitScope?.dispose();
           queueMicrotask(() => {
             if (!scope.disposed) {
               ensureWatching();
@@ -751,6 +818,7 @@ export default defineTruthSocialFeature({
         defaultSort = next;
         sortAttemptedForPath = null;
         lastAppliedSortButton = null;
+        sortWaitScope?.dispose();
       }
       syncIfReady();
     });

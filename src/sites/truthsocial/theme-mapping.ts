@@ -45,6 +45,7 @@ const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => strin
 
 const TRUTHSOCIAL_MEDIA_PRESERVE_SELECTORS = [
   '.media-gallery *',
+  '[data-testid="video-container"]',
   '[data-testid="video-container"] *',
   '[data-testid="still-image-container"] *',
   '[role="region"][aria-roledescription="carousel"] *',
@@ -178,8 +179,8 @@ nav.sticky {
 :where(html:not(.dark)) :is(.border-gray-200, .border-gray-300) {
   border-color: ${p.border} !important;
 }
-:where(html.dark) :is(.dark\\:divide-gray-800, .dark\\:divide-gray-700\\/50) > :not(:last-child),
-:where(html:not(.dark)) .divide-gray-300 > :not(:last-child) {
+:where(html.dark) :is(.dark\\:divide-gray-800, .dark\\:divide-gray-700\\/50) > :is(div, li, article, section, a, button):not(:last-child),
+:where(html:not(.dark)) .divide-gray-300 > :is(div, li, article, section, a, button):not(:last-child) {
   border-color: ${p.border} !important;
 }
 :where(html.dark) :is(.dark\\:ring-gray-900, .dark\\:ring-gray-800),

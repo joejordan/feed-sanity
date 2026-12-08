@@ -9,6 +9,7 @@ import {
   DEFAULT_SHELL_LANDMARKS,
   resolveOverlayScopes,
 } from '../theme-effects/surfaces';
+import { splitMediaPreserveSelectors } from './types';
 
 const SHELL_SYNC_DEBOUNCE_MS = 60;
 
@@ -104,7 +105,7 @@ export function createBackdropShellManager(
       ...(surfaces?.feedCards ?? []),
     ]),
   ];
-  const preservedBases = (mediaPreserveSelectors ?? []).filter((sel) => !sel.trim().endsWith(' *'));
+  const preservedBases = splitMediaPreserveSelectors(mediaPreserveSelectors).allBases;
   const popupGroup = compileSelectorGroup(popupBoundaries);
   const opaqueSurfaceGroup = compileSelectorGroup([
     ...contentSurfaces,

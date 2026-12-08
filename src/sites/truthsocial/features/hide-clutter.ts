@@ -249,41 +249,122 @@ export default defineTruthSocialFeature({
     watchOptionScope(options, scope, 'ts_hide_truth_plus', (optScope) => {
       optScope.add(addStyle(TRUTH_PLUS_STYLE_ID, TRUTH_PLUS_CSS, page.doc));
       const tracker = createHiddenTargetTracker(optScope);
-      // The Truth+ left-rail entry is rendered as a `<button>` rather than an `<a>` link.
-      optScope.add(
-        page.watch('aside button, nav button', {
-          added: (el) => {
-            if (el.hasAttribute(OWN_ATTR)) {
-              return;
+      const trackedRails = new Set<Element>();
+      const hiddenByRail = new Map<Element, Set<Element>>();
+      const dirtyRails = new Set<Element>();
+      let railFlushQueued = false;
+
+      const scanRail = (rail: Element): void => {
+        const nextHidden = new Set<Element>();
+        // The Truth+ left-rail entry is rendered as a `<button>` rather than an `<a>` link.
+        for (const btn of rail.querySelectorAll('button')) {
+          if (btn.hasAttribute(OWN_ATTR)) {
+            continue;
+          }
+          const label = (btn.textContent ?? '').replaceAll(/\s+/g, ' ').trim();
+          const aria = (btn.getAttribute('aria-label') ?? '').trim();
+          if (/^truth\+$/i.test(label) || /^truth\+$/i.test(aria)) {
+            nextHidden.add(btn);
+          }
+        }
+        // Right-rail "Live" section still mounts even when no `[data-testid="live-show-card"]` rows are active.
+        if (rail.matches(TS_RIGHT_RAIL_SELECTOR)) {
+          for (const card of rail.querySelectorAll(':scope > div > div')) {
+            if (card.hasAttribute(OWN_ATTR)) {
+              continue;
             }
-            const label = (el.textContent ?? '').replaceAll(/\s+/g, ' ').trim();
-            const aria = (el.getAttribute('aria-label') ?? '').trim();
-            if (/^truth\+$/i.test(label) || /^truth\+$/i.test(aria)) {
-              tracker.hide(el, el);
-            }
-          },
-          removed: (el) => {
-            tracker.releaseFor(el);
-          },
-        }),
-      );
-      // Right-rail "Live" section still mounts even when no `[data-testid="live-show-card"]` rows are active.
-      optScope.add(
-        page.watch(`${TS_RIGHT_RAIL_SELECTOR} > div > div`, {
-          added: (el) => {
-            if (el.hasAttribute(OWN_ATTR)) {
-              return;
-            }
-            const heading = el.querySelector('h1, h2, h3, h4, p, span')?.textContent?.trim() ?? '';
+            const heading =
+              card.querySelector('h1, h2, h3, h4, p, span')?.textContent?.trim() ?? '';
             if (heading === 'Live') {
-              tracker.hide(el, el);
+              nextHidden.add(card);
             }
-          },
-          removed: (el) => {
+          }
+        }
+        const prevHidden = hiddenByRail.get(rail);
+        if (prevHidden) {
+          for (const el of prevHidden) {
+            if (!nextHidden.has(el)) {
+              tracker.releaseFor(el);
+            }
+          }
+        }
+        for (const el of nextHidden) {
+          tracker.hide(el, el);
+        }
+        hiddenByRail.set(rail, nextHidden);
+      };
+
+      const releaseRail = (rail: Element): void => {
+        trackedRails.delete(rail);
+        dirtyRails.delete(rail);
+        const prev = hiddenByRail.get(rail);
+        if (prev) {
+          for (const el of prev) {
             tracker.releaseFor(el);
+          }
+          hiddenByRail.delete(rail);
+        }
+      };
+
+      const scheduleRailScan = (rail: Element): void => {
+        dirtyRails.add(rail);
+        if (railFlushQueued) {
+          return;
+        }
+        railFlushQueued = true;
+        queueMicrotask(() => {
+          railFlushQueued = false;
+          if (optScope.disposed) {
+            dirtyRails.clear();
+            return;
+          }
+          for (const railEl of [...dirtyRails]) {
+            dirtyRails.delete(railEl);
+            if (trackedRails.has(railEl) && railEl.isConnected) {
+              scanRail(railEl);
+            }
+          }
+        });
+      };
+
+      // Watch only `<aside>`/`<nav>` rails (never buttons/divs inside `<main>`) so
+      // Virtuoso feed scrolling triggers zero clutter queries.
+      optScope.add(
+        page.watch('aside, nav', {
+          added: (rail) => {
+            if (rail.hasAttribute(OWN_ATTR) || rail.parentElement?.closest('aside, nav') !== null) {
+              return;
+            }
+            trackedRails.add(rail);
+            scanRail(rail);
+          },
+          removed: releaseRail,
+        }),
+      );
+      optScope.add(
+        page.env.watcher.watchTree({
+          mutated: (parent) => {
+            if (trackedRails.size === 0) {
+              return;
+            }
+            for (let cur: Element | null = parent; cur !== null; cur = cur.parentElement) {
+              if (trackedRails.has(cur)) {
+                scheduleRailScan(cur);
+                return;
+              }
+              const tag = cur.localName;
+              if (tag === 'main' || tag === 'body' || tag === 'html') {
+                return;
+              }
+            }
           },
         }),
       );
+      optScope.add(() => {
+        trackedRails.clear();
+        hiddenByRail.clear();
+        dirtyRails.clear();
+      });
     });
 
     for (const [key, rule] of Object.entries(STYLE_RULES) as [

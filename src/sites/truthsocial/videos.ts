@@ -17,10 +17,11 @@ import {
 import { isTruthSocialMediaAddress } from './urls';
 
 function resolveTruthSocialVideoSurface(video: HTMLVideoElement): string {
-  if (
-    video.closest('[role="region"][aria-roledescription="carousel"]') !== null ||
-    new URLSearchParams(location.search).get('watch') === 'true'
-  ) {
+  const { search } = location;
+  if (search.includes('watch=true') && new URLSearchParams(search).get('watch') === 'true') {
+    return 'watch';
+  }
+  if (video.closest('[role="region"][aria-roledescription="carousel"]') !== null) {
     return 'watch';
   }
   return 'feed';

@@ -362,3 +362,37 @@ export interface SiteThemeMapping {
   /** Opt-in automatic stylesheet compiler + real-time contrast/polarity self-healer. */
   readonly adaptive?: AdaptiveThemeMappingOptions;
 }
+
+/**
+ * Splits `mediaPreserveSelectors` into self-or-ancestor selectors (`S`),
+ * strict-ancestor container bases (`S` stripped from `S *` not already in `self`),
+ * and the deduplicated union `allBases`.
+ */
+export function splitMediaPreserveSelectors(selectors?: readonly string[]): {
+  readonly self: readonly string[];
+  readonly strictChildren: readonly string[];
+  readonly allBases: readonly string[];
+} {
+  if (!selectors || selectors.length === 0) {
+    return { self: [], strictChildren: [], allBases: [] };
+  }
+  const selfSet = new Set<string>();
+  const strictBases: string[] = [];
+  for (const raw of selectors) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (trimmed.endsWith(' *') && !trimmed.includes(',')) {
+      const base = trimmed.slice(0, -2).trim();
+      if (base && !/[>+~]$/.test(base)) {
+        strictBases.push(base);
+        continue;
+      }
+    }
+    selfSet.add(trimmed);
+  }
+  const self = [...selfSet];
+  const strictChildren = [...new Set(strictBases.filter((base) => !selfSet.has(base)))];
+  return { self, strictChildren, allBases: [...self, ...strictChildren] };
+}

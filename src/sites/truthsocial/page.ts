@@ -87,16 +87,17 @@ function matchesPrefix(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/**
- * Classifies a Truth Social URL without returning handles, post IDs, group slugs,
- * or search queries. Safe for Diagnostics bug reports.
- */
-export function truthSocialPageType(
-  loc: Pick<Location, 'pathname' | 'search'> = location,
-): TruthSocialPageType {
-  const path = loc.pathname.replace(/\/+$/, '') || '/';
+let cachedPathname = '';
+let cachedSearch = '';
+let cachedPageType: TruthSocialPageType | null = null;
+
+function classifyTruthSocialPath(pathname: string, search: string): TruthSocialPageType {
+  const path = pathname.replace(/\/+$/, '') || '/';
   if (path === '/') {
-    const params = new URLSearchParams(loc.search);
+    if (!search || !search.includes('watch=')) {
+      return 'home';
+    }
+    const params = new URLSearchParams(search);
     return params.get('watch') === 'true' ? 'watch' : 'home';
   }
   if (/^\/@[^/]+\/(?:posts\/)?\d+$/.test(path)) {
@@ -120,6 +121,26 @@ export function truthSocialPageType(
     return 'search';
   }
   return 'other';
+}
+
+/**
+ * Classifies a Truth Social URL without returning handles, post IDs, group slugs,
+ * or search queries. Safe for Diagnostics bug reports.
+ */
+export function truthSocialPageType(
+  loc?: Pick<Location, 'pathname' | 'search'>,
+): TruthSocialPageType {
+  if (loc !== undefined) {
+    return classifyTruthSocialPath(loc.pathname, loc.search);
+  }
+  const { pathname, search } = location;
+  if (cachedPageType !== null && pathname === cachedPathname && search === cachedSearch) {
+    return cachedPageType;
+  }
+  cachedPathname = pathname;
+  cachedSearch = search;
+  cachedPageType = classifyTruthSocialPath(pathname, search);
+  return cachedPageType;
 }
 
 /**

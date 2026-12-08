@@ -1032,4 +1032,44 @@ describe('core/theming/healer', () => {
     scope.dispose();
     env.dispose();
   });
+
+  it('prunes strict-child S * mediaPreserveSelectors and root-scoped html[...] * selectors in top-down walks', () => {
+    document.body.style.backgroundColor = warmPaper.background;
+    const gallery = document.createElement('div');
+    gallery.className = 'media-gallery';
+    gallery.style.backgroundColor = 'rgb(20, 20, 20)';
+    const overlay = document.createElement('div');
+    overlay.style.backgroundColor = 'rgb(20, 20, 20)';
+    overlay.textContent = 'Caption';
+    gallery.append(overlay);
+    const outside = document.createElement('div');
+    outside.style.backgroundColor = 'rgb(20, 20, 20)';
+    outside.textContent = 'Card';
+    document.body.append(gallery, outside);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope, {
+      mediaPreserveSelectors: ['.media-gallery *', 'html[data-theater="1"] *'],
+    });
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+
+    // `.media-gallery *` preserves descendants without blocking `.media-gallery` itself, and heals outside cards.
+    expect(gallery.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(overlay.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(outside.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    // Root-scoped `html[data-theater="1"] *` skips the entire body in `healNow()`.
+    healer.setPalette(null);
+    document.documentElement.setAttribute('data-theater', '1');
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+    expect(outside.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+
+    document.documentElement.removeAttribute('data-theater');
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
 });

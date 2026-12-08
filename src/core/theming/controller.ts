@@ -316,7 +316,10 @@ export function createThemeController(
   const effectiveTheme = (): ResolvedTheme | null =>
     previewTheme === undefined ? savedTheme : previewTheme;
 
-  const disableThemeSheetsForMeasure = (includeShadowRoots: boolean): (() => void) => {
+  const disableThemeSheetsForMeasure = (
+    includeShadowRoots: boolean,
+    includeDarkReader = false,
+  ): (() => void) => {
     const toggled: CSSStyleSheet[] = [];
     const disableEl = (el: HTMLStyleElement | Element | null | undefined): void => {
       const sheet = el && el.localName === 'style' ? (el as HTMLStyleElement).sheet : null;
@@ -336,6 +339,11 @@ export function createThemeController(
       );
       disableEl(root.querySelector(`#${HEALER_STYLE_ID}`));
       disableEl(root.querySelector(`#${THEME_TRANSITION_STYLE_ID}`));
+      if (includeDarkReader) {
+        for (const drStyle of root.querySelectorAll('style.darkreader')) {
+          disableEl(drStyle);
+        }
+      }
     };
     toggleRoot(env.doc);
     if (includeShadowRoots) {
@@ -353,7 +361,7 @@ export function createThemeController(
   };
 
   const detectNativeHostScheme = (): ThemeColorScheme | null => {
-    const restore = disableThemeSheetsForMeasure(false);
+    const restore = disableThemeSheetsForMeasure(false, true);
     try {
       return detectConfirmedHostColorScheme(env.doc, mapping.rootSelectors);
     } finally {

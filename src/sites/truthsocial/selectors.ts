@@ -58,7 +58,7 @@ export const TS_AD_SLOT: LocatorSpec = {
 /** Native HTML5 `<video>` element inside posts and the Watch viewer. */
 export const TS_VIDEO: LocatorSpec = {
   name: 'truthsocial-video',
-  mode: 'first',
+  mode: 'any',
   strategies: [
     {
       selector: 'video[data-testid="video"]',
@@ -89,13 +89,10 @@ export const TS_VIDEO_CONTROL: LocatorSpec = {
 /** Video player container wrapping `video[data-testid="video"]`. */
 export const TS_VIDEO_CONTAINER_SELECTOR = '[data-testid="video-container"]';
 
-/** Status content wrapper and markup paragraph. */
-export const TS_STATUS_CONTENT_SELECTOR = '[data-testid="status-content"]';
+/** Status markup, account, and quoted-status selectors. */
 export const TS_MARKUP_SELECTOR = 'p[data-testid="markup"]';
 export const TS_ACCOUNT_SELECTOR = '[data-testid="account"]';
-export const TS_ACTION_BAR_SELECTOR = '[data-testid="status-action-bar"]';
 export const TS_QUOTED_STATUS_SELECTOR = '[data-testid="quoted-status"]';
-export const TS_MEDIA_IMAGE_SELECTOR = '.media-gallery [data-testid="still-image-container"] img';
 
 /** Clutter and Truth+ promo selectors. */
 export const TS_TRUTH_PLUS_PANEL_SELECTOR = '[data-testid="truth-plus-panel"]';

@@ -1009,4 +1009,78 @@ describe('truthSocialSite adapter', () => {
       TS_INTERSTITIAL_AD_SELECTOR,
     );
   });
+
+  it('preserves word boundaries across <br> and inline links, detects promoted/ReTruth wrappers, and catches late rail/sort elements', async () => {
+    const { main, list } = mountShell('/@op/posts/8888');
+
+    const multiLine = buildStatusItem({
+      index: 0,
+      id: '8888',
+      bodyHtml: 'First<br>Second<a href="https://example.org">link</a>Third',
+    });
+    const promoted = buildStatusItem({
+      index: 1,
+      id: '8889',
+      bodyHtml: 'Promoted offer.',
+      isPromoted: true,
+    });
+    const retruth = buildStatusItem({
+      index: 2,
+      id: '8890',
+      bodyHtml: 'Shared post.',
+      isReTruth: true,
+    });
+    list.append(multiLine, promoted, retruth);
+
+    const parsedMulti = buildTruthSocialStatus(multiLine.querySelector('[data-testid="status"]')!);
+    expect(parsedMulti.signals.wordCount).toBe(3);
+    const parsedPromoted = buildTruthSocialStatus(
+      promoted.querySelector('[data-testid="status"]')!,
+    );
+    expect(parsedPromoted.isAd).toBe(true);
+    const parsedReTruth = buildTruthSocialStatus(retruth.querySelector('[data-testid="status"]')!);
+    expect(parsedReTruth.isReTruth).toBe(true);
+
+    // Right rail with dynamically added "Live" section and late-mounted sort button + async menu.
+    const rightRail = document.createElement('aside');
+    const railInner = document.createElement('div');
+    rightRail.append(railInner);
+    main.after(rightRail);
+
+    const session = await bootTruthSocial();
+    cleanups.push(session.dispose);
+
+    const liveCard = document.createElement('div');
+    const liveHeading = document.createElement('h2');
+    liveHeading.textContent = 'Live';
+    liveCard.append(liveHeading);
+    railInner.append(liveCard);
+
+    await vi.waitFor(() => {
+      expect(liveCard.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    });
+
+    session.options.set('ts_replies_default_sort', 'newest');
+    const onNewest = vi.fn();
+    const lateSortBtn = document.createElement('button');
+    lateSortBtn.type = 'button';
+    lateSortBtn.textContent = 'Trending';
+    lateSortBtn.addEventListener('click', () => {
+      queueMicrotask(() => {
+        const menu = document.createElement('div');
+        menu.setAttribute('role', 'menu');
+        const newest = document.createElement('button');
+        newest.setAttribute('role', 'menuitem');
+        newest.textContent = 'Newest';
+        newest.addEventListener('click', onNewest);
+        menu.append(newest);
+        document.body.append(menu);
+      });
+    });
+    main.prepend(lateSortBtn);
+
+    await vi.waitFor(() => {
+      expect(onNewest).toHaveBeenCalledTimes(1);
+    });
+  });
 });

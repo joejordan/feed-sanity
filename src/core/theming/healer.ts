@@ -40,7 +40,7 @@ import {
   softBrandAccent,
   WCAG_AA_TEXT_CONTRAST,
 } from './color';
-import { withThemeLayerOrder, wrapThemeLayer } from './types';
+import { splitMediaPreserveSelectors, withThemeLayerOrder, wrapThemeLayer } from './types';
 
 export const HEAL_BG_ATTR = 'data-fs-heal-bg';
 export const HEAL_FG_ATTR = 'data-fs-heal-fg';
@@ -190,39 +190,58 @@ export function isStyleHidden(style: CSSStyleDeclaration): boolean {
   return style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0';
 }
 
-// Unicode Block Elements (U+2580–U+259F, e.g. `████` full-block loading skeletons).
-const BLOCK_SKELETON_ONLY_RE = /^[\s\u2580-\u259F]+$/;
+export type DirectTextKind = 'none' | 'skeleton' | 'text';
 
-/** True when `el` owns at least one non-whitespace direct text child node. */
-export function hasDirectText(el: Element): boolean {
-  for (const child of el.childNodes) {
-    if (child.nodeType === Node.TEXT_NODE && (child.nodeValue?.trim().length ?? 0) > 0) {
-      return true;
-    }
-  }
-  return false;
+function isWhitespaceCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0x16_80 ||
+    (code >= 0x20_00 && code <= 0x20_0a) ||
+    code === 0x20_28 ||
+    code === 0x20_29 ||
+    code === 0x20_2f ||
+    code === 0x20_5f ||
+    code === 0x30_00 ||
+    code === 0xfe_ff
+  );
 }
 
 /**
- * True when `el` owns direct text consisting solely of Unicode Block Elements
- * (e.g. `████████` skeleton text loaders) rather than readable prose.
+ * Classifies `el`'s direct text child nodes in a single allocation-free pass:
+ * - `'none'`: no non-whitespace direct text
+ * - `'skeleton'`: non-whitespace direct text consisting solely of Unicode Block Elements (`U+2580–U+259F`, e.g. `████`)
+ * - `'text'`: contains at least one readable non-block character
  */
-export function isBlockSkeletonText(el: Element): boolean {
+export function classifyDirectText(el: Element): DirectTextKind {
   let hasBlock = false;
   for (const child of el.childNodes) {
     if (child.nodeType !== Node.TEXT_NODE) {
       continue;
     }
     const text = child.nodeValue;
-    if (!text || text.trim().length === 0) {
+    if (!text) {
       continue;
     }
-    if (!BLOCK_SKELETON_ONLY_RE.test(text)) {
-      return false;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (isWhitespaceCode(code)) {
+        continue;
+      }
+      if (code >= 0x25_80 && code <= 0x25_9f) {
+        hasBlock = true;
+        continue;
+      }
+      return 'text';
     }
-    hasBlock = true;
   }
-  return hasBlock;
+  return hasBlock ? 'skeleton' : 'none';
+}
+
+/** True when `el` owns at least one non-whitespace direct text child node. */
+export function hasDirectText(el: Element): boolean {
+  return classifyDirectText(el) !== 'none';
 }
 
 function isZeroCornerRadius(raw: string): boolean {
@@ -953,20 +972,19 @@ export function createThemeHealer(
   const pendingQueue = new Set<Element>();
   const dynamicRings = new Map<string, string>();
   const mediaList = options.mediaPreserveSelectors ?? [];
-  const mediaSelector = mediaList.join(', ');
   // Only root/document-scoped media selectors (`html[...]`, `:root`) can flip
   // exclusion status on SPA route changes without DOM mutations.
   const hasRootScopedMediaPreserve = mediaList.some((sel) =>
     /(?:^|[\s,(])(?:html|:root)\b/i.test(sel),
   );
-  // For `el.closest(...)`, any `S *` entry whose base `S` is also listed is redundant.
-  const mediaSet = new Set(mediaList.map((s) => s.trim()));
-  const mediaClosestSelector = mediaList
-    .filter((sel) => {
-      const trimmed = sel.trim();
-      return !(trimmed.endsWith(' *') && mediaSet.has(trimmed.slice(0, -2)));
-    })
-    .join(', ');
+  // Split `mediaList` into self-or-ancestor selectors (`S`) and strict-ancestor
+  // container bases (`S` stripped from `S *`). Evaluating `el.closest(S)` /
+  // `el.parentElement?.closest(S)` runs in O(D) instead of O(D^2) for `S *`,
+  // and lets top-down walks prune descendants at container `S` in O(1).
+  const splitMedia = splitMediaPreserveSelectors(mediaList);
+  const mediaSelfOrAncestorSelector = splitMedia.self.join(', ');
+  const mediaStrictAncestorSelector = splitMedia.strictChildren.join(', ');
+  const hasMediaPreserve = Boolean(mediaSelfOrAncestorSelector || mediaStrictAncestorSelector);
   const shellSelectors = options.transparentShellSelectors ?? [];
   const brandOklch = parseBrandColorsOklch(options.brandColors);
   const neutralMaxChroma = options.neutralMaxChroma ?? DEFAULT_NEUTRAL_MAX_CHROMA;
@@ -1036,9 +1054,9 @@ export function createThemeHealer(
     if (isBaseExcluded(el)) {
       return true;
     }
-    if (mediaSelector) {
+    if (mediaSelfOrAncestorSelector) {
       try {
-        if (el.matches(mediaSelector)) {
+        if (el.matches(mediaSelfOrAncestorSelector)) {
           return true;
         }
       } catch {
@@ -1048,16 +1066,37 @@ export function createThemeHealer(
     return false;
   };
 
-  const isMediaPreserved = (el: Element): boolean => {
-    if (!mediaClosestSelector) {
+  const isMediaChildrenExcluded = (el: Element): boolean => {
+    if (!mediaStrictAncestorSelector) {
       return false;
     }
     try {
-      return el.closest(mediaClosestSelector) !== null;
+      return el.matches(mediaStrictAncestorSelector);
     } catch {
       // Ignore invalid custom media preserve selector.
       return false;
     }
+  };
+
+  const isMediaPreserved = (el: Element): boolean => {
+    if (!hasMediaPreserve) {
+      return false;
+    }
+    try {
+      if (mediaSelfOrAncestorSelector && el.closest(mediaSelfOrAncestorSelector) !== null) {
+        return true;
+      }
+      if (
+        mediaStrictAncestorSelector &&
+        el.parentElement !== null &&
+        el.parentElement.closest(mediaStrictAncestorSelector) !== null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid custom media preserve selector.
+    }
+    return false;
   };
 
   const isEntryExcluded = (el: Element): boolean => {
@@ -1379,24 +1418,29 @@ export function createThemeHealer(
         !isAlreadyActiveAccent(bg) &&
         isNeutralColor(bg, neutralMaxChroma, bgOklch) &&
         colorSchemeOf(bg, bgOklch) !== activeHostScheme &&
-        !sameRgbaApprox(bg, bgRoleRgba.inverted, 12) &&
-        isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view, neutralMaxChroma)
+        !sameRgbaApprox(bg, bgRoleRgba.inverted, 12)
       ) {
-        // Skip buttons already painted in the active theme's normal surface + text tokens
-        // unless an inline style explicitly declares a raw opposite-of-host inverted fill.
-        const inlineBgRaw = el instanceof HTMLElement ? el.style.backgroundColor : '';
-        const inlineBg = inlineBgRaw ? parseCssColor(inlineBgRaw) : null;
-        const hasRawInvertedInlineBg =
-          inlineBg !== null &&
-          inlineBg.a >= 0.95 &&
-          isNeutralColor(inlineBg, neutralMaxChroma) &&
-          colorSchemeOf(inlineBg) !== activeHostScheme;
+        // Check O(1) palette surface match before touching `el.style` or calling
+        // `isIntentionalInvertedPill` (which runs `closest()`, `querySelector()`, and `getBoundingClientRect()`).
         const isAlreadyPaletteSurface =
           isPaletteSurfaceBg(bg, 6) &&
           (!fg ||
             sameRgbaApprox(fg, paletteTextRgba, 6) ||
             sameRgbaApprox(fg, paletteMutedRgba, 6));
-        if (hasRawInvertedInlineBg || !isAlreadyPaletteSurface) {
+        let hasRawInvertedInlineBg = false;
+        if (isAlreadyPaletteSurface && el.hasAttribute('style') && el instanceof HTMLElement) {
+          const inlineBgRaw = el.style.backgroundColor;
+          const inlineBg = inlineBgRaw ? parseCssColor(inlineBgRaw) : null;
+          hasRawInvertedInlineBg =
+            inlineBg !== null &&
+            inlineBg.a >= 0.95 &&
+            isNeutralColor(inlineBg, neutralMaxChroma) &&
+            colorSchemeOf(inlineBg) !== activeHostScheme;
+        }
+        if (
+          (hasRawInvertedInlineBg || !isAlreadyPaletteSurface) &&
+          isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view, neutralMaxChroma)
+        ) {
           // Cross-polarity inverted CTA pills (e.g. dark-host white Follow/Post buttons under a
           // light theme) remap to `(palette.text, palette.background)` so they never blend into canvas.
           desiredBgRole = 'inverted';
@@ -1466,14 +1510,16 @@ export function createThemeHealer(
 
     let fgRole: HealFgRole | undefined;
     if (fg && fg.a >= 0.3) {
-      if (isBlockSkeletonText(el)) {
+      const isInput = INPUT_TAGS.has(el.localName);
+      const directText = isInput ? 'text' : classifyDirectText(el);
+      if (directText === 'skeleton') {
         // Block-character loading skeletons (`████`) are intentionally low-contrast bars,
         // not readable prose: never force them to high-contrast text ink, and remap any
         // opposite-polarity block color (including tinted `palette.text`) to a soft skeleton tone.
         if (colorSchemeOf(fg) !== palette.colorScheme) {
           fgRole = 'skeleton';
         }
-      } else if (INPUT_TAGS.has(el.localName) || hasDirectText(el)) {
+      } else if (directText === 'text') {
         let effectiveBg: RgbaColor;
         if (plannedBg) {
           effectiveBg = plannedBg;
@@ -1783,7 +1829,11 @@ export function createThemeHealer(
             pendingQueue.add(el);
             added++;
           }
-          if (el.localName === 'svg') {
+          if (
+            el.localName === 'svg' ||
+            (el.firstElementChild === null && !el.shadowRoot) ||
+            isMediaChildrenExcluded(el)
+          ) {
             return;
           }
           if (el.shadowRoot && !visitedShadows?.has(el.shadowRoot)) {
@@ -1897,7 +1947,7 @@ export function createThemeHealer(
     const ws = scope.child();
     watcherScope = ws;
     ws.add(env.watcher.watchTree({ added: enqueueAddedElement }));
-    if (mediaClosestSelector && hasRootScopedMediaPreserve) {
+    if (hasMediaPreserve && hasRootScopedMediaPreserve) {
       let urlRecheckQueued = false;
       let routeRequeueTimer: ReturnType<typeof setTimeout> | undefined;
       ws.add(() => {
@@ -1974,6 +2024,11 @@ export function createThemeHealer(
     replaying = false;
   };
 
+  const isBodyMediaExcluded = (): boolean => {
+    const { body } = env.doc;
+    return body !== null && (isMediaPreserved(body) || isMediaChildrenExcluded(body));
+  };
+
   const healNow = (): number => {
     if (!activePalette || disposed) {
       return 0;
@@ -1993,7 +2048,11 @@ export function createThemeHealer(
           if (plan) {
             plans.push(plan);
           }
-          if (el.localName === 'svg') {
+          if (
+            el.localName === 'svg' ||
+            (el.firstElementChild === null && !el.shadowRoot) ||
+            isMediaChildrenExcluded(el)
+          ) {
             return;
           }
           if (el.shadowRoot && !visitedShadows.has(el.shadowRoot)) {
@@ -2007,7 +2066,7 @@ export function createThemeHealer(
       }
     };
 
-    if (env.doc.body) {
+    if (env.doc.body && !isBodyMediaExcluded()) {
       walkAndPlan(env.doc.body);
     }
     for (const shadow of env.shadowRoots) {
@@ -2037,14 +2096,18 @@ export function createThemeHealer(
       completedSubtrees,
       ...(opts?.skipHealed ? { skipHealed: true } : {}),
     };
-    if (env.doc.body) {
+    if (env.doc.body && !isBodyMediaExcluded()) {
       // Queue visible priority landmarks in two passes: first the newest (last in DOM)
       // visible match for every landmark role so late-mounted SPA push-views (both their
       // `[role="main"]` and `[role="navigation"]` sidebar) heal in the very first slice
       // ahead of large earlier background feeds, then any earlier matching landmarks.
       const earlierLandmarks: Element[] = [];
       const enqueueLandmark = (landmark: Element): void => {
-        if (!completedSubtrees.has(landmark) && enqueueSubtree(landmark, 800, subtreeOpts)) {
+        if (
+          !completedSubtrees.has(landmark) &&
+          !isEntryExcluded(landmark) &&
+          enqueueSubtree(landmark, 800, subtreeOpts)
+        ) {
           completedSubtrees.add(landmark);
         }
       };

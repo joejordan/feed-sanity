@@ -20,8 +20,7 @@ import {
   sameRgbaApprox,
 } from './color';
 import {
-  hasDirectText,
-  isBlockSkeletonText,
+  classifyDirectText,
   isIntentionalInvertedPill,
   isOwnUiElement,
   isStyleHidden,
@@ -266,7 +265,7 @@ export function auditThemeCoverage(
 
     // 1. Check WCAG AA text contrast on elements with direct readable text
     //    (skipping Unicode block-character loading skeletons like `████████`).
-    if (fg && fg.a >= 0.3 && hasDirectText(el) && !isBlockSkeletonText(el)) {
+    if (fg && fg.a >= 0.3 && classifyDirectText(el) === 'text') {
       textBoxes.push({ el, rect });
       const effectiveBg = resolveEffectiveBackground(el, view, fallbackBg, bgCache);
       const ratio = rgbaContrastRatio(fg, effectiveBg);

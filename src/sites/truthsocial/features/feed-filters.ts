@@ -285,7 +285,10 @@ export default defineTruthSocialFeature({
       if (flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group') {
         return true;
       }
-      if (evaluateContentShields(status.signals, shieldState) !== null) {
+      if (
+        hasActiveContentShields(shieldState) &&
+        evaluateContentShields(status.signals, shieldState) !== null
+      ) {
         return true;
       }
       if (keywords.length === 0) {
@@ -316,14 +319,10 @@ export default defineTruthSocialFeature({
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (status) => (status.isAd ? 'ad' : 'custom'),
       onHide: pauseMediaIn,
-      testCondition: (status) => {
-        const { postedAt } = status;
-        if (!postedAt) {
-          return;
-        }
-        return (condition, ctx) =>
-          condition.kind === 'age' ? testAgeCondition(condition, postedAt, ctx.now) : undefined;
-      },
+      testCondition: (status) => (condition, ctx) =>
+        condition.kind === 'age'
+          ? testAgeCondition(condition, status.postedAt, ctx.now)
+          : undefined,
     });
 
     let ready = false;
