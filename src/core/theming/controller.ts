@@ -757,12 +757,11 @@ export function createThemeController(
         }
       },
       removed: (el) => {
-        if (
-          !backdropShells.isSyncScheduled() &&
-          (el.childElementCount > 0 ||
-            backdropShells.hasMarked(el) ||
-            backdropShells.matchesAnchor(el))
-        ) {
+        // Drop detached marked shells in O(1); only rescan the document when a
+        // structural landmark/column/card leaves (avoiding 60ms sync storms during
+        // virtualized feed scrolling).
+        backdropShells.pruneRemoved(el);
+        if (!backdropShells.isSyncScheduled() && backdropShells.hasStructuralAnchor(el)) {
           backdropShells.scheduleSync(isBackdropActive);
         }
         if (

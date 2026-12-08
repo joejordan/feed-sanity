@@ -617,6 +617,56 @@ interface PartitionedSelectors {
   readonly isolated: readonly string[];
 }
 
+/**
+ * Injects `excludeClause` directly before the first top-level `::` pseudo-element
+ * so isolated pseudo-element rules (`::before`, `::after`, `::placeholder`, etc.)
+ * never paint over Feed Sanity's own UI or preserved media subtrees. Leaves `:host`
+ * rules untouched per CSS Scoping Level 1.
+ */
+export function injectExcludeBeforePseudo(selector: string, excludeClause: string): string {
+  if (HOST_PSEUDO_HINT.test(selector)) {
+    return selector;
+  }
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < selector.length - 1; i++) {
+    const ch = selector[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+    } else if (ch === '[') {
+      bracketDepth++;
+    } else if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (parenDepth === 0 && bracketDepth === 0 && ch === ':' && selector[i + 1] === ':') {
+      const prefix = selector.slice(0, i);
+      const pseudo = selector.slice(i);
+      if (!prefix) {
+        return selector;
+      }
+      const needsUniversal = /[\s>+~]$/.test(prefix);
+      return `${prefix}${needsUniversal ? '*' : ''}${excludeClause}${pseudo}`;
+    }
+  }
+  return selector;
+}
+
 function partitionSelectors(
   selector: string,
   extraRootSelectors: ReadonlySet<string>,
@@ -975,6 +1025,7 @@ function extractSheet(
   sheet: CSSStyleSheet,
   rules: CSSRuleList,
   matchesMedia: (cond: string) => boolean,
+  matchesSupports: (cond: string) => boolean,
   extraRootSelectors: ReadonlySet<string>,
   rootSelectorsKey: string,
 ): RawSheetExtraction {
@@ -1083,6 +1134,11 @@ function extractSheet(
             continue;
           }
           nextMediaScheme = mediaConditionScheme(cond) ?? mediaScheme;
+        } else if (rule.type === 12) {
+          const cond = (rule as CSSSupportsRule).conditionText ?? '';
+          if (cond && !matchesSupports(cond)) {
+            continue;
+          }
         }
         try {
           walk((rule as CSSGroupingRule).cssRules, nextMediaScheme);
@@ -1200,6 +1256,7 @@ export function compileAdaptiveRootCss(
   const isShadow = root.nodeType === Node.DOCUMENT_FRAGMENT_NODE;
   const win = isShadow ? root.ownerDocument?.defaultView : (root as Document).defaultView;
   const mediaMatchesCache = new Map<string, boolean>();
+  const supportsMatchesCache = new Map<string, boolean>();
   const skipIds = options.skipStyleIds;
   const { set: extraRootSelectors, key: rootSelectorsKey } = normalizeExtraRootSelectors(
     options.rootSelectors,
@@ -1250,6 +1307,23 @@ export function compileAdaptiveRootCss(
     return result;
   };
 
+  const matchesSupports = (cond: string): boolean => {
+    const cached = supportsMatchesCache.get(cond);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let result = true;
+    if (typeof globalThis.CSS?.supports === 'function') {
+      try {
+        result = globalThis.CSS.supports(cond);
+      } catch {
+        result = true;
+      }
+    }
+    supportsMatchesCache.set(cond, result);
+    return result;
+  };
+
   const pushBucketedEntry = (
     entry: ParsedStyleEntry,
     decls: readonly string[],
@@ -1271,7 +1345,8 @@ export function compileAdaptiveRootCss(
       }
     }
     for (const sel of entry.isolated) {
-      targetIsolated.add(`${sel} { ${block} }`);
+      const guarded = injectExcludeBeforePseudo(sel, excludeClause);
+      targetIsolated.add(`${guarded} { ${block} }`);
     }
   };
 
@@ -1352,6 +1427,7 @@ export function compileAdaptiveRootCss(
       sheet,
       rules,
       matchesMedia,
+      matchesSupports,
       extraRootSelectors,
       rootSelectorsKey,
     );

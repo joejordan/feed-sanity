@@ -3,6 +3,7 @@ import { intercept, isPlainPress, PRESS_EVENTS } from '../../core/intercept';
 import { defineFeature } from '../../facebook/feature';
 import { STORY_ID, VIDEO_CONTROL, VIDEO_POST } from '../../facebook/selectors';
 import { storyCardOf, storyMenuOpen, storyPauseButton } from '../../facebook/stories';
+import { markVideoUserAllowed } from '../shared/stop-autoplay';
 import { hasControlAt, isVideoInFullscreen, pointIn } from '../video-layout';
 import { PauseHolds } from './hold';
 
@@ -234,6 +235,7 @@ export default defineFeature({
       const { element } = video;
       if (element.paused) {
         holds.release(element);
+        markVideoUserAllowed(element);
         element.play().catch((error: unknown) => log.debug('could not play the video', error));
       } else {
         element.pause();

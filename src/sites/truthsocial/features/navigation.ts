@@ -161,6 +161,9 @@ export default defineTruthSocialFeature({
         ) {
           return;
         }
+        if (focused && !focused.isConnected) {
+          setFocused(null);
+        }
         if (event.key === '/') {
           const searchInput = page.doc.querySelector<HTMLInputElement>(
             '[role="combobox"] input, input[type="search"], input[placeholder*="Search" i]',
@@ -199,14 +202,12 @@ export default defineTruthSocialFeature({
         }
       };
 
+      page.doc.addEventListener('keydown', onKeyDown);
       optScope.add(
         page.env.watcher.onUrlChange(() => {
-          if (focused && !focused.isConnected) {
-            setFocused(null);
-          }
+          setFocused(null);
         }),
       );
-      page.doc.addEventListener('keydown', onKeyDown);
       optScope.add(() => {
         page.doc.removeEventListener('keydown', onKeyDown);
         setFocused(null);

@@ -3,6 +3,7 @@ import type { RootCssomSnapshot } from './adaptive-compiler';
 import {
   captureCssomSnapshot,
   compileAdaptiveRootCss,
+  injectExcludeBeforePseudo,
   sameCssomSnapshot,
   splitSelectorList,
 } from './adaptive-compiler';
@@ -154,9 +155,11 @@ describe('core/theming/adaptive-compiler', () => {
     expect(compiled).not.toContain(':where(:is(.alpha, .beta))');
     // Translucent brand wash preserved alpha (`12%`).
     expect(compiled).toContain('rgb(180 83 9 / 12%) !important;');
-    // Vendor pseudo-element stayed isolated in its own rule line (not merged with other selectors).
+    // Vendor pseudo-element stayed isolated in its own rule line (not merged with other selectors)
+    // while still excluding Feed Sanity's own UI and media before `::`.
     const mozLine = compiled.split('\n').find((line) => line.includes('::-moz-placeholder'));
-    expect(mozLine?.startsWith('input::-moz-placeholder {')).toBe(true);
+    expect(mozLine?.startsWith('input:not(:where(')).toBe(true);
+    expect(mozLine?.includes('))::-moz-placeholder {')).toBe(true);
   });
 
   it('discovers non-:root theme tokens, honors foreground/background precedence over ring, binds backdrop canvas vars, and compiles targeted host fonts', () => {
@@ -748,5 +751,44 @@ describe('core/theming/adaptive-compiler', () => {
     expect(out).not.toContain('--darkreader-background-ffffff');
     expect(out).not.toContain('.dr-only-surface');
     expect(out).toContain('.host-card');
+  });
+
+  it('injects excludeClause before :: pseudo-elements and gates @supports rules via CSS.supports()', () => {
+    const excl = ':not(:where([data-feed-sanity]))';
+    expect(injectExcludeBeforePseudo('.card::after', excl)).toBe(`.card${excl}::after`);
+    expect(injectExcludeBeforePseudo('.btn:hover::before', excl)).toBe(`.btn:hover${excl}::before`);
+    expect(injectExcludeBeforePseudo('.wrap ::after', excl)).toBe(`.wrap *${excl}::after`);
+    expect(injectExcludeBeforePseudo('[data-x="a::b"]::after', excl)).toBe(
+      `[data-x="a::b"]${excl}::after`,
+    );
+    expect(injectExcludeBeforePseudo(':host::after', excl)).toBe(':host::after');
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .panel::after { background-color: rgb(20, 20, 24); }
+      @supports (display: grid) {
+        .supported-card { background-color: rgb(20, 20, 24); }
+      }
+      @supports (not-a-real-prop: 123px) {
+        .unsupported-fallback { background-color: rgb(20, 20, 24); }
+      }
+    `;
+    document.head.append(style);
+
+    const origCss = globalThis.CSS;
+    const fakeSupports = (cond: string): boolean => !cond.includes('not-a-real-prop');
+    Object.defineProperty(globalThis, 'CSS', {
+      value: { ...(origCss ?? {}), supports: fakeSupports },
+      configurable: true,
+    });
+    try {
+      const out = compileAdaptiveRootCss(document, warmPaper, { hostScheme: 'dark' });
+      expect(out).toContain('.panel:not(:where([data-feed-sanity]');
+      expect(out).toContain('))::after');
+      expect(out).toContain('.supported-card');
+      expect(out).not.toContain('.unsupported-fallback');
+    } finally {
+      Object.defineProperty(globalThis, 'CSS', { value: origCss, configurable: true });
+    }
   });
 });

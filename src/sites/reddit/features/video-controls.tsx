@@ -15,4 +15,8 @@ export default createVideoControlsFeature<RedditPage>({
     postSelector: 'shreddit-post, article[data-testid="post-container"]',
     controlSpec: REDDIT_VIDEO_CONTROL,
   },
+  stopAutoplay: {
+    description:
+      'Prevent Reddit feed videos from autoplaying until you explicitly click to play them.',
+  },
 });

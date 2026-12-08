@@ -11,7 +11,7 @@ import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createTruthSocialPage, TRUTHSOCIAL_LOCATOR_OVERRIDES } from './feature';
 import tsFeedFilters from './features/feed-filters';
 import tsHideClutter from './features/hide-clutter';
-import { tsStopAutoplay, tsVideoControls, tsVideoDownload } from './features/media';
+import { tsVideoControls, tsVideoDownload } from './features/media';
 import tsNavigation from './features/navigation';
 import tsReplyFilters from './features/reply-filters';
 import tsThreadAids from './features/thread-aids';
@@ -32,9 +32,6 @@ export const truthSocialFeatures: readonly Feature<TruthSocialPage>[] = [
   tsThreadAids,
   tsHideClutter,
   tsNavigation,
-  // Order `tsStopAutoplay` before `tsVideoControls` so its window-capture user-gesture
-  // detector runs before `tsVideoControls`'s `intercept()` calls `stopImmediatePropagation()`.
-  tsStopAutoplay,
   tsVideoControls,
   // Video download stays out of the App Store build (see APP_STORE_BUILD).
   ...(APP_STORE_BUILD ? [] : [tsVideoDownload]),

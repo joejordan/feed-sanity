@@ -11,6 +11,7 @@ import keepFeedPosts from './keep-feed-posts';
 import postFilters from './post-filters';
 import { filtersPanel } from './post-filters/filters-panel';
 import readPosts from './read-posts';
+import stopVideoAutoplay from './stop-autoplay';
 import stopFeedRefresh from './stop-feed-refresh';
 import storiesKeepPlaying from './stories-keep-playing';
 import videoClickPauses from './video-click-pauses';
@@ -27,6 +28,7 @@ export const features: readonly Feature<FacebookPage>[] = [
   postFilters,
   readPosts,
   storiesKeepPlaying,
+  stopVideoAutoplay,
   videoScrubber,
   videoClickPauses,
   // Video and story download stay out of the App Store build (see APP_STORE_BUILD).

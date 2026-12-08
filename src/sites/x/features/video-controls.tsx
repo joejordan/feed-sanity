@@ -11,4 +11,8 @@ export default createVideoControlsFeature<XPage>({
   id: 'x_video_scrubber',
   prefix: 'x',
   scrubberDescription: 'Show a seekable progress bar along the bottom edge of X videos.',
+  stopAutoplay: {
+    description:
+      'Prevent X timeline videos from autoplaying until you explicitly click to play them.',
+  },
 });

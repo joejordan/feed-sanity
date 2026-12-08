@@ -165,10 +165,15 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
 
 const SITE_SECTION_SUBTITLES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   Media: {
-    facebook: 'Video scrubbers, click-to-pause, one-click saves, and Story playback.',
-    x: 'Video scrubbers, click-to-pause, and custom playback speeds.',
+    facebook: APP_STORE_BUILD
+      ? 'Video scrubbers, click-to-pause, stop autoplay, and Story playback.'
+      : 'Video scrubbers, click-to-pause, stop autoplay, one-click saves, and Story playback.',
+    x: 'Video scrubbers, stop autoplay, and custom playback speeds.',
     youtube: 'Ad auto-mute, default playback speed & quality, Theater mode, and optional scrubber.',
-    instagram: 'Video scrubbers, click-to-pause, and one-click video saves.',
+    instagram: APP_STORE_BUILD
+      ? 'Video scrubbers, click-to-pause, and stop autoplay.'
+      : 'Video scrubbers, click-to-pause, stop autoplay, and one-click video saves.',
+    reddit: 'Video scrubbers, click-to-pause, and stop autoplay.',
     truthsocial: APP_STORE_BUILD
       ? 'Video scrubbers, click-to-pause, and stop autoplay.'
       : 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',

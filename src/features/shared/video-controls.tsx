@@ -18,6 +18,7 @@ import { overlayEachVideo } from '../video-overlay';
 import { AT_BOTTOM, placeStrip, samePlace } from '../video-scrubber/layout';
 import { Scrubber } from '../video-scrubber/scrubber';
 import scrubberCss from '../video-scrubber/scrubber.css?inline';
+import { markVideoUserAllowed, startStopAutoplay, stopAutoplayOptionSpec } from './stop-autoplay';
 
 export interface VideoControlsPage extends CapablePage {
   readonly doc: Document;
@@ -34,15 +35,23 @@ export interface SharedClickToPauseConfig {
   readonly surface?: string;
 }
 
+export interface SharedStopAutoplayConfig {
+  readonly description?: string;
+  /** Optional predicate to skip guarding specific video surfaces (e.g. Stories). */
+  readonly shouldGuard?: (item: MediaItem) => boolean;
+}
+
 export interface SharedVideoControlsConfig {
   readonly id: string;
-  /** Option key prefix (e.g. `'ig'` -> `ig_video_scrubber`, `ig_video_click_pauses`). */
+  /** Option key prefix (e.g. `'ig'` -> `ig_video_scrubber`, `ig_video_click_pauses`, `ig_stop_autoplay`). */
   readonly prefix: string;
   readonly scrubberDescription: string;
   /** Default state of the scrubber option (defaults to `true`). */
   readonly scrubberDefault?: boolean;
   /** Optional click-to-pause support for platforms that do not natively pause on video click. */
   readonly clickToPause?: SharedClickToPauseConfig;
+  /** Optional Stop Video Autoplay option (`${prefix}_stop_autoplay`, default `false`). */
+  readonly stopAutoplay?: SharedStopAutoplayConfig;
 }
 
 const noopHide = () => () => undefined;
@@ -185,6 +194,7 @@ function startClickToPause(
           const el = current.video.element;
           if (el.paused) {
             holds.release(el);
+            markVideoUserAllowed(el);
             el.play().catch((error: unknown) => log.debug('could not play the video', error));
           } else {
             el.pause();
@@ -211,6 +221,13 @@ export function createVideoControlsFeature<P extends VideoControlsPage>(
   const click = config.clickToPause
     ? { key: `${config.prefix}_video_click_pauses`, spec: config.clickToPause }
     : undefined;
+  const stopAutoplay = config.stopAutoplay
+    ? {
+        key: `${config.prefix}_stop_autoplay`,
+        spec: stopAutoplayOptionSpec(config.stopAutoplay.description),
+        shouldGuard: config.stopAutoplay.shouldGuard,
+      }
+    : undefined;
 
   const optionsSpec: Record<string, OptionSpec> = {
     [scrubberKey]: {
@@ -233,6 +250,7 @@ export function createVideoControlsFeature<P extends VideoControlsPage>(
           },
         }
       : {}),
+    ...(stopAutoplay ? { [stopAutoplay.key]: stopAutoplay.spec } : {}),
   };
 
   return defineCapabilityFeature<typeof optionsSpec, 'media', P>({
@@ -276,6 +294,17 @@ export function createVideoControlsFeature<P extends VideoControlsPage>(
           },
         );
       });
+
+      // Register Stop Autoplay capture listeners BEFORE click-to-pause's `intercept()`
+      // so user clicks mark videos allowed first (and `markVideoUserAllowed` also handles
+      // runtime toggling when click-to-pause is already active).
+      if (stopAutoplay) {
+        watchScoped(stopAutoplay.key, (subScope) =>
+          startStopAutoplay(media, subScope, {
+            ...(stopAutoplay.shouldGuard ? { shouldGuard: stopAutoplay.shouldGuard } : {}),
+          }),
+        );
+      }
 
       if (click) {
         watchScoped(click.key, (subScope) =>

@@ -48,6 +48,31 @@ function matchesGroup(el: Element, group: SelectorGroup): boolean {
   return false;
 }
 
+function hasDescendantInGroup(el: Element, group: SelectorGroup): boolean {
+  if (el.childElementCount === 0) {
+    return false;
+  }
+  if (group.basic) {
+    try {
+      if (el.querySelector(group.basic) !== null) {
+        return true;
+      }
+    } catch {
+      // Invalid or unsupported selector syntax on host engine.
+    }
+  }
+  for (const hasSel of group.hasList) {
+    try {
+      if (el.querySelector(hasSel) !== null) {
+        return true;
+      }
+    } catch {
+      // Older engines without `:has()` support skip only that rule.
+    }
+  }
+  return false;
+}
+
 function forEachInGroup(doc: Document, group: SelectorGroup, visit: (el: Element) => void): void {
   if (!doc.body) {
     return;
@@ -79,8 +104,9 @@ export interface BackdropShellManager {
   readonly clear: () => void;
   readonly isSyncedForBody: () => boolean;
   readonly matchesAnchor: (el: Element) => boolean;
+  readonly hasStructuralAnchor: (el: Element) => boolean;
   readonly isInsideContainedSurface: (el: Element) => boolean;
-  readonly hasMarked: (el: Element) => boolean;
+  readonly pruneRemoved: (el: Element) => void;
 }
 
 /** Manages `data-fs-shell` ancestor transparency markers for active Studio backdrops. */
@@ -97,14 +123,12 @@ export function createBackdropShellManager(
     ...DEFAULT_POPUPS,
     ...(surfaces?.popups ?? []),
   ];
-  const contentSurfaces = [
-    ...new Set([
-      ...(surfaces?.columns ?? []),
-      ...(surfaces?.leafCards ?? []),
-      ...(surfaces?.softSurfaces ?? []),
-      ...(surfaces?.feedCards ?? []),
-    ]),
+  const structuralSurfaces = [
+    ...(surfaces?.columns ?? []),
+    ...(surfaces?.leafCards ?? []),
+    ...(surfaces?.softSurfaces ?? []),
   ];
+  const contentSurfaces = [...new Set([...structuralSurfaces, ...(surfaces?.feedCards ?? [])])];
   const preservedBases = splitMediaPreserveSelectors(mediaPreserveSelectors).allBases;
   const popupGroup = compileSelectorGroup(popupBoundaries);
   const opaqueSurfaceGroup = compileSelectorGroup([
@@ -116,13 +140,26 @@ export function createBackdropShellManager(
   // Declared `transparentShell` landmarks (e.g. `[role="feed"]`) also anchor ancestor
   // traversal so opaque wrappers nested between `[role="main"]` and the feed shell (such as
   // per-group/page wash containers) become transparent even when no feed card selectors match.
-  const parentAnchors = [
-    ...contentSurfaces,
+  const structuralParentAnchors = [
+    ...structuralSurfaces,
     ...(surfaces?.transparentShell ?? []),
     ...(surfaces?.shellAnchors ?? []),
   ];
+  const parentAnchors = [...structuralParentAnchors, ...(surfaces?.feedCards ?? [])];
   const parentAnchorGroup = compileSelectorGroup(parentAnchors);
   const allAnchorGroup = compileSelectorGroup([...DEFAULT_SHELL_LANDMARKS, ...parentAnchors]);
+  const feedCardSet = new Set(surfaces?.feedCards ?? []);
+  const feedCardGroup = compileSelectorGroup(surfaces?.feedCards ?? []);
+  // Structural anchors exclude high-churn `feedCards` (even if also listed in
+  // `softSurfaces`, e.g. Instagram `article`) so virtualized feed unmounts do
+  // not trigger full-document `sync()` scans on every scroll step.
+  const structuralAnchorGroup =
+    feedCardSet.size > 0
+      ? compileSelectorGroup([
+          ...DEFAULT_SHELL_LANDMARKS,
+          ...structuralParentAnchors.filter((sel) => !feedCardSet.has(sel)),
+        ])
+      : allAnchorGroup;
 
   // Popups (hard traversal boundaries), preserved media theaters, and leaf cards cannot wrap new outer shell ancestors.
   const containedSurfaceSelector = compileSelectorGroup([
@@ -249,6 +286,16 @@ export function createBackdropShellManager(
     },
     isSyncedForBody: () => shellsSyncedForBody,
     matchesAnchor: (el) => matchesGroup(el, allAnchorGroup),
+    hasStructuralAnchor(el) {
+      if (matchesGroup(el, structuralAnchorGroup)) {
+        return true;
+      }
+      // Virtualized feed cards are removed continuously on scroll; skip subtree scans inside them.
+      if (el.childElementCount === 0 || matchesGroup(el, feedCardGroup)) {
+        return false;
+      }
+      return hasDescendantInGroup(el, structuralAnchorGroup);
+    },
     isInsideContainedSurface(el) {
       if (!containedSurfaceSelector || !el.parentElement) {
         return false;
@@ -259,6 +306,21 @@ export function createBackdropShellManager(
         return false;
       }
     },
-    hasMarked: (el) => markedShells.has(el),
+    pruneRemoved(el) {
+      const removedSelf = markedShells.delete(el);
+      if (removedSelf) {
+        el.removeAttribute(SHELL_ATTR);
+      }
+      // `watchTree.removed` only reports the topmost removed element, so sweep
+      // tracked shells whenever a container subtree leaves the document.
+      if (markedShells.size > 0 && (removedSelf || el.childElementCount > 0)) {
+        for (const prev of markedShells) {
+          if (!prev.isConnected) {
+            prev.removeAttribute(SHELL_ATTR);
+            markedShells.delete(prev);
+          }
+        }
+      }
+    },
   };
 }

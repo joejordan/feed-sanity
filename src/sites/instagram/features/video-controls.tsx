@@ -16,4 +16,9 @@ export default createVideoControlsFeature<InstagramPage>({
     postSelector: 'article',
     controlSpec: IG_VIDEO_CONTROL,
   },
+  stopAutoplay: {
+    description:
+      'Prevent Instagram feed and Reels videos from autoplaying until you explicitly click to play them.',
+    shouldGuard: (video) => video.surface !== 'story',
+  },
 });
