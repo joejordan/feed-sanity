@@ -15,6 +15,8 @@ import {
   TS_REPLY_SHIELD_KEYS,
 } from '../../sites/truthsocial/content-shields';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
+import { X_CONTENT_SHIELDS_CONFIG, X_POST_SHIELD_KEYS } from '../../sites/x/content-shields';
+import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { ContentShields } from './content-shields';
 import { createFiltersPanel, SiteFiltersPanel } from './filters-panel';
 
@@ -229,5 +231,32 @@ describe('ContentShields', () => {
     for (const item of shieldItems) {
       expect(container.querySelector(`[data-fs-jump-id="${item.id}"]`)).not.toBeNull();
     }
+  });
+
+  it('omits scope tabs and derives single-scope search copy for 1-scope sites like X', async () => {
+    const store = inMemoryStore();
+    const options = new Options(store, 'v2/x/test/options');
+    options.register(
+      buildContentShieldOptionSpecs(X_POST_SHIELD_KEYS, {
+        section: 'Filtering',
+        group: 'Content shields',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+      }),
+    );
+    await options.load();
+
+    const data = new SavedData(store, 'v2/x/test');
+    const panel = createFiltersPanel(data, X_FILTER_SCHEMA, {
+      shields: X_CONTENT_SHIELDS_CONFIG,
+    });
+    await panel.ready;
+
+    render(<ContentShields config={X_CONTENT_SHIELDS_CONFIG} options={options} />);
+    expect(screen.queryByRole('group', { name: 'Shield scope' })).toBeNull();
+    expect(screen.getByText('Hide tag-only posts')).toBeTruthy();
+
+    const tagOnlyItem = (panel.searchItems?.() ?? []).find((item) => item.id === 'shield:tag-only');
+    expect(tagOnlyItem?.title).toBe('Hide tag-only posts');
   });
 });

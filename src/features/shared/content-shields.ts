@@ -8,9 +8,12 @@ import type {
   MediaFilterMode,
 } from '../../core/content-signals';
 import type { OptionSpec, Options, OptionValue } from '../../core/options';
+import type { Scope } from '../../core/scope';
+import type { FilterableItem, ItemEvaluationResult } from './item-filters';
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
   DEFAULT_MENTION_SPAM_MAX,
+  getContentShieldTracker,
   normalizeContentShieldState,
 } from '../../core/content-signals';
 import { DEFAULT_EMOJI_SPAM_MAX } from '../../core/emoji';
@@ -66,6 +69,105 @@ export const EMOJI_MODE_CHOICES: readonly ModeChoice<EmojiFilterMode>[] = [
   { value: 'emoji-only', label: 'Emoji-only' },
   { value: 'limit', label: 'Limit' },
 ];
+
+/** Builds a single-scope `'posts'` `ContentShieldsConfig` for sites without separate reply scopes. */
+export function singleScopeShieldsConfig(
+  siteName: string,
+  keys: ContentShieldOptionKeys,
+  label = 'Posts',
+): ContentShieldsConfig {
+  return {
+    siteName,
+    scopes: [
+      {
+        id: 'posts',
+        label,
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        keys,
+      },
+    ],
+  };
+}
+
+export interface ShieldScopeTally {
+  readonly set: (element: HTMLElement, id: string | null | undefined, hidden: boolean) => void;
+  readonly unmount: (element: HTMLElement) => void;
+  readonly clear: () => void;
+  readonly flush: () => void;
+  readonly controllerHooks: <Item extends FilterableItem, BuiltIn>(
+    isShield: (result: ItemEvaluationResult<BuiltIn>) => boolean,
+  ) => {
+    readonly onEvaluated: (item: Item, result: ItemEvaluationResult<BuiltIn>) => void;
+    readonly onForgotten: (item: Item) => void;
+    readonly onClearTally: () => void;
+    readonly onFlush: () => void;
+  };
+}
+
+/**
+ * Tracks cumulative per-scope Content Shield hidden counts (migrating temporary
+ * element keys to stable item IDs so virtualized unmounts preserve page counts)
+ * and publishes updates to `ContentShieldTracker`.
+ */
+export function createShieldScopeTally(
+  data: object,
+  scope: Scope,
+  scopeId = 'posts',
+): ShieldScopeTally {
+  const tracker = getContentShieldTracker(data);
+  const hidden = new Set<string | HTMLElement>();
+
+  const flush = (): void => {
+    if (!scope.disposed) {
+      tracker.setScopeCount(scopeId, hidden.size);
+    }
+  };
+
+  scope.add(() => {
+    hidden.clear();
+    tracker.clearScope(scopeId);
+  });
+
+  const set = (element: HTMLElement, id: string | null | undefined, isHidden: boolean): void => {
+    const stableId = id || null;
+    const key: string | HTMLElement = stableId ?? element;
+    if (stableId !== null) {
+      hidden.delete(element);
+    }
+    if (isHidden) {
+      hidden.add(key);
+    } else {
+      hidden.delete(key);
+    }
+  };
+
+  const unmount = (element: HTMLElement): void => {
+    hidden.delete(element);
+  };
+
+  const clear = (): void => {
+    hidden.clear();
+  };
+
+  return {
+    set,
+    unmount,
+    clear,
+    flush,
+    controllerHooks: (isShield) => ({
+      onEvaluated: (item, result) => {
+        const stableId = !result.ephemeral && item.id ? item.id : null;
+        set(item.element, stableId, isShield(result));
+      },
+      onForgotten: (item) => {
+        unmount(item.element);
+      },
+      onClearTally: clear,
+      onFlush: flush,
+    }),
+  };
+}
 
 /** Builds canonical `ContentShieldOptionKeys` from a prefix like `'ts_posts'` or `'ts_replies'`. */
 export function contentShieldKeys(prefix: string, keywordsKey?: string): ContentShieldOptionKeys {

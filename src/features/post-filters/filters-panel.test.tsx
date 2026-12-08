@@ -46,6 +46,13 @@ describe('Facebook filters panel', () => {
     expect(screen.getByText('Hide spoilers')).toBeTruthy();
     expect(screen.getByText(/Anything in the post contains "spoiler"/)).toBeTruthy();
     expect(panel.searchItems?.().map((item) => item.id)).toEqual([
+      'shield:presets',
+      'shield:media',
+      'shield:links',
+      'shield:tag-only',
+      'shield:mentions',
+      'shield:emojis',
+      'shield:min-words',
       'create-filter',
       'filter:a',
       'filter:b',

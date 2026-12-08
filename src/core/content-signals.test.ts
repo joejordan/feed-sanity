@@ -8,6 +8,7 @@ import {
   DEFAULT_MENTION_SPAM_MAX,
   detectContentShieldPreset,
   evaluateContentShields,
+  extractBodySignals,
   getContentShieldTracker,
   hasActiveContentShields,
   normalizeContentShieldState,
@@ -40,6 +41,78 @@ describe('core/content-signals', () => {
     expect(classifyUrl('mailto:test@example.com', 'truthsocial.com').kind).toBe('ignored');
     expect(classifyUrl('#section', 'truthsocial.com').kind).toBe('ignored');
     expect(classifyUrl('', 'truthsocial.com').kind).toBe('ignored');
+
+    // Multi-domain internal host lists (e.g. X/Twitter, Reddit, Facebook).
+    const xHosts = ['x.com', 'twitter.com'] as const;
+    expect(classifyUrl('https://twitter.com/alice/status/1', xHosts).kind).toBe('internal');
+    expect(classifyUrl('https://pic.x.com/abc', xHosts).kind).toBe('internal');
+    expect(classifyUrl('/alice/status/2', xHosts)).toEqual({
+      kind: 'internal',
+      resolvedUrl: 'https://x.com/alice/status/2',
+    });
+    expect(classifyUrl('https://t.co/shortlink', xHosts).kind).toBe('external');
+
+    expect(classifyUrl('https://fb.me/post1', ['facebook.com', 'fb.com', 'fb.me']).kind).toBe(
+      'internal',
+    );
+    expect(classifyUrl('https://i.redd.it/photo.jpg', ['reddit.com', 'redd.it']).kind).toBe(
+      'internal',
+    );
+  });
+
+  it('extractBodySignals strips hashtags, mentions, and inline links while reading emoji images and unwrapping redirects', () => {
+    const body = document.createElement('div');
+    body.append(
+      document.createTextNode('Great writeup '),
+      Object.assign(document.createElement('img'), { alt: '🔥' }),
+      document.createTextNode(' '),
+    );
+    const hash = document.createElement('a');
+    hash.href = '/hashtag/rust';
+    hash.textContent = '#rust';
+    const mention = document.createElement('a');
+    mention.href = '/alice';
+    mention.textContent = '@alice';
+    const outbound = document.createElement('a');
+    outbound.href = 'https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fdocs';
+    outbound.textContent = 'example.com/docs';
+    const skipped = document.createElement('span');
+    skipped.setAttribute('data-skip', '');
+    skipped.textContent = 'ignored chrome';
+    body.append(hash, document.createTextNode(' '), mention, outbound, skipped);
+
+    const extracted = extractBodySignals([body], {
+      internalHosts: ['instagram.com', 'instagr.am'],
+      skipAttr: 'data-skip',
+      readImgAlt: (img) => img.getAttribute('alt'),
+      resolveHref: (href) => {
+        try {
+          const url = new URL(href, 'https://instagram.com/');
+          return url.hostname === 'l.instagram.com' ? url.searchParams.get('u') : null;
+        } catch {
+          return null;
+        }
+      },
+    });
+
+    expect(extracted.writtenText).toBe('Great writeup 🔥');
+    expect(extracted.hashtagCount).toBe(1);
+    expect(extracted.mentionCount).toBe(1);
+    expect([...extracted.externalLinkUrls]).toEqual(['https://example.com/docs']);
+    expect(extracted.internalLinkUrls.size).toBe(0);
+
+    // Nested roots are deduplicated, and root/unwrapped anchors descend into child text.
+    const wrapperAnchor = document.createElement('a');
+    wrapperAnchor.href = '/r/programming/comments/abc/demo/';
+    const innerP = document.createElement('p');
+    innerP.textContent = 'Long post body preview';
+    wrapperAnchor.append(innerP);
+    const deduped = extractBodySignals([wrapperAnchor, innerP], {
+      internalHosts: ['reddit.com'],
+      unwrapAnchor: (_a, href) => href.includes('/comments/abc/'),
+    });
+    expect(deduped.writtenText).toBe('Long post body preview');
+    expect(deduped.internalLinkUrls.size).toBe(0);
   });
 
   it('classifies media-only (images and videos), tag-only (#hashtags and @mentions), emoji-only, and link posts', () => {

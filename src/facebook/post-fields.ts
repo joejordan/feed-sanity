@@ -57,7 +57,7 @@ const REDIRECT_HOST = /^lm?\.facebook\.com$/i;
 const REDIRECT_PATH = '/l.php';
 
 /** The real target of a link in a post, or null for a link within Facebook. */
-function outboundTarget(href: string | null): string | null {
+export function outboundTarget(href: string | null): string | null {
   let url = facebookUrl(href);
   if (!url) {
     return null;

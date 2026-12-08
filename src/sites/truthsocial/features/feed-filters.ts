@@ -12,7 +12,6 @@ import type { Scope } from '../../../core/scope';
 import type { TruthSocialStatus } from '../statuses';
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
-  getContentShieldTracker,
   hasActiveContentShields,
 } from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
@@ -22,6 +21,7 @@ import { COLLAPSE_HIDE_DECLARATIONS } from '../../../core/surface';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
   buildContentShieldOptionSpecs,
+  createShieldScopeTally,
   readContentShieldKeywords,
   readContentShieldState,
   watchContentShieldOptions,
@@ -101,7 +101,7 @@ export default defineTruthSocialFeature({
   options: FEED_FILTER_OPTIONS,
   setup({ page, options, data, scope, badge }) {
     const statsRecorder = getNerdStatsRecorder(data);
-    const shieldTracker = getContentShieldTracker(data);
+    const shieldTally = createShieldScopeTally(data, scope, 'posts');
 
     const flags: PlatformShieldFlags = {
       hideAds: true,
@@ -110,10 +110,9 @@ export default defineTruthSocialFeature({
       hideGroupPosts: false,
     };
     let shieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
-    let keywords: string[] = [];
+    let keywords: readonly string[] = [];
 
     let statusBadgeCount = 0;
-    const shieldHiddenPosts = new Set<string | HTMLElement>();
     // Track Virtuoso GPT ad rows cumulatively by `data-index` on the current page
     // so scrolling past ad slots never drops the hidden count; non-Virtuoso ad slots
     // (top banners, interstitials) stay ref-counted while mounted.
@@ -125,17 +124,6 @@ export default defineTruthSocialFeature({
     const emitBadge = (): void => {
       badge(statusBadgeCount + seenVirtuosoAdIndices.size + wrapperRefCounts.size);
     };
-
-    const emitShieldCount = (): void => {
-      if (!scope.disposed) {
-        shieldTracker.setScopeCount('posts', shieldHiddenPosts.size);
-      }
-    };
-
-    scope.add(() => {
-      shieldHiddenPosts.clear();
-      shieldTracker.clearScope('posts');
-    });
 
     const syncAdSlots = (): void => {
       if (flags.hideAds && !adSlotScope && !scope.disposed) {
@@ -252,25 +240,7 @@ export default defineTruthSocialFeature({
         hasActiveContentShields(shieldState) ||
         keywords.length > 0,
       shouldBuiltInHide,
-      onEvaluated: (status, result) => {
-        const stableId = !result.ephemeral && status.id ? status.id : null;
-        const key: string | HTMLElement = stableId ?? status.element;
-        if (stableId !== null) {
-          shieldHiddenPosts.delete(status.element);
-        }
-        if (result.builtInReason === 'shield') {
-          shieldHiddenPosts.add(key);
-        } else {
-          shieldHiddenPosts.delete(key);
-        }
-      },
-      onForgotten: (status) => {
-        shieldHiddenPosts.delete(status.element);
-      },
-      onClearTally: () => {
-        shieldHiddenPosts.clear();
-      },
-      onFlush: emitShieldCount,
+      ...shieldTally.controllerHooks((result) => result.builtInReason === 'shield'),
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (status) => (status.isAd ? 'ad' : 'custom'),
       onHide: pauseMediaIn,
@@ -314,7 +284,7 @@ export default defineTruthSocialFeature({
           syncIfReady();
         },
         onKeywords: (next) => {
-          keywords = [...next];
+          keywords = next;
           syncIfReady();
         },
       }),
@@ -326,6 +296,6 @@ export default defineTruthSocialFeature({
     syncAdSlots();
     sync();
     emitBadge();
-    emitShieldCount();
+    shieldTally.flush();
   },
 });

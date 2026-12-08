@@ -6,6 +6,7 @@
 // Tap, Web Components, Closure/Wiz) to implement the capabilities that exist
 // on that host.
 
+import type { ContentSignals } from '../core/content-signals';
 import type { Feature, FeatureContext, FeatureDefinition } from '../core/feature';
 import type { FilterFields } from '../core/filter-engine';
 import type { OptionSpecs } from '../core/options';
@@ -48,6 +49,8 @@ export interface FeedItem {
   readonly readLowerText?: () => string;
   /** Optional structured field reader powering cross-site Filter Rules. */
   readonly readFields?: () => FilterFields;
+  /** Optional lazy Content Signals reader powering cross-site Content Shields. */
+  readonly readSignals?: () => ContentSignals;
 }
 
 /** Feed stream capability for cross-site post filtering, ad hiding, and mark-as-read features. */

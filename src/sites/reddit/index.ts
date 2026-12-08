@@ -7,6 +7,7 @@ import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
+import { REDDIT_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createRedditPage, REDDIT_LOCATOR_OVERRIDES } from './feature';
 import redditFeedFilters from './features/feed-filters';
 import redditHideClutter from './features/hide-clutter';
@@ -48,7 +49,7 @@ export const redditSite: SiteAdapter<RedditPage, ReturnType<typeof createRedditP
     const { stats } = page;
     const overrides = data.value(REDDIT_LOCATOR_OVERRIDES, readLocatorOverrides);
     return [
-      createFiltersPanel(data, REDDIT_FILTER_SCHEMA),
+      createFiltersPanel(data, REDDIT_FILTER_SCHEMA, { shields: REDDIT_CONTENT_SHIELDS_CONFIG }),
       siteDataPanel({
         siteId: 'reddit',
         siteName: 'Reddit',

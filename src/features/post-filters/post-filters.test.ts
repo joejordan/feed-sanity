@@ -5,6 +5,7 @@ import type { FacebookPage, PageServices, PageWorld } from '../../facebook/featu
 import type { Post } from '../../facebook/posts';
 import { FeatureRunner } from '../../core/app';
 import { BridgeError } from '../../core/bridge';
+import { getContentShieldTracker } from '../../core/content-signals';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { newFilter, savedFilters } from '../../core/filter-types';
 import { Options } from '../../core/options';
@@ -18,6 +19,7 @@ import { FakePosts, fakeLocate, makePost, postHeader, testBridge } from '../../f
 import { Videos } from '../../facebook/videos';
 import { extensionStore } from '../../platform/extension-store';
 import { BUILT_IN_IDS, BUILT_IN_NOTES } from './built-ins';
+import { FB_POST_SHIELD_KEYS } from './content-shields';
 import postFilters from './index';
 import { FILTER_NOTE_CLASS, FILTERED_ATTR, isFilterHidden, isPagePost } from './markers';
 import { NOTE_HIDE, NOTE_SHOW } from './notes';
@@ -79,7 +81,7 @@ describe('post_filters', () => {
   });
 
   const start = async (
-    saved: Record<string, boolean | string> = {},
+    saved: Record<string, boolean | number | string> = {},
     bridge: PageWorld = testBridge(),
   ): Promise<FeatureRunner<FacebookPage>> => {
     await fakeBrowser.storage.local.set({ 'u/options': saved });
@@ -702,5 +704,87 @@ describe('post_filters', () => {
 
   it('gives the built-in filters fixed ids', () => {
     expect(new Set(Object.values(BUILT_IN_IDS)).size).toBe(3);
+  });
+
+  describe('content shields', () => {
+    it('hides media-only, external link, and emoji-only posts while respecting Keep rules, page posts, and tracker counts', async () => {
+      await start({
+        hide_suggested_posts: false,
+        [FB_POST_SHIELD_KEYS.mediaMode]: 'media-only',
+        [FB_POST_SHIELD_KEYS.linkMode]: 'external',
+        [FB_POST_SHIELD_KEYS.emojiMode]: 'emoji-only',
+      });
+      const tracker = getContentShieldTracker(data);
+
+      // 1. Photo-only post (header has author text, no message body, photo attachment).
+      const photoOnly = posts.add(
+        makePost(`${postHeader('Alice')}<img src="https://scontent.fbcdn.net/photo.jpg" alt="" />`),
+        'fb-photo-1',
+      );
+      expect(filtered(photoOnly)).toBe('hidden');
+      expect(note(photoOnly)?.textContent).toContain('media-only');
+
+      // 2. Photo with written commentary stays visible under media-only.
+      const photoWithText = posts.add(
+        makePost(
+          `${postHeader('Bob')}<div data-ad-rendering-role="story_message">Weekend hiking photos</div><img src="https://scontent.fbcdn.net/photo2.jpg" alt="" />`,
+        ),
+        'fb-photo-2',
+      );
+      expect(filtered(photoWithText)).toBeNull();
+
+      // 3. External link wrapped through l.facebook.com redirect is hidden.
+      const externalLink = posts.add(
+        makePost(
+          `${postHeader('Carol')}<div data-ad-rendering-role="story_message">Read this <a href="https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com%2Fnews">article</a></div>`,
+        ),
+        'fb-link-1',
+      );
+      expect(filtered(externalLink)).toBe('hidden');
+      expect(note(externalLink)?.textContent).toContain('external link');
+
+      // 3b. Internal fb.me link stays visible under external-only link shield.
+      const internalFbLink = posts.add(
+        makePost(
+          `${postHeader('Erin')}<div data-ad-rendering-role="story_message">Check <a href="https://fb.me/group123">this group</a></div>`,
+        ),
+        'fb-link-internal',
+      );
+      expect(filtered(internalFbLink)).toBeNull();
+
+      // 4. Emoji-only post rendered via Facebook emoji.php <img> is hidden.
+      const emojiOnly = posts.add(
+        makePost(
+          `${postHeader('Dan')}<div data-ad-rendering-role="story_message"><img src="https://static.xx.fbcdn.net/images/emoji.php/v9/t1/16/1f525.png" alt="🔥" width="16" height="16" /></div>`,
+        ),
+        'fb-emoji-1',
+      );
+      expect(filtered(emojiOnly)).toBe('hidden');
+      expect(note(emojiOnly)?.textContent).toContain('emoji-only');
+      expect(tracker.countFor('posts')).toBe(3);
+
+      // 5. Custom Keep rule overrides Content Shields.
+      const filtersStore = savedFilters(data);
+      await filtersStore.ready;
+      await filtersStore.set([
+        keepFilter({
+          conditions: [{ kind: 'text', part: 'author', test: 'is', values: ['Alice'] }],
+          actions: [{ kind: 'keep' }],
+        }),
+      ]);
+      await vi.waitFor(() => {
+        expect(filtered(photoOnly)).toBeNull();
+        expect(tracker.countFor('posts')).toBe(2);
+      });
+
+      // 6. Permalink page post is exempt from Content Shields.
+      const permalinkPost = posts.add(
+        makePost(`${postHeader('Eve')}<img src="https://scontent.fbcdn.net/photo3.jpg" alt="" />`, {
+          permalink: true,
+        }),
+        'fb-page-post',
+      );
+      expect(filtered(permalinkPost)).toBeNull();
+    });
   });
 });

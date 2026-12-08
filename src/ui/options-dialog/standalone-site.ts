@@ -33,10 +33,12 @@ import { gmailFeatures } from '../../sites/gmail/index';
 import { HACKERNEWS_LOCATOR_OVERRIDES } from '../../sites/hackernews/feature';
 import { HACKERNEWS_FILTER_SCHEMA } from '../../sites/hackernews/filter-schema';
 import { hackernewsFeatures } from '../../sites/hackernews/index';
+import { INSTAGRAM_CONTENT_SHIELDS_CONFIG } from '../../sites/instagram/content-shields';
 import { IG_LOCATOR_OVERRIDES } from '../../sites/instagram/feature';
 import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
 import { instagramFeatures } from '../../sites/instagram/index';
 import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
+import { REDDIT_CONTENT_SHIELDS_CONFIG } from '../../sites/reddit/content-shields';
 import { REDDIT_LOCATOR_OVERRIDES } from '../../sites/reddit/feature';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { redditFeatures } from '../../sites/reddit/index';
@@ -44,6 +46,7 @@ import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from '../../sites/truthsocial/cont
 import { TRUTHSOCIAL_LOCATOR_OVERRIDES } from '../../sites/truthsocial/feature';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
 import { truthSocialFeatures } from '../../sites/truthsocial/index';
+import { X_CONTENT_SHIELDS_CONFIG } from '../../sites/x/content-shields';
 import { X_LOCATOR_OVERRIDES } from '../../sites/x/feature';
 import { readSavedVideoSpeed, X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
@@ -83,7 +86,9 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   x: {
     features: xFeatures,
     locatorKey: X_LOCATOR_OVERRIDES,
-    createFilterPanels: (data) => [createFiltersPanel(data, X_FILTER_SCHEMA)],
+    createFilterPanels: (data) => [
+      createFiltersPanel(data, X_FILTER_SCHEMA, { shields: X_CONTENT_SHIELDS_CONFIG }),
+    ],
     extraDataStores: (data) => ({
       videoSpeed: data.value(X_VIDEO_SPEED_KEY, readSavedVideoSpeed),
     }),
@@ -96,12 +101,18 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   instagram: {
     features: instagramFeatures,
     locatorKey: IG_LOCATOR_OVERRIDES,
-    createFilterPanels: (data) => [createFiltersPanel(data, INSTAGRAM_FILTER_SCHEMA)],
+    createFilterPanels: (data) => [
+      createFiltersPanel(data, INSTAGRAM_FILTER_SCHEMA, {
+        shields: INSTAGRAM_CONTENT_SHIELDS_CONFIG,
+      }),
+    ],
   },
   reddit: {
     features: redditFeatures,
     locatorKey: REDDIT_LOCATOR_OVERRIDES,
-    createFilterPanels: (data) => [createFiltersPanel(data, REDDIT_FILTER_SCHEMA)],
+    createFilterPanels: (data) => [
+      createFiltersPanel(data, REDDIT_FILTER_SCHEMA, { shields: REDDIT_CONTENT_SHIELDS_CONFIG }),
+    ],
   },
   gmail: {
     features: gmailFeatures,

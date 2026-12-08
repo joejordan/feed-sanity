@@ -7,6 +7,7 @@ import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
+import { X_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createXPage, X_LOCATOR_OVERRIDES } from './feature';
 import xDefaultFollowing from './features/default-following';
 import xDisplayNotice from './features/display-notice';
@@ -51,7 +52,7 @@ export const xSite: SiteAdapter<XPage, ReturnType<typeof createXPage>> = {
     const { stats } = page;
     const overrides = data.value(X_LOCATOR_OVERRIDES, readLocatorOverrides);
     return [
-      createFiltersPanel(data, X_FILTER_SCHEMA),
+      createFiltersPanel(data, X_FILTER_SCHEMA, { shields: X_CONTENT_SHIELDS_CONFIG }),
       siteDataPanel({
         siteId: 'x',
         siteName: 'X (Twitter)',

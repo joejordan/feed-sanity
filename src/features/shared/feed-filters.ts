@@ -1,12 +1,26 @@
 import type { CapablePage, FeedItem } from '../../capabilities';
+import type { ContentShieldState } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Feature } from '../../core/feature';
 import type { FilterFields } from '../../core/filter-engine';
 import type { OptionSpec } from '../../core/options';
 import type { Scope } from '../../core/scope';
+import type { ContentShieldOptionKeys } from './content-shields';
 import { defineCapabilityFeature } from '../../capabilities';
+import {
+  DEFAULT_CONTENT_SHIELD_STATE,
+  evaluateContentShields,
+  hasActiveContentShields,
+} from '../../core/content-signals';
 import { createLazyFields } from '../../core/filter-engine';
 import { parseKeywords, pauseMediaIn } from './apply-filter-outcome';
+import {
+  buildContentShieldOptionSpecs,
+  createShieldScopeTally,
+  readContentShieldKeywords,
+  readContentShieldState,
+  watchContentShieldOptions,
+} from './content-shields';
 import { createItemFilterController } from './item-filters';
 
 export interface ExtraFeedToggle {
@@ -16,6 +30,15 @@ export interface ExtraFeedToggle {
   readonly default?: boolean;
   readonly keywords?: readonly string[];
   readonly matches: (item: FeedItem) => boolean;
+}
+
+export interface SharedFeedShieldsConfig {
+  /** Scope ID reported to `ContentShieldTracker` (defaults to `'posts'`). */
+  readonly scopeId?: string;
+  /** Option keys built via `contentShieldKeys(...)` (may reuse `${prefix}_keywords`). */
+  readonly keys: ContentShieldOptionKeys;
+  readonly nounSingular?: string;
+  readonly nounPlural?: string;
 }
 
 export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
@@ -36,6 +59,8 @@ export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly keywordsDescription?: string;
   /** Optional site-specific Quick Shield toggles evaluated alongside sponsored/suggested/keywords. */
   readonly extraToggles?: readonly ExtraFeedToggle[];
+  /** Optional unified Content Shields integration (media, links, tag-only, @mentions, emojis, min words). */
+  readonly shields?: SharedFeedShieldsConfig;
   /** Optional hook notified whenever the sponsored-hiding toggle changes (e.g. MAIN-world Network Tap). */
   readonly onSponsoredChange?: (page: P, enabled: boolean, scope: Scope) => void;
 }
@@ -62,22 +87,6 @@ function fallbackFields(item: FeedItem): FilterFields {
   return fields;
 }
 
-function matchesBuiltInHide(
-  item: FeedItem,
-  hideSponsored: boolean,
-  hideSuggested: boolean,
-  keywords: readonly string[],
-): boolean {
-  if ((hideSponsored && item.isAd === true) || (hideSuggested && item.isSuggested === true)) {
-    return true;
-  }
-  if (keywords.length === 0) {
-    return false;
-  }
-  const lower = readItemLowerText(item);
-  return keywords.some((kw) => lower.includes(kw));
-}
-
 /**
  * Factory for site-agnostic feed filtering built on `defineCapabilityFeature`
  * (`requires: ['feed']`) + `concealPending` + shared `runFilters` +
@@ -95,6 +104,11 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
   const concealStyleId = `feed_sanity_${config.prefix}_conceal`;
 
   const extraToggles = config.extraToggles ?? [];
+  const shieldsConfig = config.shields;
+  const shieldScopeId = shieldsConfig?.scopeId ?? 'posts';
+  const shieldKeywordsKey = shieldsConfig?.keys.keywords;
+  const shieldOwnsKeywords = Boolean(shieldKeywordsKey && shieldKeywordsKey === keywordsKey);
+  const hasDistinctShieldKeywords = Boolean(shieldKeywordsKey && !shieldOwnsKeywords);
 
   const optionsSpec: Record<string, OptionSpec> = {
     [sponsoredKey]: {
@@ -124,16 +138,31 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
       default: extra.default ?? false,
     };
   }
-  optionsSpec[keywordsKey] = {
-    section: 'Filtering',
-    group: 'Bulk Keyword Blocklist',
-    advanced: true,
-    title: config.keywordsTitle ?? 'Hide posts matching keywords',
-    description: config.keywordsDescription ?? 'One keyword or phrase per line (case-insensitive).',
-    keywords: ['mute', 'words', 'blocklist'],
-    default: '',
-    multiline: true,
-  };
+  if (shieldsConfig) {
+    const nounSingular = shieldsConfig.nounSingular ?? config.itemNoun ?? 'post';
+    Object.assign(
+      optionsSpec,
+      buildContentShieldOptionSpecs(shieldsConfig.keys, {
+        section: 'Filtering',
+        group: 'Content shields',
+        nounSingular,
+        nounPlural: shieldsConfig.nounPlural ?? `${nounSingular}s`,
+      }),
+    );
+  }
+  if (!shieldOwnsKeywords) {
+    optionsSpec[keywordsKey] = {
+      section: 'Filtering',
+      group: 'Bulk Keyword Blocklist',
+      advanced: true,
+      title: config.keywordsTitle ?? 'Hide posts matching keywords',
+      description:
+        config.keywordsDescription ?? 'One keyword or phrase per line (case-insensitive).',
+      keywords: ['mute', 'words', 'blocklist'],
+      default: '',
+      multiline: true,
+    };
+  }
 
   return defineCapabilityFeature<typeof optionsSpec, 'feed', P>({
     id: config.id,
@@ -147,28 +176,70 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
       const activeExtras = new Set<ExtraFeedToggle>(
         extraToggles.filter((extra) => options.get(extra.key) === true),
       );
-      let rawKeywords = String(options.get(keywordsKey) ?? '');
-      let keywords = parseKeywords(rawKeywords);
+      let shieldState: ContentShieldState = shieldsConfig
+        ? readContentShieldState(options, shieldsConfig.keys)
+        : DEFAULT_CONTENT_SHIELD_STATE;
+      let rawKeywords = shieldOwnsKeywords ? '' : String(options.get(keywordsKey) ?? '');
+      let keywords: readonly string[] =
+        shieldOwnsKeywords && shieldsConfig
+          ? readContentShieldKeywords(options, shieldsConfig.keys)
+          : parseKeywords(rawKeywords);
+      let shieldKeywords: readonly string[] =
+        hasDistinctShieldKeywords && shieldsConfig
+          ? readContentShieldKeywords(options, shieldsConfig.keys)
+          : [];
 
-      const { sync } = createItemFilterController<FeedItem>({
+      const shieldTally = shieldsConfig
+        ? createShieldScopeTally(data, scope, shieldScopeId)
+        : undefined;
+
+      const { sync } = createItemFilterController<FeedItem, 'platform' | 'shield' | null>({
         source: feed,
         data,
         scope,
         badge,
         itemNoun: config.itemNoun ?? 'post',
         hasBuiltInRules: () =>
-          hideSponsored || hideSuggested || keywords.length > 0 || activeExtras.size > 0,
+          hideSponsored ||
+          hideSuggested ||
+          keywords.length > 0 ||
+          shieldKeywords.length > 0 ||
+          activeExtras.size > 0 ||
+          (shieldsConfig !== undefined && hasActiveContentShields(shieldState)),
         shouldBuiltInHide: (item) => {
-          if (matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords)) {
-            return true;
+          if (
+            (hideSponsored && item.isAd === true) ||
+            (hideSuggested && item.isSuggested === true)
+          ) {
+            return 'platform';
           }
           for (const extra of activeExtras) {
             if (extra.matches(item)) {
-              return true;
+              return 'platform';
             }
           }
-          return false;
+          if (
+            shieldsConfig &&
+            hasActiveContentShields(shieldState) &&
+            item.readSignals &&
+            evaluateContentShields(item.readSignals(), shieldState) !== null
+          ) {
+            return 'shield';
+          }
+          if (keywords.length > 0 || shieldKeywords.length > 0) {
+            const lower = readItemLowerText(item);
+            if (shieldKeywords.length > 0 && shieldKeywords.some((kw) => lower.includes(kw))) {
+              return 'shield';
+            }
+            if (keywords.length > 0 && keywords.some((kw) => lower.includes(kw))) {
+              return shieldOwnsKeywords ? 'shield' : 'platform';
+            }
+          }
+          return null;
         },
+        ...(shieldTally
+          ? shieldTally.controllerHooks((result) => result.builtInReason === 'shield')
+          : {}),
         fallbackFields,
         onHide: pauseMediaIn,
         classifyHidden: (item) => {
@@ -193,6 +264,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
 
       config.onSponsoredChange?.(page, hideSponsored, scope);
       sync();
+      shieldTally?.flush();
 
       options.watch(sponsoredKey, (val) => {
         const next = val === true;
@@ -225,15 +297,39 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           sync();
         });
       }
-      options.watch(keywordsKey, (val) => {
-        const nextRaw = String(val ?? '');
-        if (nextRaw === rawKeywords) {
-          return;
-        }
-        rawKeywords = nextRaw;
-        keywords = parseKeywords(rawKeywords);
-        sync();
-      });
+      if (shieldsConfig) {
+        scope.add(
+          watchContentShieldOptions(options, shieldsConfig.keys, {
+            onState: (next) => {
+              shieldState = next;
+              sync();
+            },
+            ...(shieldKeywordsKey
+              ? {
+                  onKeywords: (next: readonly string[]) => {
+                    if (shieldOwnsKeywords) {
+                      keywords = next;
+                    } else {
+                      shieldKeywords = next;
+                    }
+                    sync();
+                  },
+                }
+              : {}),
+          }),
+        );
+      }
+      if (!shieldOwnsKeywords) {
+        options.watch(keywordsKey, (val) => {
+          const nextRaw = String(val ?? '');
+          if (nextRaw === rawKeywords) {
+            return;
+          }
+          rawKeywords = nextRaw;
+          keywords = parseKeywords(rawKeywords);
+          sync();
+        });
+      }
     },
   });
 }

@@ -202,31 +202,79 @@ function normalizeHost(hostname: string): string {
     .replace(/^www\./, '');
 }
 
+interface NormalizedHostSpec {
+  readonly baseUrl: string;
+  readonly hosts: readonly string[];
+  readonly suffixes: readonly string[];
+}
+
+const hostArraySpecCache = new WeakMap<readonly string[], NormalizedHostSpec | null>();
+const hostStringSpecCache = new Map<string, NormalizedHostSpec | null>();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function resolveHostSpec(internalHostnames: string | readonly string[]): NormalizedHostSpec | null {
+  if (typeof internalHostnames === 'string') {
+    if (hostStringSpecCache.has(internalHostnames)) {
+      return hostStringSpecCache.get(internalHostnames) ?? null;
+    }
+    const normalized = normalizeHost(internalHostnames);
+    const spec = normalized
+      ? { baseUrl: `https://${normalized}/`, hosts: [normalized], suffixes: [`.${normalized}`] }
+      : null;
+    if (hostStringSpecCache.size < 64) {
+      hostStringSpecCache.set(internalHostnames, spec);
+    }
+    return spec;
+  }
+  if (hostArraySpecCache.has(internalHostnames)) {
+    return hostArraySpecCache.get(internalHostnames) ?? null;
+  }
+  const hosts: string[] = [];
+  const suffixes: string[] = [];
+  for (const host of internalHostnames) {
+    const normalized = normalizeHost(host);
+    if (normalized) {
+      hosts.push(normalized);
+      suffixes.push(`.${normalized}`);
+    }
+  }
+  const baseHost = hosts[0];
+  const spec = baseHost ? { baseUrl: `https://${baseHost}/`, hosts, suffixes } : null;
+  hostArraySpecCache.set(internalHostnames, spec);
+  return spec;
+}
+
 /**
- * Classifies an anchor `href` against `currentHostname` as `'internal'` (same
- * site or subdomain, including root-relative paths like `/@user/posts/1`),
- * `'external'` (other `http:`/`https:` host), or `'ignored'` (non-navigable
- * schemes like `mailto:`, `javascript:`, `#fragment`, or empty strings).
+ * Classifies an anchor `href` against one or more `internalHostnames` as
+ * `'internal'` (same site or subdomain, including root-relative paths like
+ * `/@user/posts/1`), `'external'` (other `http:`/`https:` host), or `'ignored'`
+ * (non-navigable schemes like `mailto:`, `javascript:`, `#fragment`, or empty).
  */
 export function classifyUrl(
   rawHref: string | null | undefined,
-  currentHostname: string,
+  internalHostnames: string | readonly string[],
 ): { readonly kind: UrlScopeKind; readonly resolvedUrl: string | null } {
   const trimmed = (rawHref ?? '').trim();
   if (!trimmed || trimmed.startsWith('#')) {
     return { kind: 'ignored', resolvedUrl: null };
   }
-  const siteHost = normalizeHost(currentHostname);
-  if (!siteHost) {
+  const spec = resolveHostSpec(internalHostnames);
+  if (!spec) {
     return { kind: 'ignored', resolvedUrl: null };
   }
   try {
-    const parsed = new URL(trimmed, `https://${siteHost}/`);
+    const parsed = new URL(trimmed, spec.baseUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return { kind: 'ignored', resolvedUrl: null };
     }
     const targetHost = normalizeHost(parsed.hostname);
-    const isInternal = targetHost === siteHost || targetHost.endsWith(`.${siteHost}`);
+    let isInternal = false;
+    for (let i = 0; i < spec.hosts.length; i++) {
+      if (targetHost === spec.hosts[i] || targetHost.endsWith(spec.suffixes[i]!)) {
+        isInternal = true;
+        break;
+      }
+    }
     return {
       kind: isInternal ? 'internal' : 'external',
       resolvedUrl: parsed.href,
@@ -234,6 +282,151 @@ export function classifyUrl(
   } catch {
     return { kind: 'ignored', resolvedUrl: null };
   }
+}
+
+const BODY_NON_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg']);
+
+export interface BodySignalExtractOptions {
+  /** Site hostname(s) considered internal (e.g. `['x.com', 'twitter.com']`). */
+  readonly internalHosts: string | readonly string[];
+  /** Optional custom href unwrapper (e.g. Facebook `/l.php?u=` or Instagram `l.instagram.com/?u=`). */
+  readonly resolveHref?: (href: string) => string | null;
+  /** Optional attribute whose element subtrees are skipped (e.g. `OWN_ATTR`). */
+  readonly skipAttr?: string;
+  /** Optional CSS selector whose matching element subtrees are skipped. */
+  readonly skipSelector?: string;
+  /** Optional `<img alt>` reader for inline emoji images (Twemoji / Facebook emoji `<img>`s). */
+  readonly readImgAlt?: (img: HTMLImageElement) => string | null;
+  /** Optional custom `#hashtag` anchor classifier (defaults to trimmed text starting with `#`). */
+  readonly isHashtagAnchor?: (anchor: HTMLAnchorElement, text: string, href: string) => boolean;
+  /** Optional custom `@mention` anchor classifier (defaults to trimmed text starting with `@`). */
+  readonly isMentionAnchor?: (anchor: HTMLAnchorElement, text: string, href: string) => boolean;
+  /** Optional predicate returning true for wrapper anchors (e.g. Reddit preview links) whose children should be walked instead of treated as links. */
+  readonly unwrapAnchor?: (anchor: HTMLAnchorElement, href: string) => boolean;
+  /** Whether to descend into open `ShadowRoot`s (defaults to `false`). */
+  readonly pierceShadow?: boolean;
+}
+
+export interface ExtractedBodySignals {
+  readonly writtenText: string;
+  readonly mentionCount: number;
+  readonly hashtagCount: number;
+  readonly externalLinkUrls: ReadonlySet<string>;
+  readonly internalLinkUrls: ReadonlySet<string>;
+}
+
+/**
+ * Walks one or more post body elements to extract `writtenText` (excluding
+ * `#hashtags`, `@mentions`, and inline URLs) plus deduplicated tag and link counts.
+ */
+export function extractBodySignals(
+  roots: readonly Element[],
+  options: BodySignalExtractOptions,
+): ExtractedBodySignals {
+  const writtenParts: string[] = [];
+  let externalLinkUrls: Set<string> | undefined;
+  let internalLinkUrls: Set<string> | undefined;
+  let mentionCount = 0;
+  let hashtagCount = 0;
+  const {
+    internalHosts,
+    resolveHref,
+    skipAttr,
+    skipSelector,
+    readImgAlt,
+    isHashtagAnchor,
+    isMentionAnchor,
+    unwrapAnchor,
+    pierceShadow = false,
+  } = options;
+  const visited = roots.length > 1 ? new Set<Element>() : undefined;
+
+  const isSkipped = (el: Element): boolean =>
+    BODY_NON_TEXT_TAGS.has(el.localName) ||
+    Boolean(skipAttr && el.hasAttribute(skipAttr)) ||
+    Boolean(skipSelector && el.matches(skipSelector));
+
+  const walk = (node: Node, isRoot: boolean): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const trimmed = node.nodeValue?.trim();
+      if (trimmed) {
+        writtenParts.push(trimmed);
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return;
+    }
+    const el = node as Element;
+    if (visited) {
+      if (visited.has(el)) {
+        return;
+      }
+      visited.add(el);
+    }
+    if (isSkipped(el)) {
+      return;
+    }
+    const tag = el.localName;
+    if (tag === 'img' && readImgAlt) {
+      const alt = readImgAlt(el as HTMLImageElement)?.trim();
+      if (alt) {
+        writtenParts.push(alt);
+      }
+      return;
+    }
+    if (!isRoot && tag === 'a' && el.hasAttribute('href')) {
+      const anchor = el as HTMLAnchorElement;
+      const href = anchor.getAttribute('href') ?? '';
+      if (!unwrapAnchor?.(anchor, href)) {
+        const text = (anchor.textContent ?? '').trim();
+        const isHashtag = isHashtagAnchor
+          ? isHashtagAnchor(anchor, text, href)
+          : text.startsWith('#');
+        if (isHashtag) {
+          hashtagCount++;
+          return;
+        }
+        const isMention = isMentionAnchor
+          ? isMentionAnchor(anchor, text, href)
+          : text.startsWith('@');
+        if (isMention) {
+          mentionCount++;
+          return;
+        }
+        const targetHref = resolveHref ? (resolveHref(href) ?? href) : href;
+        const { kind, resolvedUrl } = classifyUrl(targetHref, internalHosts);
+        if (kind === 'external' && resolvedUrl) {
+          externalLinkUrls ??= new Set();
+          externalLinkUrls.add(resolvedUrl);
+        } else if (kind === 'internal' && resolvedUrl) {
+          internalLinkUrls ??= new Set();
+          internalLinkUrls.add(resolvedUrl);
+        }
+        return;
+      }
+    }
+    for (let child = el.firstChild; child !== null; child = child.nextSibling) {
+      walk(child, false);
+    }
+    if (pierceShadow && el.shadowRoot) {
+      for (let child = el.shadowRoot.firstChild; child !== null; child = child.nextSibling) {
+        walk(child, false);
+      }
+    }
+  };
+
+  for (const root of roots) {
+    walk(root, true);
+  }
+
+  return {
+    writtenText: writtenParts.join(' ').replaceAll(/\s+/g, ' '),
+    mentionCount,
+    hashtagCount,
+    externalLinkUrls: externalLinkUrls ?? EMPTY_STRING_SET,
+    internalLinkUrls: internalLinkUrls ?? EMPTY_STRING_SET,
+  };
 }
 
 /**

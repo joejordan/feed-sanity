@@ -1,5 +1,6 @@
 import type { XPage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
+import { X_POST_SHIELD_KEYS } from '../content-shields';
 
 /**
  * Hides Promoted ads (both by stripping promoted entries from GraphQL timeline
@@ -16,6 +17,7 @@ export default createFeedFiltersFeature<XPage>({
     'Drops Promoted posts before they render so ads vanish without leaving blank gaps.',
   suggestedTitle: 'Hide Suggested topic posts',
   suggestedDescription: 'Hides algorithmic topic and community recommendations in your timeline.',
+  shields: { keys: X_POST_SHIELD_KEYS },
   onSponsoredChange: (() => {
     const cleanedScopes = new WeakSet<object>();
     return (page, enabled, scope) => {

@@ -1,8 +1,10 @@
 import type { PageBridge } from '../../core/bridge';
+import type { ContentSignals } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
+import { classifyContentSignals, extractBodySignals } from '../../core/content-signals';
 import { walkDeepTextNodes } from '../../core/dom';
 import { createLazyFields, listPart } from '../../core/filter-engine';
 import { OWN_ATTR } from '../../core/surface';
@@ -63,6 +65,85 @@ function readInstagramDomSignals(article: HTMLElement): {
 
 /** Parts whose text a filter's replace action rewrites on screen. */
 const INSTAGRAM_TEXT_PARTS: readonly string[] = ['text', 'body', 'author', 'hashtags'];
+const IG_INTERNAL_HOSTS: readonly string[] = ['instagram.com', 'instagr.am'];
+const OWN_SELECTOR = `[${OWN_ATTR}]`;
+const IG_FALLBACK_SKIP_SELECTOR = `header, footer, button, [role="button"], time, form, nav, [data-testid="post-comment-root"], ${SHORTCODE_SELECTOR}`;
+const IG_REDIRECT_HOST_RE = /l\.instagram\.com/i;
+const IG_CHROME_INTERNAL_PATH_RE =
+  /^\/(?:[A-Za-z0-9._]+|explore\/locations\/[^/]+|reels\/audio\/[^/]+|p\/[^/]+\/liked_by)\/?$/i;
+
+function isInstagramChromeInternalUrl(resolvedUrl: string): boolean {
+  try {
+    return IG_CHROME_INTERNAL_PATH_RE.test(new URL(resolvedUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function unwrapInstagramHref(href: string): string | null {
+  if (!IG_REDIRECT_HOST_RE.test(href)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(href, 'https://instagram.com/');
+    if (parsed.hostname.toLowerCase() === 'l.instagram.com') {
+      return parsed.searchParams.get('u');
+    }
+  } catch {
+    // Ignore malformed hrefs.
+  }
+  return null;
+}
+
+/** Lazily extracts canonical Content Signals from an Instagram `<article>` post. */
+export function readInstagramContentSignals(article: HTMLElement): ContentSignals {
+  const hasVideo = article.querySelector('video') !== null;
+  let hasImage = false;
+  for (const img of article.querySelectorAll('img')) {
+    if (!img.closest('header') && !img.closest(OWN_SELECTOR)) {
+      hasImage = true;
+      break;
+    }
+  }
+  const explicitCaptions: Element[] = [];
+  for (const el of article.querySelectorAll('h1, [data-testid="post-caption"]')) {
+    if (!el.closest(OWN_SELECTOR)) {
+      explicitCaptions.push(el);
+    }
+  }
+  const useFallback = explicitCaptions.length === 0;
+  const body = extractBodySignals(useFallback ? [article] : explicitCaptions, {
+    internalHosts: IG_INTERNAL_HOSTS,
+    resolveHref: unwrapInstagramHref,
+    skipAttr: OWN_ATTR,
+    ...(useFallback ? { skipSelector: IG_FALLBACK_SKIP_SELECTOR } : {}),
+    isHashtagAnchor: (_anchor, text, href) =>
+      text.startsWith('#') || href.includes('/explore/tags/'),
+  });
+
+  let internalLinkCount = 0;
+  if (useFallback) {
+    for (const url of body.internalLinkUrls) {
+      if (!isInstagramChromeInternalUrl(url)) {
+        internalLinkCount++;
+      }
+    }
+  } else {
+    internalLinkCount = body.internalLinkUrls.size;
+  }
+
+  return classifyContentSignals({
+    writtenText: body.writtenText,
+    hasImage,
+    hasVideo,
+    isQuoted: false,
+    hasLinkCard: false,
+    externalLinkCount: body.externalLinkUrls.size,
+    internalLinkCount,
+    mentionCount: body.mentionCount,
+    hashtagCount: body.hashtagCount,
+  });
+}
 
 function readInstagramFields(
   article: HTMLElement,
@@ -118,6 +199,7 @@ export class InstagramFeed extends SiteFeed {
         readerName: 'ig-post-meta',
         readDomSignals: readInstagramDomSignals,
         readFields: readInstagramFields,
+        readSignals: readInstagramContentSignals,
       },
       onBridgeActive,
     );

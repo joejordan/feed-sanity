@@ -1,8 +1,14 @@
 import type { PageBridge } from '../../core/bridge';
+import type { ContentSignals } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
+import {
+  classifyContentSignals,
+  classifyUrl,
+  extractBodySignals,
+} from '../../core/content-signals';
 import { deepTextContent as collectDeepText, queryDeepAll, queryDeepFirst } from '../../core/dom';
 import { createLazyFields, listPart } from '../../core/filter-engine';
 import { OWN_ATTR } from '../../core/surface';
@@ -151,20 +157,170 @@ function readFlair(element: Element): string {
   return flair ? deepTextContent(flair) : '';
 }
 
-const REDDIT_HOST = /(?:^|\.)(?:reddit\.com|redd\.it|redditmedia\.com|redditstatic\.com)$/i;
+const REDDIT_INTERNAL_HOSTS: readonly string[] = [
+  'reddit.com',
+  'redd.it',
+  'redditmedia.com',
+  'redditstatic.com',
+];
+const REDDIT_MEDIA_HOST =
+  /^(?:i|v|preview|external-preview)\.redd\.it$|(?:^|\.)(?:redditmedia\.com|redditstatic\.com)$/i;
+const REDDIT_MENTION_TEXT = /^u\/[A-Za-z0-9_-]+$/i;
+const REDDIT_MENTION_HREF = /^\/u(?:ser)?\/[A-Za-z0-9_-]+\/?$/i;
+
+const REDDIT_VIDEO_SELECTOR = 'video, shreddit-player, shreddit-player-2';
+const REDDIT_IMAGE_SELECTOR =
+  '[slot="post-media-container"] img, gallery-carousel, shreddit-aspect-ratio img, img[alt*="Post image"]';
+const REDDIT_CROSSPOST_SELECTOR = '[slot="crosspost-content"], shreddit-crosspost';
+const REDDIT_BODY_SELECTOR = '[slot="text-body"], [data-click-id="text"], .post-body';
+const REDDIT_LINK_SELECTOR =
+  '[data-testid="outbound-link"], [slot="post-media-container"] a[href^="http"]';
+const REDDIT_SIGNAL_SCAN_SELECTOR = [
+  REDDIT_VIDEO_SELECTOR,
+  REDDIT_IMAGE_SELECTOR,
+  REDDIT_CROSSPOST_SELECTOR,
+  REDDIT_BODY_SELECTOR,
+  REDDIT_LINK_SELECTOR,
+].join(', ');
+
+function normalizedPathname(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) {
+    return null;
+  }
+  try {
+    return new URL(rawUrl, 'https://reddit.com/').pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  } catch {
+    return null;
+  }
+}
+
+function isRedditMediaUrl(resolvedUrl: string): boolean {
+  try {
+    const parsed = new URL(resolvedUrl);
+    if (REDDIT_MEDIA_HOST.test(parsed.hostname)) {
+      return true;
+    }
+    return parsed.pathname.toLowerCase().startsWith('/gallery/');
+  } catch {
+    return false;
+  }
+}
+
+/** Lazily extracts canonical Content Signals from a Reddit `shreddit-post` (piercing open Shadow DOM). */
+export function readRedditContentSignals(element: HTMLElement): ContentSignals {
+  const postType = (element.getAttribute('post-type') ?? '').trim().toLowerCase();
+  const selfPermalinkPath = normalizedPathname(element.getAttribute('permalink'));
+  const isSelfPermalink = (url: string): boolean =>
+    selfPermalinkPath !== null && normalizedPathname(url) === selfPermalinkPath;
+  const isCountableInternalUrl = (url: string): boolean =>
+    !isSelfPermalink(url) && !isRedditMediaUrl(url);
+
+  let hasVideo = postType === 'video';
+  let hasImage = postType === 'image' || postType === 'gallery';
+  let isQuoted = postType === 'crosspost';
+  const bodyEls: Element[] = [];
+  const outboundLinks: Element[] = [];
+
+  // Single shadow-piercing pass instead of 5 separate full-tree walks.
+  for (const node of queryDeepAll(element, REDDIT_SIGNAL_SCAN_SELECTOR, OWN_ATTR)) {
+    if (!hasVideo && node.matches(REDDIT_VIDEO_SELECTOR)) {
+      hasVideo = true;
+    }
+    if (!hasImage && node.matches(REDDIT_IMAGE_SELECTOR)) {
+      hasImage = true;
+    }
+    if (!isQuoted && node.matches(REDDIT_CROSSPOST_SELECTOR)) {
+      isQuoted = true;
+    }
+    if (node.matches(REDDIT_BODY_SELECTOR)) {
+      bodyEls.push(node);
+    }
+    if (node.matches(REDDIT_LINK_SELECTOR)) {
+      outboundLinks.push(node);
+    }
+  }
+
+  const body = extractBodySignals(bodyEls, {
+    internalHosts: REDDIT_INTERNAL_HOSTS,
+    skipAttr: OWN_ATTR,
+    pierceShadow: true,
+    isMentionAnchor: (_anchor, text, href) =>
+      text.startsWith('@') || REDDIT_MENTION_TEXT.test(text) || REDDIT_MENTION_HREF.test(href),
+    unwrapAnchor: (_anchor, href) => {
+      const classified = classifyUrl(href, REDDIT_INTERNAL_HOSTS);
+      return (
+        classified.kind === 'internal' &&
+        classified.resolvedUrl !== null &&
+        isSelfPermalink(classified.resolvedUrl)
+      );
+    },
+  });
+
+  let extraExternalUrls: Set<string> | undefined;
+  let internalUrls: Set<string> | undefined;
+  for (const url of body.internalLinkUrls) {
+    if (isCountableInternalUrl(url)) {
+      internalUrls ??= new Set();
+      internalUrls.add(url);
+    }
+  }
+
+  let hasExternalCard = false;
+  const recordHref = (href: string | null | undefined): void => {
+    const trimmed = href?.trim();
+    if (!trimmed) {
+      return;
+    }
+    const classified = classifyUrl(trimmed, REDDIT_INTERNAL_HOSTS);
+    if (classified.kind === 'external' && classified.resolvedUrl) {
+      hasExternalCard = true;
+      if (!body.externalLinkUrls.has(classified.resolvedUrl)) {
+        extraExternalUrls ??= new Set();
+        extraExternalUrls.add(classified.resolvedUrl);
+      }
+    } else if (
+      classified.kind === 'internal' &&
+      classified.resolvedUrl &&
+      isCountableInternalUrl(classified.resolvedUrl)
+    ) {
+      internalUrls ??= new Set();
+      internalUrls.add(classified.resolvedUrl);
+    }
+  };
+
+  recordHref(element.getAttribute('content-href'));
+  for (const link of outboundLinks) {
+    recordHref(link.getAttribute('href'));
+  }
+
+  const hasLinkCard = postType === 'link' || hasExternalCard;
+  const titleText = readTitle(element);
+  let writtenText = body.writtenText;
+  if (titleText && body.writtenText) {
+    writtenText = `${titleText} ${body.writtenText}`;
+  } else if (titleText) {
+    writtenText = titleText;
+  }
+
+  return classifyContentSignals({
+    writtenText,
+    hasImage,
+    hasVideo,
+    isQuoted,
+    hasLinkCard,
+    externalLinkCount: body.externalLinkUrls.size + (extraExternalUrls?.size ?? 0),
+    internalLinkCount: internalUrls?.size ?? 0,
+    mentionCount: body.mentionCount,
+    hashtagCount: body.hashtagCount,
+  });
+}
 
 /** Absolute link targets inside the post that leave Reddit. */
 function readLinkUrls(element: Element): readonly string[] | null {
   return listPart(
     queryDeepAll(element, 'a[href^="http"]', OWN_ATTR)
       .map((link) => link.getAttribute('href') ?? '')
-      .filter((href) => {
-        try {
-          return !REDDIT_HOST.test(new URL(href).hostname);
-        } catch {
-          return false;
-        }
-      }),
+      .filter((href) => classifyUrl(href, REDDIT_INTERNAL_HOSTS).kind === 'external'),
   );
 }
 
@@ -242,6 +398,7 @@ export class RedditFeed extends SiteFeed {
           return combined.length > 0 ? combined : null;
         },
         readFields: readRedditFields,
+        readSignals: readRedditContentSignals,
       },
       onBridgeActive,
     );

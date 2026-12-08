@@ -1,5 +1,6 @@
 import type { RedditPage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
+import { REDDIT_POST_SHIELD_KEYS } from '../content-shields';
 
 /**
  * Hides Promoted ads (`shreddit-ad-post`, SSR-indexed promoted `t3_*` posts,
@@ -17,4 +18,5 @@ export default createFeedFiltersFeature<RedditPage>({
   suggestedTitle: 'Hide Recommended posts',
   suggestedDescription:
     'Hide algorithmic "Because you visited" and "Popular near you" recommendations.',
+  shields: { keys: REDDIT_POST_SHIELD_KEYS },
 });

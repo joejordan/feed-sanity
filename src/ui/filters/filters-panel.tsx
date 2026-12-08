@@ -547,6 +547,8 @@ export function SiteFiltersPanel({
 
 function shieldSearchItemsFor(shields: ContentShieldsConfig): readonly PanelSearchItem[] {
   const scopeNames = shields.scopes.map((s) => s.label.toLowerCase());
+  const scopeNouns = shields.scopes.map((s) => s.nounPlural);
+  const tagOnlyTarget = scopeNouns.length > 0 ? scopeNouns.join(' & ') : 'items';
   return [
     {
       id: 'shield:presets',
@@ -568,7 +570,7 @@ function shieldSearchItemsFor(shields: ContentShieldsConfig): readonly PanelSear
     },
     {
       id: 'shield:tag-only',
-      title: 'Hide tag-only posts & replies',
+      title: `Hide tag-only ${tagOnlyTarget}`,
       description: 'Hide items containing only #hashtags or @mentions with zero written words.',
       keywords: ['tag', 'tags', 'hashtag', 'hashtags', 'mention', 'tag-only', 'spam'],
     },

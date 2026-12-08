@@ -1,4 +1,7 @@
+import type { ContentShieldState } from '../../core/content-signals';
 import type { FeatureOptions, OptionSpecs } from '../../core/options';
+import { buildContentShieldOptionSpecs, readContentShieldState } from '../shared/content-shields';
+import { FB_POST_SHIELD_KEYS } from './content-shields';
 
 const SECTION = 'Filtering';
 const SHIELDS = 'Quick Shields';
@@ -6,7 +9,7 @@ const KEYWORDS = 'Bulk Keyword Blocklist';
 const SCOPE = 'Filter Scope';
 
 /** Post filters' options, in the order the options dialog lists them. */
-export const POST_FILTER_OPTIONS = {
+export const POST_FILTER_OPTIONS: OptionSpecs = {
   post_filters: {
     section: SECTION,
     group: SHIELDS,
@@ -122,7 +125,13 @@ export const POST_FILTER_OPTIONS = {
     keywords: ['group'],
     default: false,
   },
-} satisfies OptionSpecs;
+  ...buildContentShieldOptionSpecs(FB_POST_SHIELD_KEYS, {
+    section: SECTION,
+    group: 'Content shields',
+    nounSingular: 'post',
+    nounPlural: 'posts',
+  }),
+};
 
 export type PostFilterOptions = typeof POST_FILTER_OPTIONS;
 
@@ -140,22 +149,24 @@ export interface FilterSettings {
   readonly captions: boolean;
   readonly onProfiles: boolean;
   readonly inGroups: boolean;
+  readonly shields: ContentShieldState;
 }
 
 export function readSettings(options: FeatureOptions<PostFilterOptions>): FilterSettings {
   return {
-    enabled: options.get('post_filters'),
-    suggested: options.get('hide_suggested_posts'),
-    sponsored: options.get('hide_sponsored_posts'),
-    notes: options.get('post_filters_notes'),
-    preventFlash: options.get('post_filters_prevent_flash'),
-    keywords: options.get('hidden_keywords'),
-    showMatch: options.get('hidden_keywords_show_match'),
-    partial: options.get('hidden_keywords_partial'),
-    matchCase: options.get('hidden_keywords_match_case'),
-    captions: options.get('hidden_keywords_in_captions'),
-    onProfiles: options.get('post_filters_on_profiles'),
-    inGroups: options.get('post_filters_in_groups'),
+    enabled: options.get('post_filters') === true,
+    suggested: options.get('hide_suggested_posts') === true,
+    sponsored: options.get('hide_sponsored_posts') === true,
+    notes: options.get('post_filters_notes') === true,
+    preventFlash: options.get('post_filters_prevent_flash') === true,
+    keywords: String(options.get('hidden_keywords') ?? ''),
+    showMatch: options.get('hidden_keywords_show_match') === true,
+    partial: options.get('hidden_keywords_partial') === true,
+    matchCase: options.get('hidden_keywords_match_case') === true,
+    captions: options.get('hidden_keywords_in_captions') === true,
+    onProfiles: options.get('post_filters_on_profiles') === true,
+    inGroups: options.get('post_filters_in_groups') === true,
+    shields: readContentShieldState(options, FB_POST_SHIELD_KEYS),
   };
 }
 

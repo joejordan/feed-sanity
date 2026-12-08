@@ -10,9 +10,11 @@ import type { Scope } from '../../core/scope';
 import type { FacebookPage } from '../../facebook/feature';
 import type { PostFields } from '../../facebook/post-fields';
 import type { Post } from '../../facebook/posts';
+import type { ShieldScopeTally } from '../shared/content-shields';
 import type { FilterStatusController } from './filter-status';
 import type { FilterSettings, PostFilterOptions } from './settings';
 import { BridgeError } from '../../core/bridge';
+import { evaluateContentShields, hasActiveContentShields } from '../../core/content-signals';
 import { addStyle } from '../../core/dom';
 import { runFilters } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
@@ -26,10 +28,12 @@ import { readPostFields, SPONSORED } from '../../facebook/post-fields';
 import { hasPostText } from '../../facebook/post-text';
 import { isValidPostId, savedReadHistory, setPostsRead } from '../../facebook/read-history';
 import { FEED_FILTERING, POST_CHECKED } from '../../facebook/selectors';
+import { createShieldScopeTally } from '../shared/content-shields';
 import { PageFilterTally } from '../shared/page-tally';
 import { applyStyling, replaceText } from './apply';
 import { BUILT_IN_IDS, builtInFilters, testsPart } from './built-ins';
 import { postConditions } from './conditions';
+import { readFacebookContentSignals, shieldNoteLabel } from './content-shields';
 import { createFilterStatus } from './filter-status';
 import { FILTERED_ATTR, FILTERED_HIDDEN, FILTERED_SHOWN, isPagePost } from './markers';
 import { FilterNote } from './notes';
@@ -64,6 +68,7 @@ interface PostState {
   /** True or false once the user has clicked the note. Until then the page post starts revealed. */
   revealed: boolean | null;
   hidden: boolean;
+  shieldHidden: boolean;
   ad: AdAnswer;
   /** The read state last recorded for the post's ID, so the same write is not repeated. */
   read: 'read' | 'unread' | undefined;
@@ -78,6 +83,7 @@ const isTransient = (error: unknown): boolean =>
 class Filtering {
   readonly #ctx: Context;
   readonly #tally: PageFilterTally;
+  readonly #shieldTally: ShieldScopeTally;
   readonly #stats: NerdStatsRecorder;
   readonly #status: FilterStatusController;
   readonly #states = new Map<HTMLElement, PostState>();
@@ -92,6 +98,7 @@ class Filtering {
   constructor(ctx: Context, settings: FilterSettings, filters: readonly Filter[]) {
     this.#ctx = ctx;
     this.#tally = new PageFilterTally(getFilterHitTracker(ctx.data));
+    this.#shieldTally = createShieldScopeTally(ctx.data, ctx.scope, 'posts');
     this.#stats = getNerdStatsRecorder(ctx.data);
     this.#status = createFilterStatus(ctx.scope, ctx.page, ctx.log);
     this.#settings = settings;
@@ -121,6 +128,7 @@ class Filtering {
     page.posts.onAdd((post) => this.#see(post));
     page.posts.onUpdate((post) => this.#see(post));
     page.posts.onUntrack((post) => this.#forget(post));
+    this.#shieldTally.flush();
   }
 
   /** Takes new options or filters, and filters every post again. */
@@ -130,6 +138,7 @@ class Filtering {
     this.#askAds = testsPart(filters, 'sponsored');
     this.#status.clear();
     this.#tally.clear();
+    this.#shieldTally.clear();
     this.#syncRail();
     this.#syncFlash();
     this.#batching = true;
@@ -141,6 +150,7 @@ class Filtering {
       this.#batching = false;
     }
     this.#ctx.badge(this.#tally.count);
+    this.#shieldTally.flush();
   }
 
   #see(post: Post): void {
@@ -159,6 +169,7 @@ class Filtering {
         label: '',
         revealed: null,
         hidden: false,
+        shieldHidden: false,
         ad: 'unknown',
         read: undefined,
       };
@@ -218,6 +229,7 @@ class Filtering {
     if (!filtersPageType(this.#settings, state.pageType)) {
       this.#undo(state);
       this.#tally.setMatches(post.element, post.id, []);
+      this.#setShieldHidden(state, false);
       this.#setHidden(state, false);
       this.#markChecked(state);
       return;
@@ -239,7 +251,7 @@ class Filtering {
       fields.set('sponsored', SPONSORED);
     }
     const matched: Filter[] = [];
-    const outcome = runFilters(this.#filters, {
+    let outcome = runFilters(this.#filters, {
       fields,
       element: post.content,
       itemNoun: 'post',
@@ -247,6 +259,30 @@ class Filtering {
       onFilterMatch: (filter) => matched.push(filter),
       report: (message, error) => this.#ctx.log.debug(message, error),
     });
+    let hiddenByShield = false;
+    if (
+      outcome.hiding === null &&
+      !outcome.kept &&
+      !pagePost &&
+      hasActiveContentShields(this.#settings.shields)
+    ) {
+      const shieldReason = evaluateContentShields(
+        readFacebookContentSignals(post.content, locate, fields),
+        this.#settings.shields,
+      );
+      if (shieldReason !== null) {
+        hiddenByShield = true;
+        outcome = {
+          ...outcome,
+          hiding: {
+            label: shieldNoteLabel(shieldReason),
+            showNote: true,
+            forceNote: false,
+          },
+        };
+      }
+    }
+    this.#setShieldHidden(state, hiddenByShield);
     this.#tally.setMatches(post.element, post.id, matched);
     if (outcome.hiding === null) {
       this.#stats.recordSeen(post.element, post.id);
@@ -397,6 +433,14 @@ class Filtering {
     state.post.element.setAttribute(POST_CHECKED, '');
   }
 
+  #setShieldHidden(state: PostState, hidden: boolean): void {
+    state.shieldHidden = hidden;
+    this.#shieldTally.set(state.post.element, state.post.id, hidden);
+    if (!this.#batching) {
+      this.#shieldTally.flush();
+    }
+  }
+
   #setHidden(state: PostState, hidden: boolean): void {
     state.hidden = hidden;
     this.#tally.setHidden(state.post.element, state.post.id, hidden);
@@ -421,20 +465,24 @@ class Filtering {
     this.#remember(state);
     this.#undo(state);
     state.hidden = false;
+    state.shieldHidden = false;
     state.post.element.removeAttribute(POST_CHECKED);
     this.#states.delete(post.element);
+    this.#shieldTally.unmount(post.element);
     this.#tally.unmount(post.element);
     if (this.#navigated && this.#states.size === 0) {
       this.#reset();
       return;
     }
     this.#ctx.badge(this.#tally.count);
+    this.#shieldTally.flush();
   }
 
   /** Numbering started again after an in-page move: every post from before has gone. */
   #reset(): void {
     this.#navigated = false;
     this.#tally.clear();
+    this.#shieldTally.clear();
     if (this.#states.size === 0) {
       this.#remembered.clear();
       this.#status.reset();
@@ -444,9 +492,13 @@ class Filtering {
           // Track still-mounted pre-reset posts ephemerally by element so pending unmounts drop cleanly.
           this.#tally.setHidden(state.post.element, null, true);
         }
+        if (state.shieldHidden) {
+          this.#shieldTally.set(state.post.element, null, true);
+        }
       }
     }
     this.#ctx.badge(this.#tally.count);
+    this.#shieldTally.flush();
   }
 
   #undoAll(): void {
@@ -506,7 +558,10 @@ export default defineFeature({
       }
       const settings = readSettings(options);
       const filters = [...builtInFilters(settings), ...saved.get()].filter(isRunnable);
-      if (!settings.enabled || filters.length === 0) {
+      if (
+        !settings.enabled ||
+        (filters.length === 0 && !hasActiveContentShields(settings.shields))
+      ) {
         watching?.ctx.scope.dispose();
         watching = undefined;
         return;

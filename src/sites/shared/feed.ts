@@ -5,6 +5,7 @@
 
 import type { FeedCapability, FeedItem, FeedStats } from '../../capabilities';
 import type { PageBridge } from '../../core/bridge';
+import type { ContentSignals } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate, LocatorSpec } from '../../core/locator';
@@ -22,6 +23,12 @@ export interface SiteFeedItem extends FeedItem {
   readonly meta?: Readonly<Record<string, unknown>>;
 }
 
+export interface SiteFeedItemSignals {
+  readonly isAd: boolean;
+  readonly isSuggested: boolean;
+  readonly meta?: Readonly<Record<string, unknown>>;
+}
+
 export interface SiteFeedConfig {
   readonly logName: string;
   readonly itemSpec: LocatorSpec;
@@ -34,14 +41,9 @@ export interface SiteFeedConfig {
   /** Optional text extractor (defaults to `element.textContent`). Return `null` to skip caching until hydrated. */
   readonly readText?: (element: HTMLElement) => string | null;
   /** Optional structured field extractor for custom cross-site Filter Rules. */
-  readonly readFields?: (
-    element: HTMLElement,
-    signals: {
-      readonly isAd: boolean;
-      readonly isSuggested: boolean;
-      readonly meta?: Readonly<Record<string, unknown>>;
-    },
-  ) => FilterFields;
+  readonly readFields?: (element: HTMLElement, signals: SiteFeedItemSignals) => FilterFields;
+  /** Optional lazy Content Signals extractor for cross-site Content Shields. */
+  readonly readSignals?: (element: HTMLElement, signals: SiteFeedItemSignals) => ContentSignals;
 }
 
 function sameShallowRecord(
@@ -265,6 +267,18 @@ export class SiteFeed implements FeedCapability {
       : undefined;
   }
 
+  #makeReadSignals(
+    element: HTMLElement,
+    isAd: boolean,
+    isSuggested: boolean,
+    meta?: Readonly<Record<string, unknown>>,
+  ): (() => ContentSignals) | undefined {
+    const reader = this.#config.readSignals;
+    return reader
+      ? () => reader(element, { isAd, isSuggested, ...(meta ? { meta } : {}) })
+      : undefined;
+  }
+
   #enter(element: HTMLElement): void {
     if (this.#tracked.has(element)) {
       return;
@@ -287,6 +301,7 @@ export class SiteFeed implements FeedCapability {
       return cachedLower;
     };
     const readFields = this.#makeReadFields(element, dom.isAd, dom.isSuggested);
+    const readSignals = this.#makeReadSignals(element, dom.isAd, dom.isSuggested);
     const willEnrich = this.#bridge.status().state !== 'unavailable';
     const pending = willEnrich && !dom.isAd && !dom.isSuggested;
     const item: SiteFeedItem = {
@@ -299,6 +314,7 @@ export class SiteFeed implements FeedCapability {
       pending,
       readLowerText,
       ...(readFields ? { readFields } : {}),
+      ...(readSignals ? { readSignals } : {}),
     };
     this.#tracked.set(element, item);
     this.#trackListeners.emit(item);
@@ -339,6 +355,7 @@ export class SiteFeed implements FeedCapability {
       return item;
     }
     const updatedReadFields = this.#makeReadFields(element, nextAd, nextSuggested, nextMeta);
+    const updatedReadSignals = this.#makeReadSignals(element, nextAd, nextSuggested, nextMeta);
     const updated: SiteFeedItem = {
       ...item,
       id: nextId,
@@ -347,6 +364,7 @@ export class SiteFeed implements FeedCapability {
       pending: nextPending,
       ...(nextMeta ? { meta: nextMeta } : {}),
       ...(updatedReadFields ? { readFields: updatedReadFields } : {}),
+      ...(updatedReadSignals ? { readSignals: updatedReadSignals } : {}),
     };
     this.#tracked.set(element, updated);
     this.#updateListeners.emit(updated);

@@ -1,8 +1,14 @@
 import type { PageBridge } from '../../core/bridge';
+import type { ContentSignals } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
+import {
+  classifyContentSignals,
+  classifyUrl,
+  extractBodySignals,
+} from '../../core/content-signals';
 import { hasBadgeText } from '../../core/dom';
 import { createLazyFields, listPart } from '../../core/filter-engine';
 import { OWN_ATTR } from '../../core/surface';
@@ -37,6 +43,94 @@ function hasDomAdSignal(article: Element): boolean {
 
 /** Parts whose text a filter's replace action rewrites on screen. */
 const X_TEXT_PARTS: readonly string[] = ['text', 'body', 'author', 'hashtags'];
+const X_INTERNAL_HOSTS: readonly string[] = ['x.com', 'twitter.com'];
+const X_VIDEO_SELECTOR = 'video, [data-testid="videoPlayer"], [data-testid="videoComponent"]';
+
+function findQuotedTweetRoot(article: HTMLElement): Element | null {
+  const explicit = article.querySelector('[data-testid="quoteTweet"]');
+  if (explicit) {
+    return explicit;
+  }
+  const userNames = article.querySelectorAll('[data-testid="User-Name"]');
+  const second = userNames[1];
+  if (!second) {
+    return null;
+  }
+  const wrapper = second.closest('[role="link"], [tabindex="0"]');
+  return wrapper && wrapper !== article && article.contains(wrapper) ? wrapper : second;
+}
+
+function firstOutsideQuote(
+  article: HTMLElement,
+  selector: string,
+  quoteRoot: Element | null,
+): Element | null {
+  if (!quoteRoot) {
+    return article.querySelector(selector);
+  }
+  for (const el of article.querySelectorAll(selector)) {
+    if (!quoteRoot.contains(el)) {
+      return el;
+    }
+  }
+  return null;
+}
+
+/** Lazily extracts canonical Content Signals from an X tweet card. */
+export function readXContentSignals(article: HTMLElement): ContentSignals {
+  const quoteRoot = findQuotedTweetRoot(article);
+  const tweetTextEl = firstOutsideQuote(article, '[data-testid="tweetText"]', quoteRoot);
+  const body = extractBodySignals(tweetTextEl ? [tweetTextEl] : [], {
+    internalHosts: X_INTERNAL_HOSTS,
+    skipAttr: OWN_ATTR,
+    readImgAlt: (img) => img.getAttribute('alt'),
+    isHashtagAnchor: (_anchor, text, href) => text.startsWith('#') || href.startsWith('/hashtag/'),
+  });
+
+  const hasImage = firstOutsideQuote(article, '[data-testid="tweetPhoto"]', quoteRoot) !== null;
+  const hasVideo = firstOutsideQuote(article, X_VIDEO_SELECTOR, quoteRoot) !== null;
+
+  let cardEl: Element | null = null;
+  for (const el of article.querySelectorAll('[data-testid="card.wrapper"]')) {
+    if (
+      (!quoteRoot || !quoteRoot.contains(el)) &&
+      el.querySelector('[data-testid="cardPoll"]') === null
+    ) {
+      cardEl = el;
+      break;
+    }
+  }
+
+  let externalLinkCount = body.externalLinkUrls.size;
+  let internalLinkCount = body.internalLinkUrls.size;
+  if (cardEl) {
+    const cardHref = cardEl.querySelector<HTMLAnchorElement>('a[href]')?.getAttribute('href');
+    const classified = classifyUrl(cardHref, X_INTERNAL_HOSTS);
+    if (classified.kind === 'external' && classified.resolvedUrl) {
+      if (!body.externalLinkUrls.has(classified.resolvedUrl)) {
+        externalLinkCount++;
+      }
+    } else if (classified.kind === 'internal' && classified.resolvedUrl) {
+      if (!body.internalLinkUrls.has(classified.resolvedUrl)) {
+        internalLinkCount++;
+      }
+    } else {
+      externalLinkCount++;
+    }
+  }
+
+  return classifyContentSignals({
+    writtenText: body.writtenText,
+    hasImage,
+    hasVideo,
+    isQuoted: quoteRoot !== null,
+    hasLinkCard: cardEl !== null,
+    externalLinkCount,
+    internalLinkCount,
+    mentionCount: body.mentionCount,
+    hashtagCount: body.hashtagCount,
+  });
+}
 
 function readXFields(
   article: HTMLElement,
@@ -107,6 +201,7 @@ export class XFeed extends SiteFeed {
           return text && text.length > 0 ? text : null;
         },
         readFields: readXFields,
+        readSignals: readXContentSignals,
       },
       onBridgeActive,
     );
