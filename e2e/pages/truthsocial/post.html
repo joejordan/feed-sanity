@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en" class="h-full dark">
+  <head>
+    <meta charset="utf-8" />
+    <title>Truth Details / Truth Social</title>
+    <style>
+      :root {
+        --background: #08051b;
+        --foreground: #fbfafb;
+        --border: #201c3c;
+        --accent: #14112c;
+      }
+      body {
+        margin: 0;
+        background-color: var(--background);
+        color: var(--foreground);
+        font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+        border-inline: 1px solid var(--border);
+        min-height: 100vh;
+      }
+      div[data-testid='status'] {
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <main class="xl:col-span-6">
+        <div data-testid="virtuoso-item-list" id="reply-list">
+          <div data-index="0" data-item-index="0" data-known-size="160" id="focal-post">
+            <article>
+              <a href="/@op_author"><p>OP Author</p></a>
+              <p data-testid="markup">What do you think about the new transit expansion plan?</p>
+            </article>
+          </div>
+
+          <div data-index="1" data-item-index="1" data-known-size="240" id="reply-image-only">
+            <div data-testid="status" role="link" id="status-9101">
+              <div class="status-reply" data-id="9101">
+                <div data-testid="account">
+                  <a href="/@meme_reply"><p>Meme Reply</p></a>
+                  <a href="/@meme_reply/posts/9101">
+                    <time title="Dec 07, 2026, 3:01 PM">45m</time>
+                  </a>
+                </div>
+                <div data-testid="status-content"></div>
+                <div class="media-gallery">
+                  <div data-testid="still-image-container">
+                    <img alt="reaction meme" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div data-index="2" data-item-index="2" data-known-size="120" id="reply-emoji-spam">
+            <div data-testid="status" role="link" id="status-9102">
+              <div class="status-reply" data-id="9102">
+                <div data-testid="account">
+                  <a href="/@emoji_reply"><p>Emoji Reply</p></a>
+                  <a href="/@emoji_reply/posts/9102">
+                    <time title="Dec 07, 2026, 3:05 PM">40m</time>
+                  </a>
+                </div>
+                <div data-testid="status-content">
+                  <p data-testid="markup">Awesome 🔥🔥🔥🔥🔥</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div data-index="3" data-item-index="3" data-known-size="120" id="reply-short">
+            <div data-testid="status" role="link" id="status-9103">
+              <div class="status-reply" data-id="9103">
+                <div data-testid="account">
+                  <a href="/@one_word"><p>One Word</p></a>
+                  <a href="/@one_word/posts/9103">
+                    <time title="Dec 07, 2026, 3:08 PM">37m</time>
+                  </a>
+                </div>
+                <div data-testid="status-content">
+                  <p data-testid="markup">THIS!</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div data-index="4" data-item-index="4" data-known-size="150" id="reply-op-written">
+            <div data-testid="status" role="link" id="status-9104">
+              <div class="status-reply" data-id="9104">
+                <div data-testid="account">
+                  <a href="/@op_author"><p>OP Author</p></a>
+                  <a href="/@op_author/posts/9104">
+                    <time title="Dec 07, 2026, 3:12 PM">33m</time>
+                  </a>
+                </div>
+                <div data-testid="status-content">
+                  <p data-testid="markup">
+                    Added the full cost breakdown and station map in the updated thread.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
