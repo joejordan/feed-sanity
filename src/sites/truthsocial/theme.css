@@ -1,0 +1,48 @@
+/*
+ * Default Truth Social palette mapping onto Feed Sanity's shadow-DOM `--fs-*` tokens
+ * (matches Truth Social's indigo `#5448ee` / dark `#08051b` / light `#ffffff` look when
+ * Site Default is active).
+ */
+:host {
+  --fs-background: #ffffff;
+  --fs-surface: #f6f6f7;
+  --fs-hover: rgb(8 5 27 / 5%);
+  --fs-press: rgb(8 5 27 / 10%);
+  --fs-icon: #08051b;
+  --fs-icon-secondary: #656175;
+  --fs-text: #08051b;
+  --fs-text-secondary: #656175;
+  --fs-divider: #ededef;
+  --fs-accent: #5448ee;
+  --fs-accent-surface: rgb(84 72 238 / 14%);
+  --fs-accent-text: #ffffff;
+  --fs-button-secondary: #eeedfd;
+  --fs-comment: #f6f6f7;
+  --fs-shadow-2: rgb(8 5 27 / 18%);
+  --fs-input: #ffffff;
+  --fs-error: #ef4444;
+  --fs-font:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :host {
+    --fs-background: #08051b;
+    --fs-surface: #14112c;
+    --fs-hover: rgb(251 250 251 / 6%);
+    --fs-press: rgb(251 250 251 / 12%);
+    --fs-icon: #fbfafb;
+    --fs-icon-secondary: #868393;
+    --fs-text: #fbfafb;
+    --fs-text-secondary: #868393;
+    --fs-divider: #201c3c;
+    --fs-accent: #818cf8;
+    --fs-accent-surface: rgb(129 140 248 / 16%);
+    --fs-accent-text: #08051b;
+    --fs-button-secondary: #201c3c;
+    --fs-comment: #14112c;
+    --fs-shadow-2: rgb(0 0 0 / 50%);
+    --fs-input: #14112c;
+    --fs-error: #f87171;
+  }
+}
