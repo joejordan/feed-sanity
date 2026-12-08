@@ -1,25 +1,38 @@
 // Truth Social reply/comment spam filtering & thread reading aids:
-// - Hide image-only replies (no written text), all replies with images,
-//   emoji-only replies, replies exceeding an emoji threshold, and short
-//   low-effort replies below a minimum written word count
-// - Mute replies matching custom keywords
+// - Unified Content Shields (photos & videos, external/internal links,
+//   tag-only replies, @mention spam thresholds, emojis, minimum written words,
+//   and muted words — optionally mirroring Feed Posts shields)
 // - Optional [OP] badge next to replies by the original post author
 // - Optional default reply sort switcher (Newest / Oldest / Controversial)
-//   to escape Truth Social's image-heavy Trending default
+//   to escape Truth Social's media-heavy Trending default
 // - Optional inline thread filter bar showing live hidden breakdown & quick toggles
 //
 // Uses 1 px `collapse` hiding on Virtuoso `[data-index]` wrappers so
 // `react-virtuoso` never logs zero-size warnings, and stays 100% Trusted Types safe.
 
+import type { ContentHideReason, ContentShieldState } from '../../../core/content-signals';
+import type { OptionSpec } from '../../../core/options';
 import type { Scope } from '../../../core/scope';
 import type { HiddenTargetTracker } from '../../../core/surface';
 import type { TruthSocialStatus } from '../statuses';
+import {
+  DEFAULT_CONTENT_SHIELD_STATE,
+  evaluateContentShields,
+  getContentShieldTracker,
+  hasActiveContentShields,
+} from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
-import { DEFAULT_EMOJI_SPAM_MAX, normalizeEmojiSpamMax } from '../../../core/emoji';
 import { getNerdStatsRecorder } from '../../../core/nerd-stats';
 import { watchOnce } from '../../../core/page-watcher';
 import { createHiddenTargetTracker, OWN_ATTR } from '../../../core/surface';
 import { parseKeywords } from '../../../features/shared/apply-filter-outcome';
+import {
+  buildContentShieldOptionSpecs,
+  readContentShieldState,
+  watchContentShieldOptions,
+  writeContentShieldState,
+} from '../../../features/shared/content-shields';
+import { TS_REPLIES_MATCH_POSTS_KEY, TS_REPLY_SHIELD_KEYS } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
 import { truthSocialPageType } from '../page';
 import { TS_ACCOUNT_SELECTOR } from '../selectors';
@@ -90,7 +103,7 @@ const REPLY_UI_CSS = `
 }
 `.trim();
 
-type HideReason = 'image-only' | 'image' | 'emoji-only' | 'emoji-spam' | 'short' | 'keyword';
+type HideReason = ContentHideReason | 'keyword';
 type ReplySortTarget = 'newest' | 'oldest' | 'controversial';
 type ReplySortChoice = 'default' | ReplySortTarget;
 
@@ -104,24 +117,11 @@ function parseReplySort(raw: string): ReplySortChoice {
   return VALID_REPLY_SORTS.has(raw) ? (raw as ReplySortTarget) : 'default';
 }
 
-function normalizeMinWords(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.floor(value));
-}
-
 function readPostOpHandle(loc: Pick<Location, 'pathname'> = location): string | null {
   const match = /^\/@([A-Za-z0-9_.-]+)\/(?:posts\/)?\d+/.exec(loc.pathname);
   return match?.[1]?.toLowerCase() ?? null;
 }
 
-/**
- * Attempts once per post URL to open Truth Social's reply sort menu (if still on
- * Trending) and select `targetSort`. Returns `'done'` once selected or already
- * active, `'clicked'` if the menu button was clicked (preventing repeat clicks),
- * or `'missing'` if no sort button has mounted yet.
- */
 const SORT_MENU_OPTION_SELECTOR =
   '[role="menuitem"], [role="option"], [role="menu"] button, [role="listbox"] button';
 const SORT_MENU_WAIT_MS = 1500;
@@ -164,18 +164,20 @@ function trySelectReplySort(
 interface ReplyFilterBar {
   readonly root: HTMLDivElement;
   readonly stats: HTMLSpanElement;
-  readonly pillNoImageOnly: HTMLButtonElement;
-  readonly pillNoImages: HTMLButtonElement;
-  readonly pillNoEmojiSpam: HTMLButtonElement;
+  readonly pillNoMediaOnly: HTMLButtonElement;
+  readonly pillTextOnly: HTMLButtonElement;
+  readonly pillNoTagSpam: HTMLButtonElement;
+  readonly pillNoLinks: HTMLButtonElement;
   readonly pillReveal: HTMLButtonElement;
 }
 
 function mountReplyFilterBar(
   doc: Document,
   handlers: {
-    readonly toggleImageOnly: () => void;
-    readonly toggleWithImages: () => void;
-    readonly toggleEmojiSpam: () => void;
+    readonly toggleMediaOnly: () => void;
+    readonly toggleTextOnly: () => void;
+    readonly toggleTagSpam: () => void;
+    readonly toggleLinks: () => void;
     readonly toggleReveal: () => void;
   },
 ): ReplyFilterBar | null {
@@ -208,19 +210,28 @@ function mountReplyFilterBar(
     return btn;
   };
 
-  const pillNoImageOnly = makePill('No image-only', handlers.toggleImageOnly);
-  const pillNoImages = makePill('Text only', handlers.toggleWithImages);
-  const pillNoEmojiSpam = makePill('No emoji spam', handlers.toggleEmojiSpam);
+  const pillNoMediaOnly = makePill('No media-only', handlers.toggleMediaOnly);
+  const pillTextOnly = makePill('Text only', handlers.toggleTextOnly);
+  const pillNoTagSpam = makePill('No tag spam', handlers.toggleTagSpam);
+  const pillNoLinks = makePill('No links', handlers.toggleLinks);
   const pillReveal = makePill('Reveal all', handlers.toggleReveal);
 
-  pills.append(pillNoImageOnly, pillNoImages, pillNoEmojiSpam, pillReveal);
+  pills.append(pillNoMediaOnly, pillTextOnly, pillNoTagSpam, pillNoLinks, pillReveal);
   root.append(stats, pills);
   if (list && list.parentElement === mountParent) {
     list.before(root);
   } else {
     mountParent.prepend(root);
   }
-  return { root, stats, pillNoImageOnly, pillNoImages, pillNoEmojiSpam, pillReveal };
+  return {
+    root,
+    stats,
+    pillNoMediaOnly,
+    pillTextOnly,
+    pillNoTagSpam,
+    pillNoLinks,
+    pillReveal,
+  };
 }
 
 function updateReplyFilterBar(
@@ -229,17 +240,21 @@ function updateReplyFilterBar(
     readonly hiddenReasons: ReadonlyMap<HTMLElement, HideReason>;
     readonly hasHideRule: boolean;
     readonly revealAllActive: boolean;
-    readonly hideImageOnly: boolean;
-    readonly hideWithImages: boolean;
-    readonly hideEmojiSpam: boolean;
+    readonly shields: ContentShieldState;
   },
 ): void {
-  let imgCount = 0;
+  let mediaCount = 0;
+  let tagCount = 0;
+  let linkCount = 0;
   let emojiCount = 0;
   let otherCount = 0;
   for (const reason of state.hiddenReasons.values()) {
-    if (reason === 'image-only' || reason === 'image') {
-      imgCount++;
+    if (reason === 'media-only' || reason === 'media') {
+      mediaCount++;
+    } else if (reason === 'tag-only' || reason === 'mention-spam') {
+      tagCount++;
+    } else if (reason === 'external-link' || reason === 'internal-link') {
+      linkCount++;
     } else if (reason === 'emoji-only' || reason === 'emoji-spam') {
       emojiCount++;
     } else {
@@ -255,8 +270,14 @@ function updateReplyFilterBar(
       : 'Reply quick filters';
   } else {
     const breakdown: string[] = [];
-    if (imgCount > 0) {
-      breakdown.push(`${imgCount} image`);
+    if (mediaCount > 0) {
+      breakdown.push(`${mediaCount} media`);
+    }
+    if (tagCount > 0) {
+      breakdown.push(`${tagCount} tags`);
+    }
+    if (linkCount > 0) {
+      breakdown.push(`${linkCount} links`);
     }
     if (emojiCount > 0) {
       breakdown.push(`${emojiCount} emoji`);
@@ -266,133 +287,87 @@ function updateReplyFilterBar(
     }
     bar.stats.textContent = `Filtered ${totalHidden} ${totalHidden === 1 ? 'reply' : 'replies'} (${breakdown.join(' · ')})`;
   }
-  bar.pillNoImageOnly.setAttribute(
+  const active = !state.revealAllActive;
+  bar.pillNoMediaOnly.setAttribute(
     'aria-pressed',
-    String(!state.revealAllActive && state.hideImageOnly),
+    String(active && state.shields.mediaMode === 'media-only'),
   );
-  bar.pillNoImages.setAttribute(
+  bar.pillTextOnly.setAttribute(
     'aria-pressed',
-    String(!state.revealAllActive && state.hideWithImages),
+    String(active && state.shields.mediaMode === 'all'),
   );
-  bar.pillNoEmojiSpam.setAttribute(
+  bar.pillNoTagSpam.setAttribute(
     'aria-pressed',
-    String(!state.revealAllActive && state.hideEmojiSpam),
+    String(active && (state.shields.hideTagOnly || state.shields.limitMentions)),
+  );
+  bar.pillNoLinks.setAttribute(
+    'aria-pressed',
+    String(active && state.shields.linkMode !== 'allow'),
   );
   bar.pillReveal.setAttribute('aria-pressed', String(state.revealAllActive));
   bar.pillReveal.textContent = state.revealAllActive ? 'Resume filter' : 'Reveal all';
   bar.pillReveal.hidden = !state.revealAllActive && totalHidden === 0;
 }
 
+const REPLY_OPTIONS: Record<string, OptionSpec> = {
+  [TS_REPLIES_MATCH_POSTS_KEY]: {
+    section: 'Filtering',
+    group: 'Content Shields',
+    hiddenInList: true,
+    title: 'Match Feed Posts shields for replies',
+    description: 'Automatically apply your Feed Posts content shields to thread replies as well.',
+    keywords: ['reply', 'replies', 'match', 'sync', 'posts', 'comments'],
+    default: false,
+  },
+  ...buildContentShieldOptionSpecs(TS_REPLY_SHIELD_KEYS, {
+    section: 'Filtering',
+    group: 'Content Shields',
+    nounSingular: 'reply',
+    nounPlural: 'replies',
+  }),
+  ts_replies_default_sort: {
+    section: 'Comments',
+    group: 'Thread Reading Aids',
+    title: 'Default reply sort',
+    description:
+      'Automatically switch post threads away from Trending (which surfaces media-only replies first).',
+    keywords: ['sort', 'newest', 'oldest', 'controversial', 'trending', 'replies'],
+    default: 'default',
+    choices: [
+      { value: 'default', label: 'Keep Truth Social default (Trending)' },
+      { value: 'newest', label: 'Newest' },
+      { value: 'oldest', label: 'Oldest' },
+      { value: 'controversial', label: 'Controversial' },
+    ],
+  },
+  ts_replies_highlight_op: {
+    section: 'Comments',
+    group: 'Thread Reading Aids',
+    title: 'Highlight OP replies',
+    description: 'Show an [OP] badge next to replies written by the original post author.',
+    keywords: ['op', 'author', 'badge', 'highlight', 'replies'],
+    default: false,
+  },
+  ts_replies_show_filter_bar: {
+    section: 'Comments',
+    group: 'Thread Reading Aids',
+    title: 'Show inline thread filter bar',
+    description:
+      'Display a compact summary bar above replies on post pages with live hidden counts and quick one-click toggles.',
+    keywords: ['bar', 'summary', 'quick', 'reveal', 'replies', 'comments'],
+    default: true,
+  },
+};
+
 export default defineTruthSocialFeature({
   id: 'ts_reply_filters',
-  options: {
-    ts_replies_hide_image_only: {
-      section: 'Comments',
-      group: 'Image & Meme Spam',
-      title: 'Hide image-only replies',
-      description:
-        'Hide comment replies that contain only an image with no written text (the most common spam on Truth Social threads).',
-      keywords: ['reply', 'replies', 'comments', 'image', 'meme', 'photo', 'spam'],
-      default: false,
-    },
-    ts_replies_hide_with_images: {
-      section: 'Comments',
-      group: 'Image & Meme Spam',
-      title: 'Hide all replies with images',
-      description:
-        'Hide every comment reply that attaches an image (even with text) so only written replies remain.',
-      keywords: ['reply', 'replies', 'comments', 'image', 'photo', 'picture', 'text only'],
-      default: false,
-    },
-    ts_replies_hide_emoji_only: {
-      section: 'Comments',
-      group: 'Emoji & Low-Effort Spam',
-      title: 'Hide emoji-only replies',
-      description: 'Hide comment replies that contain only Unicode emojis and no written words.',
-      keywords: ['reply', 'replies', 'comments', 'emoji', 'spam', 'icons'],
-      default: false,
-    },
-    ts_replies_hide_emoji_spam: {
-      section: 'Comments',
-      group: 'Emoji & Low-Effort Spam',
-      title: 'Filter emoji-spam replies',
-      description:
-        'Hide comment replies containing more than the allowed number of Unicode emojis.',
-      keywords: ['reply', 'replies', 'comments', 'emoji', 'spam', 'limit', 'max', 'threshold'],
-      default: false,
-    },
-    ts_replies_emoji_spam_max: {
-      section: 'Comments',
-      group: 'Emoji & Low-Effort Spam',
-      dependsOn: 'ts_replies_hide_emoji_spam',
-      title: 'Max emojis per reply',
-      description:
-        'Hide replies with more than this many emojis in the reply body (default 3 hides replies with 4 or more).',
-      keywords: ['reply', 'emoji', 'spam', 'limit', 'max', 'threshold', 'count'],
-      default: DEFAULT_EMOJI_SPAM_MAX,
-    },
-    ts_replies_min_words: {
-      section: 'Comments',
-      group: 'Emoji & Low-Effort Spam',
-      title: 'Minimum written words per reply',
-      description:
-        'Hide replies with fewer than this many written words, ignoring @mentions and emojis (0 disables).',
-      keywords: ['words', 'short', 'filler', 'length', 'quality', 'written', 'comments'],
-      default: 0,
-    },
-    ts_replies_default_sort: {
-      section: 'Comments',
-      group: 'Thread Reading Aids',
-      title: 'Default reply sort',
-      description:
-        'Automatically switch post threads away from Trending (which surfaces image-only replies first).',
-      keywords: ['sort', 'newest', 'oldest', 'controversial', 'trending', 'replies'],
-      default: 'default',
-      choices: [
-        { value: 'default', label: 'Keep Truth Social default (Trending)' },
-        { value: 'newest', label: 'Newest' },
-        { value: 'oldest', label: 'Oldest' },
-        { value: 'controversial', label: 'Controversial' },
-      ],
-    },
-    ts_replies_highlight_op: {
-      section: 'Comments',
-      group: 'Thread Reading Aids',
-      title: 'Highlight OP replies',
-      description: 'Show an [OP] badge next to replies written by the original post author.',
-      keywords: ['op', 'author', 'badge', 'highlight', 'replies'],
-      default: false,
-    },
-    ts_replies_show_filter_bar: {
-      section: 'Comments',
-      group: 'Thread Reading Aids',
-      title: 'Show inline thread filter bar',
-      description:
-        'Display a compact summary bar above replies on post pages with live hidden counts and quick one-click toggles.',
-      keywords: ['bar', 'summary', 'quick', 'reveal', 'replies', 'comments'],
-      default: true,
-    },
-    ts_reply_keywords: {
-      section: 'Comments',
-      group: 'Emoji & Low-Effort Spam',
-      advanced: true,
-      title: 'Hide replies matching keywords',
-      description:
-        'One word or phrase per line (case-insensitive). Hides matching replies inside post threads.',
-      keywords: ['mute', 'keywords', 'replies', 'comments', 'blocklist'],
-      default: '',
-      multiline: true,
-    },
-  },
+  options: REPLY_OPTIONS,
   setup({ page, options, data, scope, badge }) {
     const statsRecorder = getNerdStatsRecorder(data);
+    const shieldTracker = getContentShieldTracker(data);
 
-    let hideImageOnly = false;
-    let hideWithImages = false;
-    let hideEmojiOnly = false;
-    let hideEmojiSpam = false;
-    let emojiSpamMax = DEFAULT_EMOJI_SPAM_MAX;
-    let minWords = 0;
+    let matchPosts = false;
+    let ownShieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
     let defaultSort: ReplySortChoice = 'default';
     let highlightOp = false;
     let showFilterBar = true;
@@ -414,20 +389,25 @@ export default defineTruthSocialFeature({
     let bar: ReplyFilterBar | null = null;
     let uiFlushQueued = false;
 
+    const effectiveShields = (): ContentShieldState =>
+      matchPosts
+        ? (shieldTracker.stateFor('posts') ?? DEFAULT_CONTENT_SHIELD_STATE)
+        : ownShieldState;
+
     const hasHideRule = (): boolean =>
-      hideImageOnly ||
-      hideWithImages ||
-      hideEmojiOnly ||
-      hideEmojiSpam ||
-      minWords > 0 ||
-      keywords.length > 0;
+      hasActiveContentShields(effectiveShields()) || keywords.length > 0;
 
     const emitBadge = (next: number): void => {
       if (next !== lastBadge) {
         lastBadge = next;
         badge(next);
       }
+      if (!scope.disposed) {
+        shieldTracker.setScopeCount('replies', next);
+      }
     };
+
+    scope.add(() => shieldTracker.clearScope('replies'));
 
     const removeOpBadge = (statusEl: HTMLElement): void => {
       const existing = opBadges.get(statusEl);
@@ -446,20 +426,9 @@ export default defineTruthSocialFeature({
       if (revealAllActive) {
         return null;
       }
-      if (hideWithImages && status.hasImage) {
-        return status.isImageOnly ? 'image-only' : 'image';
-      }
-      if (hideImageOnly && status.isImageOnly) {
-        return 'image-only';
-      }
-      if (hideEmojiOnly && status.isEmojiOnly) {
-        return 'emoji-only';
-      }
-      if (hideEmojiSpam && status.emojiCount > emojiSpamMax) {
-        return 'emoji-spam';
-      }
-      if (minWords > 0 && status.wordCount < minWords) {
-        return 'short';
+      const shieldReason = evaluateContentShields(status.signals, effectiveShields());
+      if (shieldReason !== null) {
+        return shieldReason;
       }
       if (keywords.length > 0) {
         const lower = status.readLowerText();
@@ -468,6 +437,25 @@ export default defineTruthSocialFeature({
         }
       }
       return null;
+    };
+
+    /** Updates reply shields from an inline thread bar pill, detaching cleanly from `matchPosts` if needed. */
+    const updateReplyShieldsFromBar = (
+      patch: (current: ContentShieldState, wasRevealed: boolean) => ContentShieldState,
+    ): void => {
+      const wasRevealed = revealAllActive;
+      revealAllActive = false;
+      const next = patch(effectiveShields(), wasRevealed);
+      const writes: Promise<void>[] = [
+        writeContentShieldState(options, TS_REPLY_SHIELD_KEYS, next),
+      ];
+      if (matchPosts) {
+        writes.push(options.set(TS_REPLIES_MATCH_POSTS_KEY, false));
+      }
+      void Promise.all(writes);
+      if (wasRevealed) {
+        reevaluateAll();
+      }
     };
 
     const flushUi = (): void => {
@@ -492,17 +480,29 @@ export default defineTruthSocialFeature({
       }
       if (!bar || !bar.root.isConnected) {
         bar = mountReplyFilterBar(page.doc, {
-          toggleImageOnly: () => {
-            revealAllActive = false;
-            options.set('ts_replies_hide_image_only', !hideImageOnly);
+          toggleMediaOnly: () => {
+            updateReplyShieldsFromBar((cur, wasRevealed) => ({
+              ...cur,
+              mediaMode: !wasRevealed && cur.mediaMode === 'media-only' ? 'allow' : 'media-only',
+            }));
           },
-          toggleWithImages: () => {
-            revealAllActive = false;
-            options.set('ts_replies_hide_with_images', !hideWithImages);
+          toggleTextOnly: () => {
+            updateReplyShieldsFromBar((cur, wasRevealed) => ({
+              ...cur,
+              mediaMode: !wasRevealed && cur.mediaMode === 'all' ? 'allow' : 'all',
+            }));
           },
-          toggleEmojiSpam: () => {
-            revealAllActive = false;
-            options.set('ts_replies_hide_emoji_spam', !hideEmojiSpam);
+          toggleTagSpam: () => {
+            updateReplyShieldsFromBar((cur, wasRevealed) => {
+              const turnOn = wasRevealed || !(cur.hideTagOnly || cur.limitMentions);
+              return { ...cur, hideTagOnly: turnOn, limitMentions: turnOn };
+            });
+          },
+          toggleLinks: () => {
+            updateReplyShieldsFromBar((cur, wasRevealed) => ({
+              ...cur,
+              linkMode: wasRevealed || cur.linkMode === 'allow' ? 'all' : 'allow',
+            }));
           },
           toggleReveal: () => {
             revealAllActive = !revealAllActive;
@@ -515,9 +515,7 @@ export default defineTruthSocialFeature({
           hiddenReasons,
           hasHideRule: hasHideRule(),
           revealAllActive,
-          hideImageOnly,
-          hideWithImages,
-          hideEmojiSpam,
+          shields: effectiveShields(),
         });
       }
     };
@@ -533,8 +531,7 @@ export default defineTruthSocialFeature({
       });
     };
 
-    const syncOpBadge = (status: TruthSocialStatus): void => {
-      const opHandle = highlightOp ? readPostOpHandle() : null;
+    const syncOpBadge = (status: TruthSocialStatus, opHandle: string | null): void => {
       const isOp =
         opHandle !== null && status.author !== null && status.author.toLowerCase() === opHandle;
       if (!isOp) {
@@ -568,7 +565,10 @@ export default defineTruthSocialFeature({
       removeOpBadge(statusEl);
     };
 
-    const evaluateReply = (status: TruthSocialStatus): void => {
+    const evaluateReply = (
+      status: TruthSocialStatus,
+      opHandle: string | null = highlightOp ? readPostOpHandle() : null,
+    ): void => {
       const reason = classifyReplyHide(status);
       if (reason) {
         hiddenReasons.set(status.statusElement, reason);
@@ -579,12 +579,13 @@ export default defineTruthSocialFeature({
         tracker?.releaseFor(status.statusElement);
         statsRecorder.recordSeen(status.element, status.id);
       }
-      syncOpBadge(status);
+      syncOpBadge(status, opHandle);
     };
 
     const reevaluateAll = (): void => {
+      const opHandle = highlightOp ? readPostOpHandle() : null;
       for (const status of replies.values()) {
-        evaluateReply(status);
+        evaluateReply(status, opHandle);
       }
       flushUi();
     };
@@ -603,8 +604,6 @@ export default defineTruthSocialFeature({
         sortAttemptedForPath = location.pathname;
         lastAppliedSortButton = button;
       }
-      // If React/Radix mounts the sort menu portal asynchronously after clicking `trigger`,
-      // watch briefly for the matching option so the dropdown doesn't stay stuck open.
       if (status === 'clicked' && watchScope && !watchScope.disposed) {
         const menuScope = watchScope.child();
         const timer = globalThis.setTimeout(() => menuScope.dispose(), SORT_MENU_WAIT_MS);
@@ -624,9 +623,6 @@ export default defineTruthSocialFeature({
       }
     };
 
-    // Only keep status watchers alive site-wide when reply hiding or OP badges are active;
-    // when only post-page UI aids (`showFilterBar` / `defaultSort`) are enabled, stay idle
-    // outside `/@<user>/posts/<id>` routes.
     const shouldWatchCurrentRoute = (): boolean =>
       hasHideRule() ||
       highlightOp ||
@@ -636,6 +632,7 @@ export default defineTruthSocialFeature({
       if (!shouldWatchCurrentRoute()) {
         watchScope?.dispose();
         watchScope = undefined;
+        emitBadge(0);
         return;
       }
       if (watchScope) {
@@ -643,8 +640,7 @@ export default defineTruthSocialFeature({
         return;
       }
       watchScope = scope.child();
-      const activeTracker = createHiddenTargetTracker(watchScope, 'collapse');
-      tracker = activeTracker;
+      tracker = createHiddenTargetTracker(watchScope, 'collapse');
       watchScope.add(() => {
         tracker = undefined;
         lastAppliedSortButton = null;
@@ -693,8 +689,7 @@ export default defineTruthSocialFeature({
           lastRoutePath = location.pathname;
           revealAllActive = false;
           sortAttemptedForPath = null;
-          // Defer sort switching past synchronous `history.pushState` so an outgoing
-          // post's already-switched sort button is never mistaken for the new route's button.
+          lastAppliedSortButton = null;
           queueMicrotask(() => {
             if (!scope.disposed) {
               ensureWatching();
@@ -713,34 +708,45 @@ export default defineTruthSocialFeature({
       }
     };
 
-    options.watch('ts_replies_hide_image_only', (val) => {
-      hideImageOnly = val;
+    let lastSeenPostState = shieldTracker.stateFor('posts');
+    scope.add(
+      shieldTracker.onChange(() => {
+        const nextPostState = shieldTracker.stateFor('posts');
+        if (nextPostState === lastSeenPostState) {
+          return;
+        }
+        lastSeenPostState = nextPostState;
+        if (nextPostState === undefined) {
+          return;
+        }
+        if (matchPosts) {
+          syncIfReady();
+        }
+      }),
+    );
+
+    options.watch(TS_REPLIES_MATCH_POSTS_KEY, (val) => {
+      matchPosts = val === true;
       syncIfReady();
     });
-    options.watch('ts_replies_hide_with_images', (val) => {
-      hideWithImages = val;
-      syncIfReady();
-    });
-    options.watch('ts_replies_hide_emoji_only', (val) => {
-      hideEmojiOnly = val;
-      syncIfReady();
-    });
-    options.watch('ts_replies_hide_emoji_spam', (val) => {
-      hideEmojiSpam = val;
-      syncIfReady();
-    });
-    options.watch('ts_replies_emoji_spam_max', (val) => {
-      emojiSpamMax = normalizeEmojiSpamMax(val);
-      if (ready && hideEmojiSpam) {
-        ensureWatching();
-      }
-    });
-    options.watch('ts_replies_min_words', (val) => {
-      minWords = normalizeMinWords(val);
-      syncIfReady();
-    });
+
+    scope.add(
+      watchContentShieldOptions(options, TS_REPLY_SHIELD_KEYS, {
+        onState: (next) => {
+          ownShieldState = next;
+          if (!matchPosts) {
+            syncIfReady();
+          }
+        },
+        onKeywords: (next) => {
+          keywords = [...next];
+          syncIfReady();
+        },
+      }),
+    );
+
     options.watch('ts_replies_default_sort', (val) => {
-      const next = parseReplySort(val);
+      const next = parseReplySort(String(val ?? 'default'));
       if (next !== defaultSort) {
         defaultSort = next;
         sortAttemptedForPath = null;
@@ -749,18 +755,16 @@ export default defineTruthSocialFeature({
       syncIfReady();
     });
     options.watch('ts_replies_highlight_op', (val) => {
-      highlightOp = val;
+      highlightOp = val === true;
       syncIfReady();
     });
     options.watch('ts_replies_show_filter_bar', (val) => {
-      showFilterBar = val;
-      syncIfReady();
-    });
-    options.watch('ts_reply_keywords', (val) => {
-      keywords = parseKeywords(val);
+      showFilterBar = val === true;
       syncIfReady();
     });
 
+    ownShieldState = readContentShieldState(options, TS_REPLY_SHIELD_KEYS);
+    keywords = parseKeywords(String(options.get(TS_REPLY_SHIELD_KEYS.keywords ?? '') ?? ''));
     ready = true;
     ensureWatching();
   },

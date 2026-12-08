@@ -8,12 +8,13 @@
 // recycled DOM nodes whenever `[data-id]`, text, media, or counts mutate.
 
 import type { FeedStats } from '../../capabilities';
+import type { ContentSignals } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { FilterableItem, ItemFilterSource } from '../../features/shared/item-filters';
+import { classifyContentSignals, classifyUrl } from '../../core/content-signals';
 import { deepTextContent } from '../../core/dom';
-import { classifyEmojiText, countWrittenWords } from '../../core/emoji';
 import { createLazyFields, listPart } from '../../core/filter-engine';
 import { callSafely, Listeners } from '../../core/listeners';
 import { createLogger } from '../../core/log';
@@ -58,7 +59,6 @@ export interface TruthSocialStatus extends FilterableItem {
   readonly author: string | null;
   readonly authorName: string | null;
   readonly bodyText: string;
-  readonly textWithoutMentions: string;
   readonly hashtags: readonly string[];
   readonly mentions: readonly string[];
   readonly linkUrls: readonly string[];
@@ -68,14 +68,8 @@ export interface TruthSocialStatus extends FilterableItem {
   readonly hasImage: boolean;
   readonly hasVideo: boolean;
   readonly mediaCount: number;
-  /** True when the status attaches image(s) and has no written text (excluding mentions). */
-  readonly isImageOnly: boolean;
-  /** True when the status contains only Unicode emoji(s) with no written text or media. */
-  readonly isEmojiOnly: boolean;
-  /** Count of UTS #51 Unicode emoji sequences inside the post body (excluding author names). */
-  readonly emojiCount: number;
-  /** Count of substantive alphanumeric words inside the post body (excluding mentions & emojis). */
-  readonly wordCount: number;
+  /** Canonical content-shield signal snapshot for unified built-in filtering. */
+  readonly signals: ContentSignals;
   readonly replies: number | null;
   readonly retruths: number | null;
   readonly likes: number | null;
@@ -86,7 +80,9 @@ export interface TruthSocialStatus extends FilterableItem {
 }
 
 const STATUS_TEXT_PARTS: readonly string[] = ['text', 'body', 'link_card', 'quoted_text'];
-const MENTION_EXCLUDE_SELECTOR = 'span.h-card, a.mention:not(.hashtag)';
+// Exclude @mentions, #hashtags, and inline URLs when measuring genuine written prose.
+const NON_PROSE_EXCLUDE_SELECTOR = 'span.h-card, a.mention, a.hashtag, a[href]';
+const DEFAULT_TS_HOSTNAME = 'truthsocial.com';
 
 const MONTH_INDEX: Readonly<Record<string, number>> = {
   jan: 0,
@@ -232,16 +228,21 @@ function readHandleFromHref(href: string | null | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-function extractMarkupEntities(markupEl: Element | null): {
+function extractMarkupEntities(
+  markupEl: Element | null,
+  currentHostname: string,
+): {
   readonly hashtags: readonly string[];
   readonly mentions: readonly string[];
-  readonly linkUrls: Set<string>;
+  readonly externalLinkUrls: Set<string>;
+  readonly internalLinkUrls: Set<string>;
 } {
   const hashtagSet = new Set<string>();
   const mentionSet = new Set<string>();
-  const linkUrls = new Set<string>();
+  const externalLinkUrls = new Set<string>();
+  const internalLinkUrls = new Set<string>();
   if (!markupEl) {
-    return { hashtags: [], mentions: [], linkUrls };
+    return { hashtags: [], mentions: [], externalLinkUrls, internalLinkUrls };
   }
   for (const anchor of markupEl.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     const href = anchor.getAttribute('href') ?? '';
@@ -256,11 +257,21 @@ function extractMarkupEntities(markupEl: Element | null): {
       if (handle) {
         mentionSet.add(handle);
       }
-    } else if (/^https?:\/\//i.test(href)) {
-      linkUrls.add(href);
+    } else {
+      const { kind, resolvedUrl } = classifyUrl(href, currentHostname);
+      if (kind === 'external' && resolvedUrl) {
+        externalLinkUrls.add(resolvedUrl);
+      } else if (kind === 'internal' && resolvedUrl) {
+        internalLinkUrls.add(resolvedUrl);
+      }
     }
   }
-  return { hashtags: [...hashtagSet], mentions: [...mentionSet], linkUrls };
+  return {
+    hashtags: [...hashtagSet],
+    mentions: [...mentionSet],
+    externalLinkUrls,
+    internalLinkUrls,
+  };
 }
 
 function readActionBarCounts(
@@ -323,14 +334,11 @@ function collectStatusTypeFlags(flagsInput: {
   readonly isQuoted: boolean;
   readonly hasPoll: boolean;
   readonly hasLinkCard: boolean;
-  readonly hasImage: boolean;
-  readonly hasVideo: boolean;
-  readonly mediaCount: number;
-  readonly isImageOnly: boolean;
-  readonly isEmojiOnly: boolean;
   readonly isVerified: boolean;
   readonly isPremium: boolean;
+  readonly signals: ContentSignals;
 }): readonly string[] {
+  const { signals } = flagsInput;
   const flags: string[] = [flagsInput.kind];
   if (flagsInput.isAd) {
     flags.push('ad');
@@ -350,17 +358,29 @@ function collectStatusTypeFlags(flagsInput: {
   if (flagsInput.hasLinkCard) {
     flags.push('link-card');
   }
-  if (flagsInput.hasImage) {
+  if (signals.hasExternalLink) {
+    flags.push('external-link');
+  }
+  if (signals.hasInternalLink) {
+    flags.push('internal-link');
+  }
+  if (signals.hasImage) {
     flags.push('image');
   }
-  if (flagsInput.hasVideo) {
+  if (signals.hasVideo) {
     flags.push('video');
   }
-  flags.push(flagsInput.mediaCount > 0 ? 'media' : 'text-only');
-  if (flagsInput.isImageOnly) {
+  flags.push(signals.hasMedia ? 'media' : 'text-only');
+  if (signals.isMediaOnly) {
+    flags.push('media-only');
+  }
+  if (signals.isMediaOnly && signals.hasImage && !signals.hasVideo) {
     flags.push('image-only');
   }
-  if (flagsInput.isEmojiOnly) {
+  if (signals.isTagOnly) {
+    flags.push('tag-only');
+  }
+  if (signals.isEmojiOnly) {
     flags.push('emoji-only');
   }
   if (flagsInput.isVerified) {
@@ -404,10 +424,12 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
   const isVerified = Boolean(accountEl?.querySelector('[data-testid="verified-badge"]'));
   const isPremium = Boolean(accountEl?.querySelector('[data-testid="premium-badge"]'));
 
-  const postLink = accountEl?.querySelector<HTMLAnchorElement>('a[href*="/posts/"]') ?? null;
-  const idFromLink = /\/posts\/(\d+)/.exec(postLink?.getAttribute('href') ?? '')?.[1] ?? null;
-  const idFromStatusId = /^status-(\d+)$/.exec(statusElement.id)?.[1] ?? null;
-  const id = inner?.getAttribute('data-id')?.trim() || idFromStatusId || idFromLink || null;
+  let id =
+    inner?.getAttribute('data-id')?.trim() || /^status-(\d+)$/.exec(statusElement.id)?.[1] || null;
+  if (!id && accountEl) {
+    const postLink = accountEl.querySelector<HTMLAnchorElement>('a[href*="/posts/"]');
+    id = /\/posts\/(\d+)/.exec(postLink?.getAttribute('href') ?? '')?.[1] ?? null;
+  }
 
   const timeEl = accountEl?.querySelector('time') ?? queryTopLevel(statusElement, 'time', quotedEl);
   const postedAt =
@@ -419,32 +441,74 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
     contentEl?.querySelector(TS_MARKUP_SELECTOR) ??
     queryTopLevel(statusElement, TS_MARKUP_SELECTOR, quotedEl);
   const bodyText = (markupEl?.textContent ?? '').replaceAll(/\s+/g, ' ').trim();
-  const textWithoutMentions = markupEl
+  const hasMarkupElements = markupEl !== null && markupEl.firstElementChild !== null;
+  const writtenText = hasMarkupElements
     ? deepTextContent(markupEl, {
-        excludeSelector: MENTION_EXCLUDE_SELECTOR,
+        excludeSelector: NON_PROSE_EXCLUDE_SELECTOR,
         pierceShadow: false,
       }).replaceAll(/\s+/g, ' ')
-    : '';
+    : bodyText;
 
-  const { hashtags, mentions, linkUrls: linkUrlSet } = extractMarkupEntities(markupEl);
+  const {
+    hashtags,
+    mentions,
+    externalLinkUrls: externalLinkSet,
+    internalLinkUrls: internalLinkSet,
+  } = hasMarkupElements
+    ? extractMarkupEntities(markupEl, DEFAULT_TS_HOSTNAME)
+    : {
+        hashtags: [] as string[],
+        mentions: [] as string[],
+        externalLinkUrls: new Set<string>(),
+        internalLinkUrls: new Set<string>(),
+      };
 
-  const cardTitleEl = queryTopLevel(statusElement, '[data-testid="status-card-title"]', quotedEl);
-  const cardDescEl = queryTopLevel(
-    statusElement,
-    '[data-testid="status-card-description"]',
-    quotedEl,
-  );
-  const cardImageEl = queryTopLevel(statusElement, '[data-testid="status-card-image"]', quotedEl);
+  let cardTitleEl: Element | null = null;
+  let cardDescEl: Element | null = null;
+  let cardImageEl: Element | null = null;
+  let hasPoll = false;
+  let isBoosted = false;
+  for (const el of statusElement.querySelectorAll(
+    '[data-testid="status-card-title"], [data-testid="status-card-description"], [data-testid="status-card-image"], [data-testid="poll"], [data-testid="boost-status-badge"]',
+  )) {
+    if (quotedEl?.contains(el)) {
+      continue;
+    }
+    switch (el.getAttribute('data-testid')) {
+      case 'status-card-title':
+        cardTitleEl ??= el;
+        break;
+      case 'status-card-description':
+        cardDescEl ??= el;
+        break;
+      case 'status-card-image':
+        cardImageEl ??= el;
+        break;
+      case 'poll':
+        hasPoll = true;
+        break;
+      case 'boost-status-badge':
+        isBoosted = true;
+        break;
+    }
+  }
   const cardTitle = cardTitleEl?.textContent?.trim() ?? '';
   const cardDesc = cardDescEl?.textContent?.trim() ?? '';
   const hasLinkCard = cardImageEl !== null || cardTitle.length > 0 || cardDesc.length > 0;
   const linkCardText = [cardTitle, cardDesc].filter(Boolean).join(' ') || null;
+  let cardFallbackExternal = false;
   if (hasLinkCard) {
     const cardHref = (cardTitleEl ?? cardImageEl ?? cardDescEl)
-      ?.closest<HTMLAnchorElement>('a[href^="http"]')
+      ?.closest<HTMLAnchorElement>('a[href]')
       ?.getAttribute('href');
-    if (cardHref) {
-      linkUrlSet.add(cardHref);
+    const classified = classifyUrl(cardHref, DEFAULT_TS_HOSTNAME);
+    if (classified.kind === 'internal' && classified.resolvedUrl) {
+      internalLinkSet.add(classified.resolvedUrl);
+    } else if (classified.kind === 'external' && classified.resolvedUrl) {
+      externalLinkSet.add(classified.resolvedUrl);
+    } else {
+      // Link preview card without an explicit anchor href represents an external preview URL.
+      cardFallbackExternal = true;
     }
   }
 
@@ -463,27 +527,26 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
     ) !== null;
   const mediaCount = imageCount + (hasVideo ? 1 : 0);
 
-  const hasPoll = queryTopLevel(statusElement, '[data-testid="poll"]', quotedEl) !== null;
-  const isBoosted =
-    queryTopLevel(statusElement, '[data-testid="boost-status-badge"]', quotedEl) !== null;
   const isAd =
     isBoosted ||
     statusElement.closest('[data-testid="ad-status-container"]') !== null ||
     element.querySelector('[data-testid="ad-status-container"]') !== null;
   const isReTruth = detectReTruth(statusElement, element);
 
-  const { unicodeCount: emojiCount, hasOtherText } = classifyEmojiText(
-    textWithoutMentions,
-    Number.POSITIVE_INFINITY,
-  );
-  const wordCount = countWrittenWords(textWithoutMentions, emojiCount === 0);
-  const isImageOnly =
-    hasImage && !hasVideo && !isQuoted && !hasLinkCard && textWithoutMentions.length === 0;
-  const isEmojiOnly =
-    emojiCount > 0 && !hasImage && !hasVideo && !isQuoted && !hasLinkCard && !hasOtherText;
+  const linkUrls = [...externalLinkSet, ...internalLinkSet];
+  const signals = classifyContentSignals({
+    writtenText,
+    hasImage,
+    hasVideo,
+    isQuoted,
+    hasLinkCard,
+    externalLinkCount: externalLinkSet.size + (cardFallbackExternal ? 1 : 0),
+    internalLinkCount: internalLinkSet.size,
+    mentionCount: mentions.length,
+    hashtagCount: hashtags.length,
+  });
 
   const { replies, retruths, likes } = readActionBarCounts(statusElement, quotedEl);
-  const linkUrls = [...linkUrlSet];
 
   const signature = [
     id ?? '',
@@ -492,6 +555,10 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
     bodyText,
     String(imageCount),
     hasVideo ? '1' : '0',
+    String(signals.mentionCount),
+    String(signals.hashtagCount),
+    String(signals.externalLinkCount),
+    String(signals.internalLinkCount),
     isAd ? '1' : '0',
     isBoosted ? '1' : '0',
     isReTruth ? '1' : '0',
@@ -536,13 +603,9 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
       isQuoted,
       hasPoll,
       hasLinkCard,
-      hasImage,
-      hasVideo,
-      mediaCount,
-      isImageOnly,
-      isEmojiOnly,
       isVerified,
       isPremium,
+      signals,
     });
     return cachedTypes;
   };
@@ -566,9 +629,13 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
         likes: () => (likes === null ? null : String(likes)),
         retruths: () => (retruths === null ? null : String(retruths)),
         replies: () => (replies === null ? null : String(replies)),
-        emoji_count: () => String(emojiCount),
+        emoji_count: () => String(signals.emojiCount),
         media_count: () => String(mediaCount),
-        word_count: () => String(wordCount),
+        word_count: () => String(signals.wordCount),
+        mention_count: () => String(signals.mentionCount),
+        hashtag_count: () => String(signals.hashtagCount),
+        external_link_count: () => String(signals.externalLinkCount),
+        internal_link_count: () => String(signals.internalLinkCount),
       },
       STATUS_TEXT_PARTS,
     );
@@ -594,7 +661,6 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
     author,
     authorName,
     bodyText,
-    textWithoutMentions,
     hashtags,
     mentions,
     linkUrls,
@@ -604,10 +670,7 @@ export function buildTruthSocialStatus(statusElement: HTMLElement): TruthSocialS
     hasImage,
     hasVideo,
     mediaCount,
-    isImageOnly,
-    isEmojiOnly,
-    emojiCount,
-    wordCount,
+    signals,
     replies,
     retruths,
     likes,
@@ -622,14 +685,13 @@ function isFocalPostOnPermalink(statusEl: HTMLElement): boolean {
   if (!location.pathname.startsWith('/@') || truthSocialPageType() !== 'post') {
     return false;
   }
-  if (
-    statusEl.classList.contains('status-reply') ||
-    statusEl.querySelector('.status-reply') !== null
-  ) {
+  const { element, isVirtualized } = resolveStatusContainer(statusEl);
+  if (!isVirtualized || element.getAttribute('data-index') !== '0') {
     return false;
   }
-  const { element, isVirtualized } = resolveStatusContainer(statusEl);
-  return isVirtualized && element.getAttribute('data-index') === '0';
+  return (
+    !statusEl.classList.contains('status-reply') && statusEl.querySelector('.status-reply') === null
+  );
 }
 
 export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus> {
@@ -735,10 +797,26 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
             return;
           }
           const statusEl = this.#findTrackedStatus(el);
-          if (statusEl) {
-            this.#dirty.add(statusEl);
-            this.#scheduleFlush();
+          if (!statusEl) {
+            return;
           }
+          const prev = this.#tracked.get(statusEl);
+          if (prev) {
+            const nextId = el.getAttribute('data-id')?.trim() || null;
+            const nextIsReply =
+              statusEl.classList.contains('status-reply') || el.classList.contains('status-reply');
+            const nextIsGroup =
+              statusEl.classList.contains('status-group') || el.classList.contains('status-group');
+            if (
+              nextId === prev.id &&
+              nextIsReply === prev.isReply &&
+              nextIsGroup === prev.isGroup
+            ) {
+              return;
+            }
+          }
+          this.#dirty.add(statusEl);
+          this.#scheduleFlush();
         },
       },
       { attributes: ['data-id', 'class'] },

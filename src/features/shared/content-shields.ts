@@ -1,0 +1,268 @@
+// Reusable option-spec builder, state reader/writer, and reactive watcher for
+// site-agnostic Content Shields (media, links, tag-only, @mentions, emojis, min words).
+
+import type {
+  ContentShieldState,
+  EmojiFilterMode,
+  LinkFilterMode,
+  MediaFilterMode,
+} from '../../core/content-signals';
+import type { OptionSpec, Options, OptionValue } from '../../core/options';
+import {
+  DEFAULT_CONTENT_SHIELD_STATE,
+  DEFAULT_MENTION_SPAM_MAX,
+  normalizeContentShieldState,
+} from '../../core/content-signals';
+import { DEFAULT_EMOJI_SPAM_MAX } from '../../core/emoji';
+import { parseKeywords } from './apply-filter-outcome';
+
+export interface ContentShieldOptionKeys {
+  readonly mediaMode: string;
+  readonly linkMode: string;
+  readonly hideTagOnly: string;
+  readonly limitMentions: string;
+  readonly maxMentions: string;
+  readonly emojiMode: string;
+  readonly maxEmojis: string;
+  readonly minWords: string;
+  readonly keywords?: string;
+}
+
+export interface ContentShieldScopeConfig {
+  readonly id: string;
+  readonly label: string;
+  readonly nounSingular: string;
+  readonly nounPlural: string;
+  readonly keys: ContentShieldOptionKeys;
+  /** Optional boolean option key allowing this scope to inherit the primary scope's shields. */
+  readonly matchPrimaryKey?: string;
+  readonly matchPrimaryLabel?: string;
+}
+
+export interface ContentShieldsConfig {
+  readonly siteName: string;
+  readonly scopes: readonly ContentShieldScopeConfig[];
+}
+
+export interface ModeChoice<T extends string> {
+  readonly value: T;
+  readonly label: string;
+}
+
+export const MEDIA_MODE_CHOICES: readonly ModeChoice<MediaFilterMode>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'media-only', label: 'Media-only' },
+  { value: 'all', label: 'All media' },
+];
+
+export const LINK_MODE_CHOICES: readonly ModeChoice<LinkFilterMode>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'external', label: 'External' },
+  { value: 'all', label: 'All links' },
+];
+
+export const EMOJI_MODE_CHOICES: readonly ModeChoice<EmojiFilterMode>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'emoji-only', label: 'Emoji-only' },
+  { value: 'limit', label: 'Limit' },
+];
+
+/** Builds canonical `ContentShieldOptionKeys` from a prefix like `'ts_posts'` or `'ts_replies'`. */
+export function contentShieldKeys(prefix: string, keywordsKey?: string): ContentShieldOptionKeys {
+  return {
+    mediaMode: `${prefix}_media_mode`,
+    linkMode: `${prefix}_link_mode`,
+    hideTagOnly: `${prefix}_hide_tag_only`,
+    limitMentions: `${prefix}_limit_mentions`,
+    maxMentions: `${prefix}_max_mentions`,
+    emojiMode: `${prefix}_emoji_mode`,
+    maxEmojis: `${prefix}_emoji_spam_max`,
+    minWords: `${prefix}_min_words`,
+    ...(keywordsKey ? { keywords: keywordsKey } : {}),
+  };
+}
+
+/**
+ * Generates standard `hiddenInList: true` `OptionSpec` entries for one content
+ * shield scope so values persist in standard `Options`, sync live across tabs,
+ * and participate in Backup & Reset while rendering cleanly inside `ContentShields`.
+ */
+export function buildContentShieldOptionSpecs(
+  keys: ContentShieldOptionKeys,
+  meta: {
+    readonly section: string;
+    readonly group: string;
+    readonly nounSingular: string;
+    readonly nounPlural: string;
+  },
+): Record<string, OptionSpec> {
+  const { section, group, nounSingular, nounPlural } = meta;
+  const base = { section, group, hiddenInList: true } as const;
+  const specs: Record<string, OptionSpec> = {
+    [keys.mediaMode]: {
+      ...base,
+      title: `Photos & videos (${nounPlural})`,
+      description: `Control whether ${nounPlural} with photos or videos are allowed, hidden when media-only, or hidden completely.`,
+      keywords: ['image', 'images', 'photo', 'video', 'videos', 'media', 'meme', nounPlural],
+      default: DEFAULT_CONTENT_SHIELD_STATE.mediaMode,
+      choices: MEDIA_MODE_CHOICES,
+    },
+    [keys.linkMode]: {
+      ...base,
+      title: `Links (${nounPlural})`,
+      description: `Hide ${nounPlural} containing external links or any internal/external link.`,
+      keywords: ['link', 'links', 'url', 'external', 'internal', 'card', nounPlural],
+      default: DEFAULT_CONTENT_SHIELD_STATE.linkMode,
+      choices: LINK_MODE_CHOICES,
+    },
+    [keys.hideTagOnly]: {
+      ...base,
+      title: `Hide tag-only ${nounPlural}`,
+      description: `Hide ${nounPlural} containing only #hashtags or @mentions with no written text.`,
+      keywords: ['tag', 'tags', 'hashtag', 'hashtags', 'mention', 'spam', nounPlural],
+      default: DEFAULT_CONTENT_SHIELD_STATE.hideTagOnly,
+    },
+    [keys.limitMentions]: {
+      ...base,
+      title: `Block @mention spam (${nounPlural})`,
+      description: `Hide ${nounPlural} tagging more than the allowed number of accounts.`,
+      keywords: ['mention', 'mentions', 'at', 'spam', 'spammer', 'tag', nounPlural],
+      default: DEFAULT_CONTENT_SHIELD_STATE.limitMentions,
+    },
+    [keys.maxMentions]: {
+      ...base,
+      title: `Max @mentions per ${nounSingular}`,
+      description: `Hide ${nounPlural} tagging more than this many accounts (default ${DEFAULT_MENTION_SPAM_MAX}).`,
+      keywords: ['mention', 'mentions', 'at', 'limit', 'max', 'threshold', nounPlural],
+      default: DEFAULT_MENTION_SPAM_MAX,
+    },
+    [keys.emojiMode]: {
+      ...base,
+      title: `Emojis (${nounPlural})`,
+      description: `Hide emoji-only ${nounPlural} or ${nounPlural} exceeding the allowed emoji limit.`,
+      keywords: ['emoji', 'emojis', 'spam', 'icons', nounPlural],
+      default: DEFAULT_CONTENT_SHIELD_STATE.emojiMode,
+      choices: EMOJI_MODE_CHOICES,
+    },
+    [keys.maxEmojis]: {
+      ...base,
+      title: `Max emojis per ${nounSingular}`,
+      description: `Hide ${nounPlural} containing more than this many Unicode emojis (default ${DEFAULT_EMOJI_SPAM_MAX}).`,
+      keywords: ['emoji', 'spam', 'limit', 'max', 'threshold', nounPlural],
+      default: DEFAULT_EMOJI_SPAM_MAX,
+    },
+    [keys.minWords]: {
+      ...base,
+      title: `Minimum written words per ${nounSingular}`,
+      description: `Hide ${nounPlural} with fewer than this many written words (ignores @mentions, #hashtags, links, and emojis; 0 disables).`,
+      keywords: ['words', 'short', 'filler', 'length', 'quality', nounPlural],
+      default: 0,
+    },
+  };
+  if (keys.keywords) {
+    specs[keys.keywords] = {
+      ...base,
+      title: `Muted words (${nounPlural})`,
+      description: `One word or phrase per line (case-insensitive). Hides matching ${nounPlural}.`,
+      keywords: ['mute', 'words', 'keywords', 'blocklist', nounPlural],
+      default: '',
+      multiline: true,
+    };
+  }
+  return specs;
+}
+
+/** Reads a canonical `ContentShieldState` snapshot from `options` using `keys`. */
+export function readContentShieldState(
+  options: Pick<Options, 'get'>,
+  keys: ContentShieldOptionKeys,
+): ContentShieldState {
+  return normalizeContentShieldState({
+    mediaMode: options.get(keys.mediaMode),
+    linkMode: options.get(keys.linkMode),
+    hideTagOnly: options.get(keys.hideTagOnly),
+    limitMentions: options.get(keys.limitMentions),
+    maxMentions: options.get(keys.maxMentions),
+    emojiMode: options.get(keys.emojiMode),
+    maxEmojis: options.get(keys.maxEmojis),
+    minWords: options.get(keys.minWords),
+  });
+}
+
+/** Writes changed fields of `state` to `options` using `keys`, skipping unchanged values. */
+export async function writeContentShieldState(
+  options: Pick<Options, 'get' | 'set'>,
+  keys: ContentShieldOptionKeys,
+  state: ContentShieldState,
+): Promise<void> {
+  const entries: readonly (readonly [string, OptionValue])[] = [
+    [keys.mediaMode, state.mediaMode],
+    [keys.linkMode, state.linkMode],
+    [keys.hideTagOnly, state.hideTagOnly],
+    [keys.limitMentions, state.limitMentions],
+    [keys.maxMentions, state.maxMentions],
+    [keys.emojiMode, state.emojiMode],
+    [keys.maxEmojis, state.maxEmojis],
+    [keys.minWords, state.minWords],
+  ];
+  const writes: Promise<void>[] = [];
+  for (const [key, value] of entries) {
+    if (options.get(key) !== value) {
+      writes.push(options.set(key, value));
+    }
+  }
+  await Promise.all(writes);
+}
+
+/** Lists all option keys belonging to `keys` (for subscriptions / watchers). */
+export function listContentShieldOptionKeys(keys: ContentShieldOptionKeys): string[] {
+  return [
+    keys.mediaMode,
+    keys.linkMode,
+    keys.hideTagOnly,
+    keys.limitMentions,
+    keys.maxMentions,
+    keys.emojiMode,
+    keys.maxEmojis,
+    keys.minWords,
+    ...(keys.keywords ? [keys.keywords] : []),
+  ];
+}
+
+/**
+ * Watches all shield keys (and optional `keys.keywords`) on `options`, skipping
+ * each watcher's synchronous initial emission to avoid 8× startup replay storms.
+ * Callers should read initial state once via `readContentShieldState` and
+ * `parseKeywords(String(options.get(keys.keywords) ?? ''))`.
+ */
+export function watchContentShieldOptions(
+  options: Pick<Options, 'get' | 'watch'>,
+  keys: ContentShieldOptionKeys,
+  handlers: {
+    readonly onState: (next: ContentShieldState) => void;
+    readonly onKeywords?: (next: readonly string[]) => void;
+  },
+): () => void {
+  const stops: Array<() => void> = [];
+  for (const key of listContentShieldOptionKeys(keys)) {
+    let initialized = false;
+    stops.push(
+      options.watch(key, (val) => {
+        if (!initialized) {
+          initialized = true;
+          return;
+        }
+        if (keys.keywords && key === keys.keywords) {
+          handlers.onKeywords?.(parseKeywords(String(val)));
+          return;
+        }
+        handlers.onState(readContentShieldState(options, keys));
+      }),
+    );
+  }
+  return () => {
+    for (const stop of stops) {
+      stop();
+    }
+  };
+}

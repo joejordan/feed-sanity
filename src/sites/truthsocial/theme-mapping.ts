@@ -1,6 +1,9 @@
 import type { SiteThemeMapping, ThemePalette } from '../../core/theming';
+import { OWN_ATTR } from '../../core/surface';
 import { hexToRgbTriplet, hexWithAlpha, mixHex, TEXT_INPUT_SELECTOR } from '../../core/theming';
 import { TS_STATUS_SELECTOR } from './selectors';
+
+const placeholderToneOf = (p: ThemePalette): string => mixHex(p.surfaceAlt, p.border, 0.6);
 
 const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => string>> = {
   // Shadcn semantic tokens (identical semantic roles in both light and .dark modes)
@@ -23,7 +26,7 @@ const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => strin
   '--ring': (p) => p.accent,
   '--destructive': (p) => p.danger,
   '--destructive-foreground': () => '#ffffff',
-  '--placeholder': (p) => p.surfaceAlt,
+  '--placeholder': placeholderToneOf,
 
   // Brand & gradient palette tokens
   '--color-primary-100': (p) => hexWithAlpha(p.accent, 0.14),
@@ -40,6 +43,25 @@ const TRUTHSOCIAL_COLOR_VARS: Readonly<Record<string, (p: ThemePalette) => strin
   '--tp-glow': (p) => p.accent,
 };
 
+const TRUTHSOCIAL_MEDIA_PRESERVE_SELECTORS = [
+  '.media-gallery *',
+  '[data-testid="video-container"] *',
+  '[data-testid="still-image-container"] *',
+  '[role="region"][aria-roledescription="carousel"] *',
+] as const;
+
+const TRUTHSOCIAL_MEDIA_EXCLUDE = TRUTHSOCIAL_MEDIA_PRESERVE_SELECTORS.join(', ');
+const TRUTHSOCIAL_MODAL_CARD_SELECTOR =
+  '[data-testid="modal-component"] > div.rounded-2xl:not(:has([data-testid="video-container"]))';
+const TRUTHSOCIAL_POPUP_SELECTORS = [
+  TRUTHSOCIAL_MODAL_CARD_SELECTOR,
+  '[data-testid="dropdown-menu"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+] as const;
+const TRUTHSOCIAL_POPUP_SELECTOR_LIST = TRUTHSOCIAL_POPUP_SELECTORS.join(',\n');
+const TRUTHSOCIAL_AI_SEARCH_BOX_SELECTOR = 'form > div.rounded-2xl:has(textarea)';
+
 /**
  * Maps Feed Sanity's semantic `ThemePalette` onto Truth Social's shadcn token
  * layer, polarity-aware Tailwind v4 `--color-gray-*` ladder, sticky rails,
@@ -50,22 +72,23 @@ export const truthSocialThemeMapping: SiteThemeMapping = {
   rootSelectors: [':root', 'html.dark', '.dark'],
   adaptive: {
     enabled: true,
+    // Truth Social's dark-mode grays (`#08051b`, `#14112c`, `#201c3c`, `#14102f`)
+    // carry an intentional indigo-slate chroma of ~0.048..0.060.
+    neutralMaxChroma: 0.065,
     brandColors: ['#5448ee', '#818cf8', '#4338ca', '#ff4775'],
-    mediaPreserveSelectors: [
-      '.media-gallery *',
-      '[data-testid="video-container"] *',
-      '[data-testid="still-image-container"] *',
-      '[role="region"][aria-roledescription="carousel"] *',
-    ],
+    mediaPreserveSelectors: TRUTHSOCIAL_MEDIA_PRESERVE_SELECTORS,
   },
   colorVars: TRUTHSOCIAL_COLOR_VARS,
   extraCss: (p) => {
-    const hoverTint = hexWithAlpha(p.text, 0.06);
+    const hoverTint = hexWithAlpha(p.text, 0.07);
     const frostedBg = hexWithAlpha(p.background, 0.9);
+    const placeholderTone = placeholderToneOf(p);
     const popupShadow =
       p.colorScheme === 'dark'
         ? '0 8px 28px rgb(0 0 0 / 55%), 0 0 1px rgb(255 255 255 / 12%)'
         : '0 8px 28px rgb(0 0 0 / 14%), 0 0 1px rgb(0 0 0 / 12%)';
+    const crossPolarityRoot = p.colorScheme === 'light' ? 'html.dark' : 'html:not(.dark)';
+    const whiteInkExclude = `:not(:where(.bg-primary-500, .bg-primary-500 *, .bg-secondary-500, .bg-secondary-500 *, .bg-danger-500, .bg-danger-500 *, ${TRUTHSOCIAL_MEDIA_EXCLUDE}))`;
 
     return `
 /* === 1. Polarity-aware Tailwind v4 gray ladder so all 4 host×theme combinations stay WCAG-crisp === */
@@ -98,7 +121,7 @@ html:not(.dark) {
   --color-gray-950: ${p.text} !important;
 }
 
-/* === 2. Document canvas, page shell, sticky rails, and mobile nav === */
+/* === 2. Document canvas, page shell, sticky rails, and zero-flash Tailwind utilities === */
 html,
 body,
 #root {
@@ -116,6 +139,80 @@ nav.sticky {
   background-color: var(--fs-reveal-canvas, ${frostedBg}) !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
+}
+/* Compiled into the synchronous early-cache sheet so outer frames, sticky headers,
+ * tabs, composer, and sidebar text never flash the host's native polarity before
+ * Layer 1 finishes scanning Truth Social's external Tailwind stylesheet.
+ * Wrapping root polarity in :where(...) keeps utility specificity at (0, 1, 0) so
+ * later semantic component rules (popups, quoted posts, inputs, hover tints) win cleanly. */
+:where(html.dark) :is(.dark\\:bg-gray-900, .dark\\:bg-gray-900\\!),
+:where(html:not(.dark)) .bg-white:not(:where(${TRUTHSOCIAL_MEDIA_EXCLUDE})) {
+  background-color: var(--fs-reveal-canvas, ${p.background}) !important;
+}
+:where(html.dark) .dark\\:bg-gray-900\\/90,
+:where(html:not(.dark)) .bg-white\\/90 {
+  background-color: ${frostedBg} !important;
+}
+:where(html.dark) :is(.dark\\:bg-gray-850, .dark\\:bg-gray-800),
+:where(html:not(.dark)) :is(.bg-gray-100, .bg-gray-200) {
+  background-color: ${p.surface} !important;
+}
+:where(html.dark) .dark\\:bg-primary-900 {
+  background-color: ${p.surfaceAlt} !important;
+}
+:where(html.dark) :is(.dark\\:text-gray-400, .dark\\:text-gray-500, .dark\\:text-gray-600),
+:where(html:not(.dark)) :is(.text-gray-600, .text-gray-700) {
+  color: ${p.textMuted} !important;
+}
+:where(html.dark) :is(.dark\\:text-gray-100, .dark\\:text-gray-100\\!, .dark\\:text-gray-200, .dark\\:text-gray-50),
+:where(html:not(.dark)) :is(.text-gray-900, .text-gray-900\\!, .text-gray-800) {
+  color: ${p.text} !important;
+}
+:where(html.dark) .dark\\:text-white${whiteInkExclude} {
+  color: ${p.text} !important;
+}
+:where(html.dark) .dark\\:fill-white${whiteInkExclude} {
+  fill: ${p.text} !important;
+}
+:where(html.dark) :is(.dark\\:border-gray-900, .dark\\:border-gray-800, .dark\\:border-gray-700),
+:where(html:not(.dark)) :is(.border-gray-200, .border-gray-300) {
+  border-color: ${p.border} !important;
+}
+:where(html.dark) :is(.dark\\:divide-gray-800, .dark\\:divide-gray-700\\/50) > :not(:last-child),
+:where(html:not(.dark)) .divide-gray-300 > :not(:last-child) {
+  border-color: ${p.border} !important;
+}
+:where(html.dark) :is(.dark\\:ring-gray-900, .dark\\:ring-gray-800),
+:where(html:not(.dark)) :is(.ring-white, .ring-gray-200, .ring-gray-300) {
+  --tw-ring-color: ${p.border} !important;
+}
+/* Canvas fade-out gradients ("Show More" masks) on both dark and light hosts. */
+:where(html.dark) .dark\\:from-gray-900,
+:where(html:not(.dark)) .from-white {
+  --tw-gradient-from: var(--fs-reveal-canvas, ${p.background}) !important;
+}
+:where(html.dark) .dark\\:via-gray-900,
+:where(html:not(.dark)) .via-white {
+  --tw-gradient-via: var(--fs-reveal-canvas, ${p.background}) !important;
+}
+:where(html.dark) .dark\\:to-gray-900,
+:where(html:not(.dark)) .to-white {
+  --tw-gradient-to: var(--fs-reveal-canvas, ${p.background}) !important;
+}
+/* Truth Social swaps the top-left wordmark between baked #fff and #08051b SVG data URIs. */
+${crossPolarityRoot} img[alt="Logo"][src^="data:image/svg+xml"] {
+  filter: invert(1) hue-rotate(180deg) !important;
+}
+/* Soft skeleton placeholders (block-character tab/feed loaders) and accented spinner blades
+ * (keeps .after:bg-white spinners inside dark video overlays white). */
+.text-placeholder,
+.animate-pulse :is(.text-gray-200, .text-gray-300, .text-gray-300\\!, .dark\\:text-gray-700, .dark\\:text-gray-800, .dark\\:text-gray-800\\!, .dark\\:text-primary-800),
+:where(html.dark) :is(.animate-pulse.dark\\:text-gray-800, .animate-pulse.dark\\:text-gray-800\\!, .animate-pulse.dark\\:text-gray-700, .animate-pulse.dark\\:text-primary-800),
+:where(html:not(.dark)) :is(.animate-pulse.text-gray-200, .animate-pulse.text-gray-300, .animate-pulse.text-gray-300\\!) {
+  color: ${placeholderTone} !important;
+}
+[data-testid="spinner"] .animate-spinner:not(.after\\:bg-white)::after {
+  background-color: ${p.accent} !important;
 }
 
 /* === 3. Status cards, quoted posts, link cards, and action bars === */
@@ -146,34 +243,56 @@ p[data-testid="markup"] a[href^="http"] {
   color: ${p.accent} !important;
 }
 
-/* === 4. Right rail cards, announcements, modals, Messages dock, and inputs === */
+/* === 4. Right rail cards, announcements, modals, dropdown menus, Messages dock, and inputs === */
 [data-testid="truth-plus-panel"],
 [data-testid="announcement"],
 [data-testid="sign-up-panel"],
-[data-testid="modal-component"],
-[role="menu"],
-[role="listbox"],
-[role="dialog"],
+${TRUTHSOCIAL_POPUP_SELECTOR_LIST},
 div.messages-trigger {
   background-color: ${p.surface} !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
 }
-[data-testid="modal-component"],
-[role="menu"],
-[role="listbox"],
+${TRUTHSOCIAL_POPUP_SELECTOR_LIST},
 div.messages-trigger {
   box-shadow: ${popupShadow} !important;
 }
+/* Keep Watch theater floating controls legible on light and dark themes without touching video overlays. */
+[data-testid="modal-component"] :is(
+  button[title="Close"],
+  button[title="Expand"],
+  button[aria-label="Next"],
+  button[aria-label="Previous"]
+).text-white:not([data-testid="video-container"] *) {
+  background-color: ${p.surface} !important;
+  border: 1px solid ${p.border} !important;
+  color: ${p.text} !important;
+}
+/* Crisp hover feedback for left-column navigation links and dropdown menu items
+ * (Truth Social's dark-mode dark:hover:bg-primary-900 sits at canvas lightness). */
+[data-testid="sidebar-navigation-link"]:hover,
+[data-testid="sidebar-navigation-link"]:focus-visible,
+[data-testid="dropdown-menu"] :is(a, button):hover,
+[data-testid="dropdown-menu"] :is(a, button):focus-visible {
+  background-color: ${hoverTint} !important;
+}
+/* Keep notification badges (e.g. Alerts unread count) high-contrast on accent fill. */
+span.bg-secondary-500,
+span.bg-primary-500 {
+  background-color: ${p.accent} !important;
+  color: ${p.accentText} !important;
+}
 ${TEXT_INPUT_SELECTOR},
-textarea,
-select,
+textarea:not([${OWN_ATTR}], .bg-transparent),
+select:not([${OWN_ATTR}]),
 [role="combobox"] {
   background-color: ${p.surfaceAlt} !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
 }
-[role="combobox"] ${TEXT_INPUT_SELECTOR} {
+[role="combobox"] ${TEXT_INPUT_SELECTOR},
+[role="combobox"] textarea,
+form > div.rounded-2xl textarea {
   background-color: transparent !important;
   border-color: transparent !important;
   color: ${p.text} !important;
@@ -195,17 +314,17 @@ em-emoji-picker {
     leafCards: ['[data-testid="truth-plus-panel"]'],
     overlayScopes: [
       '[data-testid="modal"]',
+      '[data-testid="modal-component"]',
       'div.messages-trigger',
       '[role="region"][aria-roledescription="carousel"]',
     ],
-    popups: [
-      '[data-testid="modal-component"]',
-      '[role="menu"]',
-      '[role="listbox"]',
-      '[role="dialog"]',
+    popups: TRUTHSOCIAL_POPUP_SELECTORS,
+    primaryCtas: [
+      'button[data-testid="submit"]',
+      'button[data-testid="button"].bg-primary-500',
+      'button[data-testid="button"].bg-secondary-500',
     ],
-    primaryCtas: ['button[data-testid="submit"]'],
     feedCards: [TS_STATUS_SELECTOR],
-    searchContainers: ['[role="combobox"]'],
+    searchContainers: ['[role="combobox"]', TRUTHSOCIAL_AI_SEARCH_BOX_SELECTOR],
   },
 };

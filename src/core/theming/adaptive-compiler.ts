@@ -20,6 +20,7 @@ import type { ThemeColorScheme, ThemePalette } from './types';
 import { OWN_ATTR } from '../surface';
 import {
   classifyBrandMatch,
+  DEFAULT_NEUTRAL_MAX_CHROMA,
   hexToHslTriplet,
   hexWithAlpha,
   isCanvasTierNeutral,
@@ -62,6 +63,8 @@ export interface AdaptiveCompilerOptions {
   readonly fontFamily?: string;
   /** Optional callback receiving the accessible host CSSOM snapshot inspected for this root. */
   readonly onCssomSnapshot?: (snapshot: RootCssomSnapshot) => void;
+  /** Optional OKLCH chroma ceiling for classifying tinted host surface grays as neutral. */
+  readonly neutralMaxChroma?: number;
 }
 
 const SAFE_CUSTOM_PROP = /^--[A-Za-z0-9_-]+$/;
@@ -73,7 +76,7 @@ const VAR_BORDER_HINT =
   /(?:^|[-_])(?:border|divider|stroke|outline|hairline|separator|ring)(?:$|[-_])/i;
 const VAR_BRAND_HINT = /(?:^|[-_])(?:brand|accent|primary[-_]?btn|link|blue)(?:$|[-_])/i;
 const VAR_SKIP_HINT =
-  /(?:^|[-_])(?:fs|feed[-_]?sanity|danger|error|warn|success|green|red|yellow|gold|verified|shadow)(?:$|[-_])/i;
+  /(?:^|[-_])(?:fs|feed[-_]?sanity|darkreader|danger|error|warn|success|green|red|yellow|gold|verified|shadow)(?:$|[-_])/i;
 // Context-fixed tokens (media overlays, badges on color, always-white/black, static alpha scrims)
 // form self-contained contrast pairs independent of page polarity and must not be half-inverted.
 const VAR_CONTEXT_INVARIANT_HINT =
@@ -98,7 +101,19 @@ const PAINT_PROPERTIES: ReadonlyArray<{
   { prop: 'outline-color', kind: 'border' },
   { prop: 'fill', kind: 'text' },
   { prop: 'stroke', kind: 'border' },
+  // Tailwind v3/v4 paint custom properties used by canvas fade-out gradients
+  // (e.g. "Show more" masks) and focus/avatar/popup rings.
+  { prop: '--tw-gradient-from', kind: 'background' },
+  { prop: '--tw-gradient-via', kind: 'background' },
+  { prop: '--tw-gradient-to', kind: 'background' },
+  { prop: '--tw-ring-color', kind: 'border' },
 ];
+
+const GRADIENT_STOP_PROPS = new Set([
+  '--tw-gradient-from',
+  '--tw-gradient-via',
+  '--tw-gradient-to',
+]);
 
 const PAINT_PROPERTY_MAP = new Map<string, PaintPropertyKind>(
   PAINT_PROPERTIES.map(({ prop, kind }) => [prop, kind]),
@@ -247,37 +262,41 @@ interface RawSheetExtraction {
 /** Per-stylesheet parsed extraction cache so lazy-loading one `<style>` never re-parses existing sheets. */
 const sheetCache = new WeakMap<CSSStyleSheet, RawSheetExtraction>();
 
-function isOwnStyleElement(el: Element, skipIds: ReadonlySet<string> | undefined): boolean {
-  if (el.hasAttribute(OWN_ATTR)) {
+/** True when `el` is Feed Sanity's own stylesheet or a third-party Dark Reader stylesheet that Layer 1 must ignore. */
+export function isIgnoredStyleElement(el: Element, skipIds?: ReadonlySet<string>): boolean {
+  if (el.hasAttribute(OWN_ATTR) || el.classList.contains('darkreader')) {
     return true;
   }
   return el.id !== '' && (el.id.startsWith('feed_sanity_') || Boolean(skipIds?.has(el.id)));
 }
 
-function isOwnStyleSheet(sheet: CSSStyleSheet, skipIds: ReadonlySet<string> | undefined): boolean {
+function isIgnoredStyleSheet(
+  sheet: CSSStyleSheet,
+  skipIds: ReadonlySet<string> | undefined,
+): boolean {
   const owner = sheet.ownerNode;
   // Use `nodeType` instead of `instanceof Element` so same-origin iframe `<style>`
   // elements created in another realm are still recognized and skipped.
   if (!owner || owner.nodeType !== Node.ELEMENT_NODE) {
     return false;
   }
-  return isOwnStyleElement(owner as Element, skipIds);
+  return isIgnoredStyleElement(owner as Element, skipIds);
 }
 
-function collectOwnSheets(
+function collectIgnoredSheets(
   root: Document | ShadowRoot,
   skipIds: ReadonlySet<string> | undefined,
 ): Set<CSSStyleSheet> {
-  const own = new Set<CSSStyleSheet>();
+  const ignored = new Set<CSSStyleSheet>();
   for (const styleEl of root.querySelectorAll('style')) {
-    if (isOwnStyleElement(styleEl, skipIds)) {
+    if (isIgnoredStyleElement(styleEl, skipIds)) {
       const sheet = (styleEl as HTMLStyleElement).sheet;
       if (sheet) {
-        own.add(sheet);
+        ignored.add(sheet);
       }
     }
   }
-  return own;
+  return ignored;
 }
 
 function collectStyleSheets(
@@ -285,17 +304,17 @@ function collectStyleSheets(
   skipIds: ReadonlySet<string> | undefined,
 ): CSSStyleSheet[] {
   const seen = new Set<CSSStyleSheet>();
-  let ownSheets: Set<CSSStyleSheet> | undefined;
-  const add = (sheet: CSSStyleSheet | null | undefined, checkOwnFallback: boolean): void => {
-    if (!sheet || seen.has(sheet) || isOwnStyleSheet(sheet, skipIds)) {
+  let ignoredSheets: Set<CSSStyleSheet> | undefined;
+  const add = (sheet: CSSStyleSheet | null | undefined, checkIgnoredFallback: boolean): void => {
+    if (!sheet || seen.has(sheet) || isIgnoredStyleSheet(sheet, skipIds)) {
       return;
     }
     // Only fall back to scanning `<style>` elements for `root.styleSheets` entries
     // whose `ownerNode` is absent (`adoptedStyleSheets` always have `ownerNode === null`
     // and Feed Sanity never adopts sheets into host roots).
-    if (checkOwnFallback && !sheet.ownerNode) {
-      ownSheets ??= collectOwnSheets(root, skipIds);
-      if (ownSheets.has(sheet)) {
+    if (checkIgnoredFallback && !sheet.ownerNode) {
+      ignoredSheets ??= collectIgnoredSheets(root, skipIds);
+      if (ignoredSheets.has(sheet)) {
         return;
       }
     }
@@ -310,7 +329,7 @@ function collectStyleSheets(
   } else {
     // Fallback for DOM implementations where `shadowRoot.styleSheets` or detached `doc.styleSheets` is unpopulated.
     for (const styleEl of root.querySelectorAll('style')) {
-      if (!isOwnStyleElement(styleEl, skipIds)) {
+      if (!isIgnoredStyleElement(styleEl, skipIds)) {
         add((styleEl as HTMLStyleElement).sheet, false);
       }
     }
@@ -479,24 +498,35 @@ function pickDominantUsageRole(
   return background >= border ? 'background' : 'border';
 }
 
+interface CompilePaletteContext {
+  readonly hostScheme: ThemeColorScheme;
+  readonly palette: ThemePalette;
+  readonly brandOklch: readonly OklchColor[];
+  readonly backdropActive: boolean;
+  readonly neutralMaxChroma: number;
+}
+
 function mapInvertedNeutralRole(
   color: RgbaColor,
   oklch: OklchColor,
   opposite: ColorSample | undefined,
-  hostScheme: ThemeColorScheme,
   role: PaintPropertyKind,
-  palette: ThemePalette,
+  ctx: CompilePaletteContext,
 ): string | null {
-  if (!opposite || color.a < 0.5 || !isNeutralColor(opposite.color, 0.045, opposite.oklch)) {
+  if (
+    !opposite ||
+    color.a < 0.5 ||
+    !isNeutralColor(opposite.color, ctx.neutralMaxChroma, opposite.oklch)
+  ) {
     return null;
   }
-  const hostT = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
-  const oppositeT = hostScheme === 'dark' ? opposite.oklch.L : 1 - opposite.oklch.L;
+  const hostT = ctx.hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
+  const oppositeT = ctx.hostScheme === 'dark' ? opposite.oklch.L : 1 - opposite.oklch.L;
   if (role === 'text' && hostT <= 0.3 && oppositeT >= 0.72) {
-    return color.a < 0.99 ? hexWithAlpha(palette.background, color.a) : palette.background;
+    return color.a < 0.99 ? hexWithAlpha(ctx.palette.background, color.a) : ctx.palette.background;
   }
   if (role === 'background' && hostT >= 0.72 && oppositeT <= 0.3) {
-    return color.a < 0.99 ? hexWithAlpha(palette.text, color.a) : palette.text;
+    return color.a < 0.99 ? hexWithAlpha(ctx.palette.text, color.a) : ctx.palette.text;
   }
   return null;
 }
@@ -505,13 +535,12 @@ function classifyCustomProperty(
   name: string,
   color: RgbaColor,
   oklch: OklchColor,
-  hostScheme: ThemeColorScheme,
-  palette: ThemePalette,
-  brandOklch: readonly OklchColor[],
   isPolarityInvariant: boolean,
   opposite: ColorSample | undefined,
   roleCountMaps: readonly ReadonlyMap<string, VarRoleCounts>[],
+  ctx: CompilePaletteContext,
 ): string | null {
+  const { hostScheme, palette, brandOklch, neutralMaxChroma } = ctx;
   const brandMatch = classifyBrandMatch(color, brandOklch, oklch, hostScheme);
   if (brandMatch) {
     return mapBrandColorToPalette(color, brandMatch, palette);
@@ -519,7 +548,7 @@ function classifyCustomProperty(
   if (isPolarityInvariant || VAR_CONTEXT_INVARIANT_HINT.test(name)) {
     return null;
   }
-  if (!isNeutralColor(color, 0.045, oklch)) {
+  if (!isNeutralColor(color, neutralMaxChroma, oklch)) {
     return null;
   }
   // Check foreground & background roles BEFORE border so compound tokens like
@@ -548,7 +577,7 @@ function classifyCustomProperty(
   }
   return (
     mapHostNeutralToPalette(color, hostScheme, inferredRole, palette, oklch) ??
-    mapInvertedNeutralRole(color, oklch, opposite, hostScheme, inferredRole, palette)
+    mapInvertedNeutralRole(color, oklch, opposite, inferredRole, ctx)
   );
 }
 
@@ -620,17 +649,15 @@ interface MappedPaintDecl {
 
 function mapPaintProperty(
   { prop, kind, color, oklch }: ParsedPaintDecl,
-  hostScheme: ThemeColorScheme,
-  palette: ThemePalette,
-  brandOklch: readonly OklchColor[],
-  backdropActive: boolean,
+  ctx: CompilePaletteContext,
 ): MappedPaintDecl | null {
+  const { hostScheme, palette, brandOklch, backdropActive, neutralMaxChroma } = ctx;
   const brandMatch = classifyBrandMatch(color, brandOklch, oklch, hostScheme);
   if (brandMatch) {
     const mapped = mapBrandColorToPalette(color, brandMatch, palette);
     return { css: `${prop}: ${mapped} !important;`, isBrand: true };
   }
-  if (isNeutralColor(color, 0.045, oklch)) {
+  if (isNeutralColor(color, neutralMaxChroma, oklch)) {
     let mapped = mapHostNeutralToPalette(color, hostScheme, kind, palette, oklch);
     // When a Studio backdrop is active, bind opaque canvas-tier backgrounds to
     // `--fs-reveal-canvas` so outer shell wrappers turn transparent automatically
@@ -752,9 +779,15 @@ function extractParsedPaintAndFont(
       return;
     }
     const color = parseCssColor(raw);
-    if (color && color.a > 0.005) {
-      paint.push({ prop, kind, color, oklch: rgbToOklch(color) });
+    if (!color || color.a <= 0.005) {
+      return;
     }
+    // Keep translucent gradient scrims (e.g. `via-black/50`, `to-black/75` over
+    // video/media thumbnails) untouched while still remapping opaque page-canvas fades.
+    if (GRADIENT_STOP_PROPS.has(prop) && color.a < 0.85) {
+      return;
+    }
+    paint.push({ prop, kind, color, oklch: rgbToOklch(color) });
   };
 
   if (style.length > 0 && style.length <= 4) {
@@ -1172,6 +1205,16 @@ export function compileAdaptiveRootCss(
     options.rootSelectors,
   );
   const brandOklch = parseBrandColorsOklch(options.brandColors);
+  const neutralMaxChroma = options.neutralMaxChroma ?? DEFAULT_NEUTRAL_MAX_CHROMA;
+  const compileCtx: CompilePaletteContext | null = palette
+    ? {
+        hostScheme: options.hostScheme,
+        palette,
+        brandOklch,
+        backdropActive,
+        neutralMaxChroma,
+      }
+    : null;
 
   const excludeItems = [
     `[${OWN_ATTR}]`,
@@ -1232,17 +1275,11 @@ export function compileAdaptiveRootCss(
     }
   };
 
-  const recordPaintEntry = (entry: ParsedStyleEntry, activePalette: ThemePalette): void => {
+  const recordPaintEntry = (entry: ParsedStyleEntry, ctx: CompilePaletteContext): void => {
     const neutralDecls: string[] = [];
     const brandDecls: string[] = [];
     for (const paintDecl of entry.paint) {
-      const mapped = mapPaintProperty(
-        paintDecl,
-        options.hostScheme,
-        activePalette,
-        brandOklch,
-        backdropActive,
-      );
+      const mapped = mapPaintProperty(paintDecl, ctx);
       if (mapped) {
         if (mapped.isBrand) {
           brandDecls.push(mapped.css);
@@ -1254,9 +1291,10 @@ export function compileAdaptiveRootCss(
     if (entry.boxShadow) {
       const remappedShadow = remapBoxShadow(
         entry.boxShadow,
-        options.hostScheme,
-        brandOklch,
-        activePalette,
+        ctx.hostScheme,
+        ctx.brandOklch,
+        ctx.palette,
+        ctx.neutralMaxChroma,
       );
       if (remappedShadow) {
         const decl = `box-shadow: ${remappedShadow.css} !important;`;
@@ -1279,10 +1317,10 @@ export function compileAdaptiveRootCss(
     for (const paintDecl of entry.paint) {
       if (
         paintDecl.kind === 'background' &&
-        isCanvasTierNeutral(paintDecl.color, paintDecl.oklch, options.hostScheme)
+        isCanvasTierNeutral(paintDecl.color, paintDecl.oklch, options.hostScheme, neutralMaxChroma)
       ) {
         const orig = `rgb(${paintDecl.color.r}, ${paintDecl.color.g}, ${paintDecl.color.b})`;
-        decls.push(`background-color: var(--fs-reveal-canvas, ${orig}) !important;`);
+        decls.push(`${paintDecl.prop}: var(--fs-reveal-canvas, ${orig}) !important;`);
       }
     }
     pushBucketedEntry(entry, decls, declToSelectors, isolatedRules);
@@ -1332,9 +1370,9 @@ export function compileAdaptiveRootCss(
       }
     }
     for (const entry of extracted.entries) {
-      if (palette && (entry.paint.length > 0 || entry.boxShadow)) {
-        recordPaintEntry(entry, palette);
-      } else if (!palette && backdropActive && entry.paint.length > 0) {
+      if (compileCtx && (entry.paint.length > 0 || entry.boxShadow)) {
+        recordPaintEntry(entry, compileCtx);
+      } else if (!compileCtx && backdropActive && entry.paint.length > 0) {
         recordBackdropRevealEntry(entry);
       }
       if (fontFamily && entry.hasNonIconFont) {
@@ -1366,17 +1404,15 @@ export function compileAdaptiveRootCss(
         pair && sameRgbaApprox(pair.light.color, pair.dark.color, 2, 0.01),
       );
       const opposite = pair && !isPolarityInvariant ? pair[oppositeScheme] : undefined;
-      if (palette) {
+      if (compileCtx) {
         const mappedVar = classifyCustomProperty(
           name,
           active.color,
           active.oklch,
-          options.hostScheme,
-          palette,
-          brandOklch,
           isPolarityInvariant,
           opposite,
           roleCountMaps,
+          compileCtx,
         );
         if (mappedVar) {
           discoveredVars.set(name, formatMappedVarValue(mappedVar, active.tripletFormat));
@@ -1386,7 +1422,7 @@ export function compileAdaptiveRootCss(
         !active.tripletFormat &&
         !isPolarityInvariant &&
         !VAR_CONTEXT_INVARIANT_HINT.test(name) &&
-        isCanvasTierNeutral(active.color, active.oklch, options.hostScheme) &&
+        isCanvasTierNeutral(active.color, active.oklch, options.hostScheme, neutralMaxChroma) &&
         (VAR_BG_HINT.test(name) ||
           (opposite !== undefined && pickDominantUsageRole(name, roleCountMaps) === 'background'))
       ) {

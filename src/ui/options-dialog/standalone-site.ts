@@ -40,6 +40,7 @@ import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
 import { REDDIT_LOCATOR_OVERRIDES } from '../../sites/reddit/feature';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { redditFeatures } from '../../sites/reddit/index';
+import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from '../../sites/truthsocial/content-shields';
 import { TRUTHSOCIAL_LOCATOR_OVERRIDES } from '../../sites/truthsocial/feature';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
 import { truthSocialFeatures } from '../../sites/truthsocial/index';
@@ -117,7 +118,11 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   truthsocial: {
     features: truthSocialFeatures,
     locatorKey: TRUTHSOCIAL_LOCATOR_OVERRIDES,
-    createFilterPanels: (data) => [createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA)],
+    createFilterPanels: (data) => [
+      createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA, {
+        shields: TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG,
+      }),
+    ],
   },
 };
 

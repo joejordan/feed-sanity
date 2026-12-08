@@ -23,11 +23,13 @@ import {
 import {
   colorSchemeOf,
   compositeOver,
+  DEFAULT_NEUTRAL_MAX_CHROMA,
   isNeutralColor,
   isOppositePolarityNeutral,
   isSafeBoxShadowValue,
   mapHostNeutralToPalette,
   matchUnmappedBrand,
+  mixHex,
   parseBrandColorsOklch,
   parseCssColor,
   remapBrandBoxShadow,
@@ -168,6 +170,7 @@ export interface ThemeHealerOptions {
   readonly mediaPreserveSelectors?: readonly string[];
   readonly transparentShellSelectors?: readonly string[];
   readonly brandColors?: readonly string[];
+  readonly neutralMaxChroma?: number;
 }
 
 export interface ThemeHealer {
@@ -187,6 +190,9 @@ export function isStyleHidden(style: CSSStyleDeclaration): boolean {
   return style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0';
 }
 
+// Unicode Block Elements (U+2580–U+259F, e.g. `████` full-block loading skeletons).
+const BLOCK_SKELETON_ONLY_RE = /^[\s\u2580-\u259F]+$/;
+
 /** True when `el` owns at least one non-whitespace direct text child node. */
 export function hasDirectText(el: Element): boolean {
   for (const child of el.childNodes) {
@@ -195,6 +201,28 @@ export function hasDirectText(el: Element): boolean {
     }
   }
   return false;
+}
+
+/**
+ * True when `el` owns direct text consisting solely of Unicode Block Elements
+ * (e.g. `████████` skeleton text loaders) rather than readable prose.
+ */
+export function isBlockSkeletonText(el: Element): boolean {
+  let hasBlock = false;
+  for (const child of el.childNodes) {
+    if (child.nodeType !== Node.TEXT_NODE) {
+      continue;
+    }
+    const text = child.nodeValue;
+    if (!text || text.trim().length === 0) {
+      continue;
+    }
+    if (!BLOCK_SKELETON_ONLY_RE.test(text)) {
+      return false;
+    }
+    hasBlock = true;
+  }
+  return hasBlock;
 }
 
 function isZeroCornerRadius(raw: string): boolean {
@@ -485,12 +513,22 @@ function readSvgRootPaint(svg: Element, style: CSSStyleDeclaration): SvgRootPain
  * Returns `null` for avatars, gradients, masks, multi-color graphics, chromatic
  * brand/status icons, and large illustrations so they are never recolored.
  */
+interface MonochromeSvgInspectOptions {
+  readonly svgStyle?: CSSStyleDeclaration;
+  readonly checkSize?: boolean;
+  readonly precollectedShapes?: readonly Element[];
+  readonly neutralMaxChroma?: number;
+}
+
 function inspectMonochromeSvgIcon(
   svg: Element,
   view: Pick<Window, 'getComputedStyle'>,
-  svgStyle?: CSSStyleDeclaration,
-  checkSize = true,
-  precollectedShapes?: readonly Element[],
+  {
+    svgStyle,
+    checkSize = true,
+    precollectedShapes,
+    neutralMaxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
+  }: MonochromeSvgInspectOptions = {},
 ): MonochromeSvgIcon | null {
   const shapes = precollectedShapes ?? collectIconShapes(svg);
   if (!shapes) {
@@ -525,7 +563,7 @@ function inspectMonochromeSvgIcon(
 
   const recordPaint = (color: RgbaColor): boolean => {
     if (!iconColor) {
-      if (!isNeutralColor(color, 0.045)) {
+      if (!isNeutralColor(color, neutralMaxChroma)) {
         return false;
       }
       iconColor = color;
@@ -626,6 +664,7 @@ export function isIntentionalInvertedPill(
   rect?: DOMRect,
   hostScheme?: ThemeColorScheme,
   view?: Pick<Window, 'getComputedStyle'>,
+  neutralMaxChroma?: number,
 ): boolean {
   if (hostScheme !== undefined && colorSchemeOf(bg) === hostScheme) {
     return false;
@@ -663,7 +702,11 @@ export function isIntentionalInvertedPill(
         return false;
       }
       const resolvedView = view ?? el.ownerDocument?.defaultView ?? globalThis;
-      const icon = inspectMonochromeSvgIcon(svg, resolvedView);
+      const icon = inspectMonochromeSvgIcon(
+        svg,
+        resolvedView,
+        neutralMaxChroma === undefined ? undefined : { neutralMaxChroma },
+      );
       if (icon) {
         effectiveFg = icon.color;
       }
@@ -827,6 +870,7 @@ const DARK_RGBA: RgbaColor = { r: 17, g: 17, b: 17, a: 1 };
 
 function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string, string>): string {
   const accentSoft = softBrandAccent(palette);
+  const skeletonTone = mixHex(palette.surfaceAlt, palette.border, 0.6);
   const rules = [
     `[${HEAL_BG_ATTR}="canvas"] { background-color: var(--fs-reveal-canvas, ${palette.background}) !important; }`,
     `[${HEAL_BG_ATTR}="surface"] { background-color: ${palette.surface} !important; }`,
@@ -836,6 +880,7 @@ function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string
     `[${HEAL_BG_ATTR}="inverted"] { background-color: ${palette.text} !important; border-color: ${palette.text} !important; color: ${palette.background} !important; --fs-heal-ink: ${palette.background}; }`,
     `[${HEAL_FG_ATTR}="text"] { color: ${palette.text} !important; --fs-heal-ink: ${palette.text}; }`,
     `[${HEAL_FG_ATTR}="muted"] { color: ${palette.textMuted} !important; --fs-heal-ink: ${palette.textMuted}; }`,
+    `[${HEAL_FG_ATTR}="skeleton"] { color: ${skeletonTone} !important; --fs-heal-ink: ${skeletonTone}; }`,
     `[${HEAL_FG_ATTR}="accent"] { color: ${palette.accent} !important; --fs-heal-ink: ${palette.accent}; }`,
     `[${HEAL_FG_ATTR}="inverted"] { color: ${palette.background} !important; --fs-heal-ink: ${palette.background}; }`,
     `[${HEAL_FG_ATTR}="contrast-light"] { color: #ffffff !important; --fs-heal-ink: #ffffff; }`,
@@ -867,7 +912,14 @@ function buildHealerCss(palette: ThemePalette, dynamicRings?: ReadonlyMap<string
 }
 
 type HealBgRole = 'canvas' | 'surface' | 'surface-alt' | 'accent' | 'accent-soft' | 'inverted';
-type HealFgRole = 'muted' | 'text' | 'accent' | 'inverted' | 'contrast-light' | 'contrast-dark';
+type HealFgRole =
+  | 'muted'
+  | 'text'
+  | 'skeleton'
+  | 'accent'
+  | 'inverted'
+  | 'contrast-light'
+  | 'contrast-dark';
 type HealBorderRole = '1' | 'accent' | 'outline-accent' | 'accent-both';
 
 interface PlannedHeal {
@@ -917,6 +969,7 @@ export function createThemeHealer(
     .join(', ');
   const shellSelectors = options.transparentShellSelectors ?? [];
   const brandOklch = parseBrandColorsOklch(options.brandColors);
+  const neutralMaxChroma = options.neutralMaxChroma ?? DEFAULT_NEUTRAL_MAX_CHROMA;
 
   let activePalette: ThemePalette | null = null;
   let activeHostScheme: ThemeColorScheme | undefined;
@@ -1111,7 +1164,7 @@ export function createThemeHealer(
       return undefined;
     }
     const fgOklch = rgbToOklch(fg);
-    const isNeutral = isNeutralColor(fg, 0.045, fgOklch);
+    const isNeutral = isNeutralColor(fg, neutralMaxChroma, fgOklch);
     const wasMuted = isNeutral && fgOklch.L > 0.3 && fgOklch.L < 0.72;
     const mutedRatio = rgbaContrastRatio(paletteMutedRgba, effectiveBg);
     const textRatio = rgbaContrastRatio(paletteTextRgba, effectiveBg);
@@ -1183,7 +1236,7 @@ export function createThemeHealer(
       if (
         !hasNeutralBorder &&
         !isAlreadyActiveAccent(borderCol) &&
-        isOppositePolarityNeutral(borderCol, colorScheme, borderOklch)
+        isOppositePolarityNeutral(borderCol, colorScheme, borderOklch, neutralMaxChroma)
       ) {
         hasNeutralBorder = true;
       }
@@ -1244,7 +1297,12 @@ export function createThemeHealer(
       if (!shapes) {
         return null;
       }
-      const icon = inspectMonochromeSvgIcon(el, view, style, false, shapes);
+      const icon = inspectMonochromeSvgIcon(el, view, {
+        svgStyle: style,
+        checkSize: false,
+        precollectedShapes: shapes,
+        neutralMaxChroma,
+      });
       if (icon) {
         const parent = parentAcrossShadows(el);
         const effectiveBg = parent
@@ -1291,7 +1349,7 @@ export function createThemeHealer(
         sameRgbaApprox(bg, bgRoleRgba.inverted, 2) &&
         fg !== null &&
         sameRgbaApprox(fg, paletteBgRgba, 2) &&
-        isIntentionalInvertedPill(el, bg, fg, undefined, undefined, view);
+        isIntentionalInvertedPill(el, bg, fg, undefined, undefined, view, neutralMaxChroma);
       const isTranslucentDarkOverlayControl =
         palette.colorScheme === 'light' &&
         bg.a < 0.72 &&
@@ -1303,8 +1361,8 @@ export function createThemeHealer(
         desiredBgRole = undefined;
       } else if (
         !isAlreadyActiveAccent(bg) &&
-        isOppositePolarityNeutral(bg, palette.colorScheme, bgOklch) &&
-        !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view)
+        isOppositePolarityNeutral(bg, palette.colorScheme, bgOklch, neutralMaxChroma) &&
+        !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view, neutralMaxChroma)
       ) {
         const role = el.getAttribute('role') ?? '';
         if (INPUT_TAGS.has(el.localName) || role === 'searchbox' || role === 'combobox') {
@@ -1319,10 +1377,10 @@ export function createThemeHealer(
         activeHostScheme !== palette.colorScheme &&
         bg.a >= 0.95 &&
         !isAlreadyActiveAccent(bg) &&
-        isNeutralColor(bg, 0.045, bgOklch) &&
+        isNeutralColor(bg, neutralMaxChroma, bgOklch) &&
         colorSchemeOf(bg, bgOklch) !== activeHostScheme &&
         !sameRgbaApprox(bg, bgRoleRgba.inverted, 12) &&
-        isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view)
+        isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view, neutralMaxChroma)
       ) {
         // Skip buttons already painted in the active theme's normal surface + text tokens
         // unless an inline style explicitly declares a raw opposite-of-host inverted fill.
@@ -1331,7 +1389,7 @@ export function createThemeHealer(
         const hasRawInvertedInlineBg =
           inlineBg !== null &&
           inlineBg.a >= 0.95 &&
-          isNeutralColor(inlineBg, 0.045) &&
+          isNeutralColor(inlineBg, neutralMaxChroma) &&
           colorSchemeOf(inlineBg) !== activeHostScheme;
         const isAlreadyPaletteSurface =
           isPaletteSurfaceBg(bg, 6) &&
@@ -1352,7 +1410,7 @@ export function createThemeHealer(
           activeHostScheme === palette.colorScheme &&
           bg.a >= 0.95 &&
           el.hasAttribute('style') &&
-          isNeutralColor(bg, 0.045, bgOklch)
+          isNeutralColor(bg, neutralMaxChroma, bgOklch)
         ) {
           // Same-polarity inline neutral surfaces (e.g. raw `#000` / `#fff` inline styles under a
           // tinted theme) remap via `mapHostNeutralToPalette` without touching themed elements.
@@ -1407,27 +1465,40 @@ export function createThemeHealer(
     }
 
     let fgRole: HealFgRole | undefined;
-    if (fg && fg.a >= 0.3 && (INPUT_TAGS.has(el.localName) || hasDirectText(el))) {
-      let effectiveBg: RgbaColor;
-      if (plannedBg) {
-        effectiveBg = plannedBg;
-      } else if (bg && bg.a >= 0.99) {
-        effectiveBg = bg;
-      } else {
-        const parent = parentAcrossShadows(el);
-        const parentBg = parent
-          ? resolveEffectiveBackground(parent, view, paletteBgRgba, bgCache)
-          : paletteBgRgba;
-        effectiveBg = bg && bg.a > 0.005 ? compositeOver(bg, parentBg) : parentBg;
-        bgCache.set(el, effectiveBg);
-      }
-      if (matchBrand(fg)) {
-        fgRole =
-          rgbaContrastRatio(bgRoleRgba.accent, effectiveBg) >= 3.0
-            ? 'accent'
-            : pickContrastingFgRole(bgRoleRgba.accent, effectiveBg, minTextContrastForStyle(style));
-      } else {
-        fgRole = pickContrastingFgRole(fg, effectiveBg, minTextContrastForStyle(style));
+    if (fg && fg.a >= 0.3) {
+      if (isBlockSkeletonText(el)) {
+        // Block-character loading skeletons (`████`) are intentionally low-contrast bars,
+        // not readable prose: never force them to high-contrast text ink, and remap any
+        // opposite-polarity block color (including tinted `palette.text`) to a soft skeleton tone.
+        if (colorSchemeOf(fg) !== palette.colorScheme) {
+          fgRole = 'skeleton';
+        }
+      } else if (INPUT_TAGS.has(el.localName) || hasDirectText(el)) {
+        let effectiveBg: RgbaColor;
+        if (plannedBg) {
+          effectiveBg = plannedBg;
+        } else if (bg && bg.a >= 0.99) {
+          effectiveBg = bg;
+        } else {
+          const parent = parentAcrossShadows(el);
+          const parentBg = parent
+            ? resolveEffectiveBackground(parent, view, paletteBgRgba, bgCache)
+            : paletteBgRgba;
+          effectiveBg = bg && bg.a > 0.005 ? compositeOver(bg, parentBg) : parentBg;
+          bgCache.set(el, effectiveBg);
+        }
+        if (matchBrand(fg)) {
+          fgRole =
+            rgbaContrastRatio(bgRoleRgba.accent, effectiveBg) >= 3.0
+              ? 'accent'
+              : pickContrastingFgRole(
+                  bgRoleRgba.accent,
+                  effectiveBg,
+                  minTextContrastForStyle(style),
+                );
+        } else {
+          fgRole = pickContrastingFgRole(fg, effectiveBg, minTextContrastForStyle(style));
+        }
       }
     }
 

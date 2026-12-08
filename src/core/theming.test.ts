@@ -29,18 +29,21 @@ import {
   contrastingText,
   contrastRatio,
   createThemeController,
+  DARKREADER_LOCK_META_ID,
   DEFAULT_THEME_DOCUMENT,
   HEAL_BG_ATTR,
   HEAL_FG_ATTR,
   hexToHslTriplet,
   hexToRgbTriplet,
   hexWithAlpha,
+  LAYER_ORDER_STYLE_ID,
   mixHex,
   normalizeHex,
   readEarlyThemeCss,
   readThemeDocument,
   resolveTheme,
   THEME_FONT_STACKS,
+  THEME_LAYER_ORDER,
   THEME_STYLE_ID,
   THEME_TRANSITION_MS,
   THEME_TRANSITION_STYLE_ID,
@@ -2383,5 +2386,221 @@ describe('first-class multi-site theming engine', () => {
       expect(gmailHover, `gmail:${themeId}`).toContain('inset 0 -2px 0 0');
       expect(gmailHover, `gmail:${themeId}`).not.toContain(forbiddenRowShadow);
     }
+  });
+
+  it('prepends the @layer order anchor before host stylesheets and cleans it up on reset and dispose', () => {
+    const env = createDomEnvironment();
+    cleanups.push(() => env.dispose());
+
+    const hostSheet = document.createElement('style');
+    hostSheet.textContent = '@layer utilities { .x { color: #ffffff !important; } }';
+    document.head.append(hostSheet);
+
+    const controller = createThemeController(env, facebookThemeMapping, setUserThemeCss);
+    cleanups.push(() => controller.dispose());
+
+    const warmPaper = { palette: BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette };
+    controller.apply(warmPaper);
+
+    const layerAnchor = document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`);
+    const userStyle = document.head.querySelector(`#${THEME_STYLE_ID}`);
+    expect(layerAnchor).not.toBeNull();
+    expect(document.head.firstElementChild).toBe(layerAnchor);
+    expect(layerAnchor?.textContent).toBe(THEME_LAYER_ORDER);
+    // Normal unlayered user CSS stays appended after host stylesheets.
+    expect(
+      hostSheet.compareDocumentPosition(userStyle!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    controller.apply(null);
+    expect(document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+    expect(document.head.querySelector(`#${THEME_STYLE_ID}`)).toBeNull();
+
+    controller.apply(warmPaper);
+    expect(document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).not.toBeNull();
+    controller.dispose();
+    expect(document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+    expect(document.head.querySelector(`#${THEME_STYLE_ID}`)).toBeNull();
+  });
+
+  it('handles early-cache boot handoff and preserves ShadowRoot firstElementChild when no host style exists', async () => {
+    writeEarlyThemeCss(
+      'v2/test/handoff',
+      `${THEME_LAYER_ORDER}\n@layer fs-mapping { html { color: #111 !important; } }`,
+    );
+    const hostSheet = document.createElement('style');
+    hostSheet.textContent = '@layer utilities { .x { color: #fff !important; } }';
+    document.head.append(hostSheet);
+
+    applyEarlyThemeCss('v2/test/handoff', document);
+    expect(document.head.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
+    clearEarlyThemeStyle(document);
+    expect(document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+
+    // Handoff: early cache injects before controller mounts; controller.apply(null) removes both.
+    applyEarlyThemeCss('v2/test/handoff', document);
+    const env = createDomEnvironment({ pierceShadow: true });
+    cleanups.push(() => env.dispose());
+    const controller = createThemeController(env, facebookThemeMapping, setUserThemeCss);
+    cleanups.push(() => controller.dispose());
+    controller.apply(null);
+    expect(document.head.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+    expect(document.head.querySelector(`#${THEME_STYLE_ID}`)).toBeNull();
+
+    // ShadowRoot without host <style> keeps its markup as firstElementChild; one with a host
+    // <style> gets #feed_sanity_layer_order placed immediately before that host <style>.
+    const warmPaper = { palette: BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette };
+    controller.apply(warmPaper);
+    const plainHost = document.createElement('div');
+    const plainShadow = plainHost.attachShadow({ mode: 'open' });
+    const contentDiv = document.createElement('div');
+    plainShadow.append(contentDiv);
+    document.body.append(plainHost);
+    await vi.waitFor(() => expect(plainShadow.querySelector(`#${THEME_STYLE_ID}`)).not.toBeNull());
+    expect(plainShadow.firstElementChild).toBe(contentDiv);
+    expect(plainShadow.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+
+    const styledHost = document.createElement('div');
+    const styledShadow = styledHost.attachShadow({ mode: 'open' });
+    const shadowMarkup = document.createElement('div');
+    const shadowHostStyle = document.createElement('style');
+    shadowHostStyle.textContent = '@layer utilities { .y { color: #fff !important; } }';
+    styledShadow.append(shadowMarkup, shadowHostStyle);
+    document.body.append(styledHost);
+    await vi.waitFor(() =>
+      expect(styledShadow.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).not.toBeNull(),
+    );
+    expect(styledShadow.firstElementChild).toBe(shadowMarkup);
+    expect(styledShadow.querySelector(`#${LAYER_ORDER_STYLE_ID}`)?.nextElementSibling).toBe(
+      shadowHostStyle,
+    );
+  });
+
+  it('manages <meta name="darkreader-lock"> for palette themes across early cache, controller lifecycle, and teardown without touching host meta tags', async () => {
+    const hostMeta = document.createElement('meta');
+    hostMeta.name = 'darkreader-lock';
+    document.head.append(hostMeta);
+
+    // Font-only early cache CSS does NOT emit a darkreader-lock meta.
+    writeEarlyThemeCss(
+      'v2/test/font-only',
+      `${THEME_LAYER_ORDER}\n@layer fs-mapping { html, body { font-family: Georgia, serif !important; } }`,
+    );
+    applyEarlyThemeCss('v2/test/font-only', document);
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+    clearEarlyThemeStyle(document);
+    expect(hostMeta.isConnected).toBe(true);
+
+    // Palette early cache CSS injects #feed_sanity_darkreader_lock; clearEarlyThemeStyle removes only ours.
+    writeEarlyThemeCss(
+      'v2/test/palette-lock',
+      `${THEME_LAYER_ORDER}\n@layer fs-mapping { :root { color-scheme: light !important; } }`,
+    );
+    applyEarlyThemeCss('v2/test/palette-lock', document);
+    const earlyMeta = document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`);
+    expect(earlyMeta?.getAttribute('name')).toBe('darkreader-lock');
+    expect(document.head.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
+    clearEarlyThemeStyle(document);
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+    expect(hostMeta.isConnected).toBe(true);
+
+    // Controller manages the lock meta on palette apply -> font-only -> palette -> Site Default -> dispose.
+    const env = createDomEnvironment();
+    cleanups.push(() => env.dispose());
+    const controller = createThemeController(env, facebookThemeMapping, setUserThemeCss);
+    cleanups.push(() => controller.dispose());
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+
+    controller.apply({ palette: warmPaper });
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    expect(document.head.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
+
+    controller.apply({ palette: null, fontFamily: 'Georgia, serif' });
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+    expect(hostMeta.isConnected).toBe(true);
+
+    controller.apply({ palette: warmPaper });
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    controller.apply(null);
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+
+    controller.apply({ palette: warmPaper });
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    controller.dispose();
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+    expect(hostMeta.isConnected).toBe(true);
+
+    // Early-cache handoff: controller.apply(null) clears an early-injected lock meta,
+    // while an old instance's dispose() after DOM replacement never deletes a newer instance's lock.
+    applyEarlyThemeCss('v2/test/palette-lock', document);
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    const env2 = createDomEnvironment();
+    cleanups.push(() => env2.dispose());
+    const controller2 = createThemeController(env2, facebookThemeMapping, setUserThemeCss);
+    cleanups.push(() => controller2.dispose());
+    controller2.apply(null);
+    expect(document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)).toBeNull();
+
+    controller2.apply({ palette: warmPaper });
+    const oldMeta = document.head.querySelector(`#${DARKREADER_LOCK_META_ID}`)!;
+    oldMeta.remove();
+    const replacementMeta = document.createElement('meta');
+    replacementMeta.id = DARKREADER_LOCK_META_ID;
+    replacementMeta.name = 'darkreader-lock';
+    document.head.append(replacementMeta);
+    controller2.dispose();
+    expect(replacementMeta.isConnected).toBe(true);
+    replacementMeta.remove();
+
+    // Late host <style> added into a previously style-free ShadowRoot gets #feed_sanity_layer_order placed before it.
+    const shadowEnv = createDomEnvironment({ pierceShadow: true });
+    cleanups.push(() => shadowEnv.dispose());
+    const shadowController = createThemeController(
+      shadowEnv,
+      facebookThemeMapping,
+      setUserThemeCss,
+    );
+    cleanups.push(() => shadowController.dispose());
+    shadowController.apply({ palette: warmPaper });
+    const dynamicHost = document.createElement('div');
+    const dynamicShadow = dynamicHost.attachShadow({ mode: 'open' });
+    const dynamicBody = document.createElement('div');
+    dynamicShadow.append(dynamicBody);
+    document.body.append(dynamicHost);
+    await vi.waitFor(() =>
+      expect(dynamicShadow.querySelector(`#${THEME_STYLE_ID}`)).not.toBeNull(),
+    );
+    expect(dynamicShadow.querySelector(`#${LAYER_ORDER_STYLE_ID}`)).toBeNull();
+    const lateStyle = document.createElement('style');
+    lateStyle.textContent = '@layer utilities { .z { color: var(--x) !important; } }';
+    dynamicShadow.append(lateStyle);
+    await vi.waitFor(() =>
+      expect(dynamicShadow.querySelector(`#${LAYER_ORDER_STYLE_ID}`)?.nextElementSibling).toBe(
+        lateStyle,
+      ),
+    );
+    expect(dynamicShadow.firstElementChild).toBe(dynamicBody);
+
+    // document_start: <head> arriving before controller.apply() promotes early #feed_sanity_darkreader_lock
+    // instead of removing it while early-cached palette CSS is still active.
+    const docStartDoc = document.implementation.createHTMLDocument('');
+    docStartDoc.head.remove();
+    applyEarlyThemeCss('v2/test/palette-lock', docStartDoc);
+    expect(docStartDoc.documentElement.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    const docStartEnv = createDomEnvironment({ doc: docStartDoc });
+    cleanups.push(() => docStartEnv.dispose());
+    const docStartController = createThemeController(
+      docStartEnv,
+      facebookThemeMapping,
+      setUserThemeCss,
+    );
+    cleanups.push(() => docStartController.dispose());
+    const lateHead = docStartDoc.createElement('head');
+    docStartDoc.documentElement.prepend(lateHead);
+    await vi.waitFor(() => expect(lateHead.querySelector(`#${THEME_STYLE_ID}`)).not.toBeNull());
+    expect(lateHead.querySelector(`#${DARKREADER_LOCK_META_ID}`)).not.toBeNull();
+    expect(lateHead.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
+
+    hostMeta.remove();
   });
 });

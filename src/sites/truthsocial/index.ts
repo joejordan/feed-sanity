@@ -6,6 +6,7 @@ import { siteDataPanel } from '../../data/data-panel';
 import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
+import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createTruthSocialPage, TRUTHSOCIAL_LOCATOR_OVERRIDES } from './feature';
 import tsFeedFilters from './features/feed-filters';
 import tsHideClutter from './features/hide-clutter';
@@ -58,7 +59,9 @@ export const truthSocialSite: SiteAdapter<
     const { stats } = page;
     const overrides = data.value(TRUTHSOCIAL_LOCATOR_OVERRIDES, readLocatorOverrides);
     return [
-      createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA),
+      createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA, {
+        shields: TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG,
+      }),
       siteDataPanel({
         siteId: 'truthsocial',
         siteName: 'Truth Social',

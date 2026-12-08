@@ -1547,11 +1547,11 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
             ts_hide_topics: true,
             ts_hide_suggested_groups: true,
             ts_hide_messages_dock: true,
-            ts_posts_hide_image_only: true,
-            ts_posts_hide_emoji_spam: true,
+            ts_posts_media_mode: 'media-only',
+            ts_posts_emoji_mode: 'limit',
             ts_posts_emoji_spam_max: 3,
-            ts_replies_hide_image_only: true,
-            ts_replies_hide_emoji_spam: true,
+            ts_replies_media_mode: 'media-only',
+            ts_replies_emoji_mode: 'limit',
             ts_replies_min_words: 3,
             ts_replies_highlight_op: true,
             ts_replies_show_filter_bar: true,
@@ -1594,7 +1594,8 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       await expect(page.locator('#groups-card')).toBeHidden();
       await expect(page.locator('#messages-dock')).toBeHidden();
 
-      // Open Shadow-DOM Options dialog under Truth Social's strict CSP and apply Catppuccin Mocha live.
+      // Open Shadow-DOM Options dialog under Truth Social's strict CSP: verify Content Shields UI
+      // renders live in Filtering, then apply Catppuccin Mocha live in Appearance.
       await page.evaluate(() =>
         (
           globalThis as unknown as { __openFeedSanityOptions: () => void }
@@ -1602,6 +1603,8 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       );
       const dialog = page.getByRole('dialog', { name: OPTIONS_TITLE });
       await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole('heading', { name: 'Content shields' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: /Anti-Spam/i })).toBeVisible();
       await dialog.getByRole('button', { name: 'Appearance' }).click();
       await dialog.getByRole('button', { name: /Catppuccin Mocha/i }).click();
 

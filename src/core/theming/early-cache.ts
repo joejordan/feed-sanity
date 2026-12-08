@@ -1,4 +1,9 @@
+import { OWN_ATTR } from '../surface';
+import { THEME_LAYER_ORDER } from './types';
+
 export const THEME_STYLE_ID = 'feed_sanity_user_theme';
+export const LAYER_ORDER_STYLE_ID = 'feed_sanity_layer_order';
+export const DARKREADER_LOCK_META_ID = 'feed_sanity_darkreader_lock';
 
 const EARLY_THEME_CACHE_PREFIX = '__fs_early_theme__:';
 const MAX_EARLY_CACHE_CHARS = 128_000;
@@ -34,6 +39,153 @@ export function writeEarlyThemeCss(cacheKey: string, css: string): void {
   }
 }
 
+function findStyleById(root: Document | ShadowRoot, id: string): HTMLStyleElement | null {
+  const existing = root.querySelector(`#${id}`);
+  return existing && existing.localName === 'style' ? (existing as HTMLStyleElement) : null;
+}
+
+function createStyleElement(doc: Document, id: string, css: string): HTMLStyleElement {
+  const style = doc.createElement('style');
+  style.id = id;
+  style.textContent = css;
+  return style;
+}
+
+function findDarkReaderLockMeta(doc: Document): HTMLMetaElement | null {
+  const existing = doc.querySelector(`#${DARKREADER_LOCK_META_ID}`);
+  return existing && existing.localName === 'meta' ? (existing as HTMLMetaElement) : null;
+}
+
+/**
+ * Ensures `<meta name="darkreader-lock">` is present in `doc` while a Feed Sanity
+ * color palette is active so third-party Dark Reader never double-inverts Feed Sanity's
+ * theme stylesheets or darkens accent CTAs/badges. Tagged with `OWN_ATTR` and removed
+ * cleanly whenever the palette is cleared or disposed.
+ */
+export function ensureDarkReaderLockMeta(
+  doc: Document = document,
+  tracked?: HTMLMetaElement,
+): HTMLMetaElement | null {
+  const target = doc.head ?? doc.documentElement;
+  if (!target) {
+    return null;
+  }
+  const existing = tracked?.isConnected ? tracked : findDarkReaderLockMeta(doc);
+  if (existing) {
+    if (doc.head && existing.parentElement !== doc.head) {
+      doc.head.append(existing);
+    }
+    return existing;
+  }
+  const meta = doc.createElement('meta');
+  meta.id = DARKREADER_LOCK_META_ID;
+  meta.name = 'darkreader-lock';
+  meta.setAttribute(OWN_ATTR, '1');
+  target.append(meta);
+  return meta;
+}
+
+/** Removes Feed Sanity's `<meta name="darkreader-lock">` from `doc` without touching host meta tags. */
+export function removeDarkReaderLockMeta(
+  doc: Document = document,
+  tracked?: HTMLMetaElement,
+): void {
+  const existing = tracked?.isConnected ? tracked : findDarkReaderLockMeta(doc);
+  existing?.remove();
+}
+
+function findShadowLayerAnchor(shadow: ShadowRoot): {
+  readonly firstHostStyle: Element | null;
+  readonly ownLayerStyle: HTMLStyleElement | null;
+} {
+  let firstHostStyle: Element | null = null;
+  let ownLayerStyle: HTMLStyleElement | null = null;
+  for (const child of shadow.children) {
+    const tag = child.localName;
+    if (tag === 'style' && child.id === LAYER_ORDER_STYLE_ID) {
+      ownLayerStyle = child as HTMLStyleElement;
+      continue;
+    }
+    if (
+      firstHostStyle ||
+      (tag !== 'style' &&
+        !(tag === 'link' && child.getAttribute('rel')?.toLowerCase() === 'stylesheet'))
+    ) {
+      continue;
+    }
+    if (child.id.startsWith('feed_sanity_')) {
+      continue;
+    }
+    firstHostStyle = child;
+  }
+  return { firstHostStyle, ownLayerStyle };
+}
+
+/**
+ * Ensures a minimal `@layer` declaration anchor precedes host stylesheets so
+ * Feed Sanity's cascade layers are always registered BEFORE any host `@layer`
+ * (e.g. Tailwind v4 `@layer utilities`). Because `!important` layer precedence
+ * runs earliest -> highest, this guarantees Feed Sanity `!important` theme rules
+ * deterministically beat host `@layer` `!important` utilities regardless of when
+ * external host stylesheets finish loading, while keeping `#feed_sanity_user_theme`
+ * at the end of `<head>` for normal unlayered user CSS.
+ *
+ * Inside open `ShadowRoot`s, inserts directly before the first non-own `<style>`
+ * or `<link rel="stylesheet">` child (never prepending before component markup
+ * when a shadow tree only uses `adoptedStyleSheets`, which CSSOM already orders
+ * after `<style>` elements) so `:first-child` and `shadowRoot.firstElementChild`
+ * stay intact.
+ */
+export function ensureLayerOrderStyle(
+  root: Document | ShadowRoot = document,
+  tracked?: HTMLStyleElement,
+): HTMLStyleElement | null {
+  const isDoc = root.nodeType === Node.DOCUMENT_NODE;
+  let owner: Document;
+  let existing: HTMLStyleElement | null;
+  let place: (style: HTMLStyleElement) => void;
+
+  if (isDoc) {
+    const doc = root as Document;
+    const target = doc.head ?? doc.documentElement;
+    if (!target) {
+      return null;
+    }
+    owner = doc;
+    existing = tracked?.isConnected ? tracked : findStyleById(doc, LAYER_ORDER_STYLE_ID);
+    place = (style) => {
+      if (style.parentNode !== target || target.firstElementChild !== style) {
+        target.prepend(style);
+      }
+    };
+  } else {
+    const shadow = root as ShadowRoot;
+    const { firstHostStyle, ownLayerStyle } = findShadowLayerAnchor(shadow);
+    existing = tracked?.isConnected ? tracked : ownLayerStyle;
+    if (!firstHostStyle) {
+      existing?.remove();
+      return null;
+    }
+    owner = shadow.ownerDocument ?? document;
+    place = (style) => {
+      if (style.nextElementSibling !== firstHostStyle) {
+        firstHostStyle.before(style);
+      }
+    };
+  }
+
+  if (existing) {
+    if (existing.textContent !== THEME_LAYER_ORDER) {
+      existing.textContent = THEME_LAYER_ORDER;
+    }
+    place(existing);
+    return existing;
+  }
+  const style = createStyleElement(owner, LAYER_ORDER_STYLE_ID, THEME_LAYER_ORDER);
+  place(style);
+  return style;
+}
+
 /**
  * Synchronously injects the cached host theme CSS into `doc` before async
  * storage resolves, preventing first-paint FOUC. `ThemeController` reconciles
@@ -47,28 +199,30 @@ export function applyEarlyThemeCss(
   if (!css) {
     return null;
   }
-  const existing = doc.querySelector(`#${THEME_STYLE_ID}`);
-  if (existing && existing.localName === 'style') {
+  ensureLayerOrderStyle(doc);
+  if (css.includes('color-scheme:')) {
+    ensureDarkReaderLockMeta(doc);
+  }
+  const existing = findStyleById(doc, THEME_STYLE_ID);
+  if (existing) {
     if (existing.textContent !== css) {
       existing.textContent = css;
     }
-    return existing as HTMLStyleElement;
+    return existing;
   }
   const target = doc.head ?? doc.documentElement;
   if (!target) {
     return null;
   }
-  const style = doc.createElement('style');
-  style.id = THEME_STYLE_ID;
-  style.textContent = css;
+  const style = createStyleElement(doc, THEME_STYLE_ID, css);
   target.append(style);
   return style;
 }
 
-/** Removes any synchronously injected early theme `<style>` from `doc`. */
+/** Removes any synchronously injected early theme `<style>` and lock `<meta>` from `doc`. */
 export function clearEarlyThemeStyle(doc: Document = document): void {
-  const existing = doc.querySelector(`#${THEME_STYLE_ID}`);
-  if (existing && existing.localName === 'style') {
-    existing.remove();
+  for (const id of [THEME_STYLE_ID, LAYER_ORDER_STYLE_ID]) {
+    findStyleById(doc, id)?.remove();
   }
+  removeDarkReaderLockMeta(doc);
 }

@@ -971,4 +971,65 @@ describe('core/theming/healer', () => {
     scope.dispose();
     env.dispose();
   });
+
+  it('heals tinted dark-slate surfaces above 0.045 chroma only when neutralMaxChroma is raised', () => {
+    const box = document.createElement('div');
+    box.style.backgroundColor = 'rgb(32, 28, 60)'; // #201c3c, C ≈ 0.059
+    box.textContent = 'Banner';
+    document.body.append(box);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const defaultHealer = createThemeHealer(env, scope);
+    defaultHealer.setPalette(warmPaper, 'dark');
+    defaultHealer.healNow();
+    expect(box.getAttribute(HEAL_BG_ATTR)).toBeNull();
+    defaultHealer.dispose();
+
+    const tintedHealer = createThemeHealer(env, scope, { neutralMaxChroma: 0.065 });
+    tintedHealer.setPalette(warmPaper, 'dark');
+    tintedHealer.healNow();
+    expect(box.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    tintedHealer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
+
+  it('preserves soft Unicode block loading skeletons instead of forcing dark text ink, and heals leaked opposite-polarity block skeletons to soft skeleton tone', () => {
+    document.body.style.backgroundColor = warmPaper.background;
+
+    const softSkeleton = document.createElement('span');
+    softSkeleton.style.color = warmPaper.surfaceAlt;
+    softSkeleton.textContent = '████████████ ████████';
+
+    const darkLeakedSkeleton = document.createElement('span');
+    darkLeakedSkeleton.style.color = 'rgb(32, 28, 60)';
+    darkLeakedSkeleton.textContent = '████████████████';
+
+    const tintedDarkSkeleton = document.createElement('span');
+    tintedDarkSkeleton.style.color = 'rgb(24, 56, 36)'; // dark forest green (high chroma)
+    tintedDarkSkeleton.textContent = '██████████';
+
+    const realProseWithBlock = document.createElement('span');
+    realProseWithBlock.style.color = warmPaper.surfaceAlt;
+    realProseWithBlock.textContent = 'Loading ████ 80%';
+
+    document.body.append(softSkeleton, darkLeakedSkeleton, tintedDarkSkeleton, realProseWithBlock);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope, { neutralMaxChroma: 0.065 });
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+
+    expect(softSkeleton.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+    expect(darkLeakedSkeleton.getAttribute(HEAL_FG_ATTR)).toBe('skeleton');
+    expect(tintedDarkSkeleton.getAttribute(HEAL_FG_ATTR)).toBe('skeleton');
+    expect(realProseWithBlock.getAttribute(HEAL_FG_ATTR)).toBe('text');
+
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
 });

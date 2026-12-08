@@ -47,6 +47,26 @@ describe('core/theming/color', () => {
     // Tailwind v4 oklch() box-shadow tokens must be detected and remapped.
     expect(hasChromaticShadowColor('0 0 0 2px oklch(0.637 0.237 25.331)')).toBe(true);
     expect(remapBoxShadow('0 0 0 1px oklch(0.95 0 0 / 0.2)', 'dark', [], warmPaper)).not.toBeNull();
+    // Tailwind v4 / LightningCSS oklab() colors (fraction, percentage lightness, compact slash alpha)
+    const darkIndigoSlate = parseCssColor('oklab(0.13814 0.0132242 -0.0458318 / 0.9)');
+    expect(darkIndigoSlate).not.toBeNull();
+    expect(darkIndigoSlate!.r).toBeLessThan(15);
+    expect(darkIndigoSlate!.b).toBeGreaterThan(20);
+    expect(darkIndigoSlate!.a).toBeCloseTo(0.9, 3);
+    const pctOklab = parseCssColor('oklab(19.8526% .0159222 -.0575102/.5)');
+    expect(pctOklab).not.toBeNull();
+    expect(pctOklab!.a).toBeCloseTo(0.5, 3);
+    expect(parseCssColor('oklab(100% 0 0)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseCssColor('oklab(0 0 0)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    // Browser float32 scientific-notation residuals and extreme finite overflow guard.
+    const sciOklab = parseCssColor('oklab(0.599879 2.98023e-8 -2.98023e-8 / 0.9)');
+    expect(sciOklab).not.toBeNull();
+    expect(sciOklab!.a).toBeCloseTo(0.9, 3);
+    expect(Math.abs(sciOklab!.r - sciOklab!.g)).toBeLessThanOrEqual(2);
+    expect(parseCssColor('oklab(0.5 1e105 -1e105)')).toBeNull();
+    expect(
+      remapBoxShadow('0 0 0 1px oklab(0.249 0.017 -0.057)', 'dark', [], warmPaper, 0.065),
+    ).not.toBeNull();
   });
 
   it('distinguishes neutral UI chrome (including X Dim slate) from chromatic status/brand hues', () => {

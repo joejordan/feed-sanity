@@ -42,7 +42,9 @@ import {
   applyEarlyThemeCss,
   clearEarlyThemeStyle,
   createThemeLibrary,
+  DARKREADER_LOCK_META_ID,
   HEALER_STYLE_ID,
+  LAYER_ORDER_STYLE_ID,
   resolveTheme,
   THEME_GLOBAL_REV_KEY,
   THEME_LIBRARY_KEY,
@@ -64,6 +66,8 @@ const localReplaceEvents = new WeakSet<Event>();
 
 const LEGACY_STYLE_SELECTOR = [
   '#feed_sanity_options',
+  `#${LAYER_ORDER_STYLE_ID}`,
+  `#${DARKREADER_LOCK_META_ID}`,
   `#${THEME_STYLE_ID}`,
   '#feed_sanity_adaptive_theme',
   `#${HEALER_STYLE_ID}`,

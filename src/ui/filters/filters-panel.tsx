@@ -7,14 +7,19 @@
 // dialog saves work in progress; Cancel restores the list as it was.
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import type { ContentShieldTracker } from '../../core/content-signals';
 import type { FilterHitTracker } from '../../core/filter-hits';
 import type { Filter } from '../../core/filter-types';
 import type { SavedData } from '../../core/saved';
-import type { OptionsPanel, PanelProps } from '../options-dialog/panel';
+import type { ContentShieldsConfig } from '../../features/shared/content-shields';
+import type { OptionsPanel, PanelProps, PanelSearchItem } from '../options-dialog/panel';
 import type { FilterSchema } from './schema';
+import { getContentShieldTracker } from '../../core/content-signals';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { newFilterId, savedFilters, withUniqueIds } from '../../core/filter-types';
 import { definePanel } from '../options-dialog/panel';
+import { ContentShields } from './content-shields';
+import contentShieldsCss from './content-shields.css?inline';
 import { FilterEditor } from './filter-editor';
 import css from './filters-panel.css?inline';
 import { pillClassFor } from './grouped-select';
@@ -63,9 +68,11 @@ type ListToast =
 export interface SiteFiltersPanelProps extends PanelProps<Filter[]> {
   readonly schema: FilterSchema;
   readonly hitTracker?: FilterHitTracker | undefined;
+  readonly shields?: ContentShieldsConfig | undefined;
+  readonly shieldTracker?: ContentShieldTracker | undefined;
 }
 
-const NOOP_SUBSCRIBE = () => () => undefined;
+const NOOP = () => undefined;
 
 /** The jump-to id of a filter's list card. */
 const jumpIdOf = (filter: Filter) => `filter:${filter.id}`;
@@ -74,8 +81,12 @@ const jumpIdOf = (filter: Filter) => `filter:${filter.id}`;
 export function SiteFiltersPanel({
   value: filters,
   onChange,
+  options,
+  notify,
   schema,
   hitTracker,
+  shields,
+  shieldTracker,
 }: SiteFiltersPanelProps) {
   const [session, setSession] = useState<EditorSession>();
   const [query, setQuery] = useState('');
@@ -83,7 +94,7 @@ export function SiteFiltersPanel({
   const [showRecipes, setShowRecipes] = useState(false);
   const [toast, setToast] = useState<ListToast>();
   const subscribeHits = useCallback(
-    (listener: () => void) => (hitTracker ? hitTracker.onChange(listener) : NOOP_SUBSCRIBE()),
+    (listener: () => void) => (hitTracker ? hitTracker.onChange(listener) : NOOP),
     [hitTracker],
   );
   const getHitsSnapshot = useCallback(() => hitTracker?.version() ?? 0, [hitTracker]);
@@ -298,6 +309,15 @@ export function SiteFiltersPanel({
 
   return (
     <section className="fr-root">
+      {shields && options && (
+        <ContentShields
+          config={shields}
+          options={options}
+          shieldTracker={shieldTracker}
+          notify={notify}
+        />
+      )}
+
       <div className="fr-header">
         <div className="fr-heading-group">
           <h3 className="fr-subheading">Custom filters</h3>
@@ -332,8 +352,9 @@ export function SiteFiltersPanel({
       </div>
 
       <p className="fr-intro">
-        Every {schema.itemSingular} on {schema.siteName} goes through these filters from top to
-        bottom. Filters can hide, keep, highlight or restyle {schema.itemPlural}.
+        {shields
+          ? `Need exceptions or custom rules? Every ${schema.itemSingular} on ${schema.siteName} runs through these rules from top to bottom — Keep rules always override the shields above.`
+          : `Every ${schema.itemSingular} on ${schema.siteName} goes through these filters from top to bottom. Filters can hide, keep, highlight or restyle ${schema.itemPlural}.`}
       </p>
 
       <QuickHideBar schema={schema} onQuickHide={handleQuickHide} />
@@ -524,17 +545,81 @@ export function SiteFiltersPanel({
   );
 }
 
+function shieldSearchItemsFor(shields: ContentShieldsConfig): readonly PanelSearchItem[] {
+  const scopeNames = shields.scopes.map((s) => s.label.toLowerCase());
+  return [
+    {
+      id: 'shield:presets',
+      title: 'Content shield presets (Clean, Anti-Spam, Text-First)',
+      description: `Apply a one-click filter preset on ${shields.siteName}.`,
+      keywords: ['preset', 'clean', 'anti-spam', 'text-first', 'shield', ...scopeNames],
+    },
+    {
+      id: 'shield:media',
+      title: 'Photos & Videos filter',
+      description: 'Allow media, hide media-only items, or hide all photos and videos.',
+      keywords: ['photo', 'photos', 'image', 'images', 'video', 'videos', 'media', 'meme'],
+    },
+    {
+      id: 'shield:links',
+      title: 'Links filter (external or internal)',
+      description: 'Hide items containing external links or any internal/external link.',
+      keywords: ['link', 'links', 'url', 'external', 'internal', 'card', 'preview'],
+    },
+    {
+      id: 'shield:tag-only',
+      title: 'Hide tag-only posts & replies',
+      description: 'Hide items containing only #hashtags or @mentions with zero written words.',
+      keywords: ['tag', 'tags', 'hashtag', 'hashtags', 'mention', 'tag-only', 'spam'],
+    },
+    {
+      id: 'shield:mentions',
+      title: 'Block @mention spam',
+      description: 'Hide items tagging more than your chosen number of @accounts.',
+      keywords: ['mention', 'mentions', 'at', 'spam', 'spammer', 'limit', 'max'],
+    },
+    {
+      id: 'shield:emojis',
+      title: 'Emoji filter',
+      description: 'Hide emoji-only items or cap how many emojis an item may include.',
+      keywords: ['emoji', 'emojis', 'emoji-only', 'spam', 'limit'],
+    },
+    {
+      id: 'shield:min-words',
+      title: 'Minimum written words',
+      description: 'Hide short filler items below a minimum written word count.',
+      keywords: ['words', 'short', 'length', 'filler', 'minimum'],
+    },
+    ...(shields.scopes.some((s) => Boolean(s.keys.keywords))
+      ? [
+          {
+            id: 'shield:keywords',
+            title: 'Muted words',
+            description: `Hide ${shields.siteName} items containing any word or phrase in your blocklist.`,
+            keywords: ['mute', 'muted', 'words', 'keywords', 'blocklist', 'phrase', ...scopeNames],
+          },
+        ]
+      : []),
+  ];
+}
+
 /** Creates an Options dialog Filtering panel configured for any site's `FilterSchema`. */
 export function createFiltersPanel(
   data: SavedData,
   schema: FilterSchema,
-  options: { readonly section?: string } = {},
+  options: {
+    readonly section?: string;
+    readonly shields?: ContentShieldsConfig;
+  } = {},
 ): OptionsPanel {
   const saved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
+  const { shields } = options;
+  const shieldTracker = shields ? getContentShieldTracker(data) : undefined;
+  const shieldSearchItems = shields ? shieldSearchItemsFor(shields) : [];
   return definePanel<Filter[]>({
     section: options.section ?? 'Filtering',
-    css,
+    css: shields ? `${contentShieldsCss}\n${css}` : css,
     instant: true,
     ready: saved.ready,
     read: () => saved.get(),
@@ -545,6 +630,7 @@ export function createFiltersPanel(
       return enabledCount > 0 ? String(enabledCount) : null;
     },
     searchItems: () => [
+      ...shieldSearchItems,
       {
         id: 'create-filter',
         title: 'Create a filter',
@@ -563,6 +649,14 @@ export function createFiltersPanel(
       }),
     ],
     problem: (filters) => filtersProblem(filters, schema),
-    Panel: (props) => <SiteFiltersPanel {...props} schema={schema} hitTracker={hitTracker} />,
+    Panel: (props) => (
+      <SiteFiltersPanel
+        {...props}
+        schema={schema}
+        hitTracker={hitTracker}
+        shields={shields}
+        shieldTracker={shieldTracker}
+      />
+    ),
   });
 }

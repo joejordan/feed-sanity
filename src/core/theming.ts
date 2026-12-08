@@ -195,6 +195,8 @@ export {
 export {
   applyEarlyThemeCss,
   clearEarlyThemeStyle,
+  DARKREADER_LOCK_META_ID,
+  LAYER_ORDER_STYLE_ID,
   readEarlyThemeCss,
   THEME_STYLE_ID,
   writeEarlyThemeCss,

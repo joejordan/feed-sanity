@@ -37,8 +37,9 @@ export const TS_AD_ITEM_SELECTOR = `[data-testid="virtuoso-item-list"] > [data-i
 /** Top banner GPT slot (outside virtuoso lists). */
 export const TS_TOP_BANNER_AD_SELECTOR = '[data-testid="top-banner-ad"]';
 
-/** Logged-out full-screen interstitial ad modal. */
-export const TS_INTERSTITIAL_AD_SELECTOR = '[data-testid="modal"]:has([data-testid="gpt-slot"])';
+/** Logged-out full-screen interstitial ad modal (excludes Watch viewer and content/thread modals that embed in-feed GPT ad slots). */
+export const TS_INTERSTITIAL_AD_SELECTOR =
+  '[data-testid="modal"]:has([data-testid="gpt-slot"]):not(:has([data-testid="video-container"], video, [data-testid="status"], [data-testid="thread-container"]))';
 
 /** Locator for tracking ad-only items in Virtuoso lists for Stats for Nerds and badge counts. */
 export const TS_AD_SLOT: LocatorSpec = {

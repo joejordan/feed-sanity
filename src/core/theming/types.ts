@@ -331,6 +331,12 @@ export interface AdaptiveThemeMappingOptions {
   readonly brandColors?: readonly string[];
   /** Selectors whose subtrees represent media/photos and must never be recolored. */
   readonly mediaPreserveSelectors?: readonly string[];
+  /**
+   * Optional OKLCH chroma ceiling for classifying tinted host surface grays as neutral
+   * (defaults to `0.045`). Raise modestly (e.g. `0.065`) only for sites whose dark-mode
+   * grays carry an intentional slate/indigo tint above `0.045`.
+   */
+  readonly neutralMaxChroma?: number;
 }
 
 export interface ExtraCssContext {

@@ -1,4 +1,6 @@
-// Filter editor vocabulary for Truth Social timeline posts (replies have dedicated controls in Comments).
+// Filter editor vocabulary for Truth Social timeline posts.
+// Common spam/media/link/tag shields live in the unified Content Shields panel
+// above Custom Filters; recipes here focus on surgical exceptions and styling.
 
 import type { FilterSchema } from '../../ui/filters/schema';
 import { newAction, newCondition, newFilter } from '../../core/filter-types';
@@ -84,7 +86,31 @@ export const TRUTHSOCIAL_FILTER_SCHEMA: FilterSchema = {
       list: true,
       group: 'Post metadata',
       placeholder:
-        'post, group, retruth, quote, poll, image, video, image-only, emoji-only, text-only, verified, premium',
+        'post, group, retruth, quote, poll, media, image, video, media-only, tag-only, external-link, internal-link, emoji-only, text-only, verified, premium',
+    },
+    {
+      value: 'mention_count',
+      label: '@mention count',
+      kind: 'number',
+      group: 'Spam & media counts',
+    },
+    {
+      value: 'hashtag_count',
+      label: 'Hashtag count',
+      kind: 'number',
+      group: 'Spam & media counts',
+    },
+    {
+      value: 'external_link_count',
+      label: 'External link count',
+      kind: 'number',
+      group: 'Spam & media counts',
+    },
+    {
+      value: 'internal_link_count',
+      label: 'Internal link count',
+      kind: 'number',
+      group: 'Spam & media counts',
     },
     {
       value: 'emoji_count',
@@ -128,41 +154,33 @@ export const TRUTHSOCIAL_FILTER_SCHEMA: FilterSchema = {
   actions: standardFilterActions('post'),
   recipes: [
     {
-      id: 'ts-hide-image-only',
-      title: 'Hide image-only posts',
-      description: 'Collapse posts that contain only an image with no written text.',
-      badge: 'Hide',
-      tone: 'hide',
+      id: 'ts-keep-author',
+      title: 'Always keep a favorite author',
+      description:
+        'Overrides built-in Content Shields so posts from this account are never hidden.',
+      badge: 'Keep',
+      tone: 'keep',
       create: () =>
         newFilter({
-          name: 'Hide image-only posts',
-          conditions: [{ ...newCondition('type'), values: ['image-only'] }],
-          actions: [{ ...newAction('hide'), note: false }],
+          name: 'Keep favorite author',
+          stopAfter: true,
+          conditions: [newCondition('author')],
+          actions: [newAction('keep')],
         }),
     },
     {
-      id: 'ts-hide-emoji-spam',
-      title: 'Hide emoji-heavy posts (5+ emojis)',
-      description: 'Filter out posts stuffed with 5 or more Unicode emojis.',
+      id: 'ts-hide-unverified-links',
+      title: 'Hide external links from unverified accounts',
+      description: 'Allow links from verified accounts while hiding external links from others.',
       badge: 'Hide',
       tone: 'hide',
       create: () =>
         newFilter({
-          name: 'Hide 5+ emoji posts',
-          conditions: [{ kind: 'number', part: 'emoji_count', test: 'gte', value: 5 }],
-          actions: [{ ...newAction('hide'), note: false }],
-        }),
-    },
-    {
-      id: 'ts-hide-short-posts',
-      title: 'Hide low-effort short posts (< 3 words)',
-      description: 'Surface substantive written posts by hiding posts under 3 written words.',
-      badge: 'Hide',
-      tone: 'hide',
-      create: () =>
-        newFilter({
-          name: 'Hide posts under 3 words',
-          conditions: [{ kind: 'number', part: 'word_count', test: 'lt', value: 3 }],
+          name: 'Hide unverified external links',
+          conditions: [
+            { kind: 'number', part: 'external_link_count', test: 'gte', value: 1 },
+            { ...newCondition('type'), test: 'is', values: ['verified'], negate: true },
+          ],
           actions: [{ ...newAction('hide'), note: false }],
         }),
     },
@@ -206,17 +224,16 @@ export const TRUTHSOCIAL_FILTER_SCHEMA: FilterSchema = {
         }),
     },
     {
-      id: 'ts-keep-author',
-      title: 'Always keep a favorite author',
-      description: 'Prevent later hide rules from hiding posts from someone you follow closely.',
-      badge: 'Keep',
-      tone: 'keep',
+      id: 'ts-highlight-video',
+      title: 'Highlight posts with videos',
+      description: 'Give video posts an accent border so clips stand out while scrolling.',
+      badge: 'Style',
+      tone: 'style',
       create: () =>
         newFilter({
-          name: 'Keep favorite author',
-          stopAfter: true,
-          conditions: [newCondition('author')],
-          actions: [newAction('keep')],
+          name: 'Video post',
+          conditions: [{ ...newCondition('type'), values: ['video'] }],
+          actions: [{ ...newAction('style'), css: HIGHLIGHT_CSS.accent }],
         }),
     },
   ],
@@ -226,10 +243,14 @@ export const TRUTHSOCIAL_FILTER_SCHEMA: FilterSchema = {
     hashtags: 'Energy, Grid',
     link_urls: 'https://example.org/reports/grid-2026',
     link_card: '2026 Regional Energy Grid Report',
-    type: 'post, link-card, text-only, verified',
+    type: 'post, link-card, external-link, text-only, verified',
     likes: '1640',
     retruths: '412',
     replies: '89',
+    mention_count: '0',
+    hashtag_count: '2',
+    external_link_count: '1',
+    internal_link_count: '0',
     emoji_count: '0',
     media_count: '0',
     word_count: '11',

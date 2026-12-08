@@ -15,6 +15,7 @@ import { testFilterAgainstSample } from '../../ui/filters/tester';
 import { createTruthSocialPage } from './feature';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from './filter-schema';
 import { truthSocialFeatures, truthSocialSite } from './index';
+import { TS_INTERSTITIAL_AD_SELECTOR } from './selectors';
 import { buildTruthSocialStatus } from './statuses';
 import { truthSocialThemeMapping } from './theme-mapping';
 import { readTruthSocialVideoSources } from './videos';
@@ -352,28 +353,147 @@ describe('truthSocialSite adapter', () => {
     );
     expect(imageOnly.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
-    // Enable image-only post filter: hides imageOnly, keeps imageWithText and cleanTextQuotingImage.
-    session.options.set('ts_posts_hide_image_only', true);
+    // Enable media-only post filter: hides imageOnly, keeps imageWithText and cleanTextQuotingImage.
+    session.options.set('ts_posts_media_mode', 'media-only');
     expect(imageOnly.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(imageWithText.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(cleanTextQuotingImage.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
-    // Enable hide-all-images filter: hides imageWithText too, still keeps cleanTextQuotingImage.
-    session.options.set('ts_posts_hide_with_images', true);
+    // Enable hide-all-media filter: hides imageWithText too, still keeps cleanTextQuotingImage.
+    session.options.set('ts_posts_media_mode', 'all');
     expect(imageWithText.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(cleanTextQuotingImage.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
-    // Enable emoji-only and emoji-spam (> 3) filters: hides emojiOnly and emojiSpam,
+    // Enable emoji-only and then emoji-limit (> 3) filters: hides emojiOnly and emojiSpam,
     // while ignoring the 6 emojis inside cleanTextQuotingImage's author display name!
-    session.options.set('ts_posts_hide_emoji_only', true);
-    session.options.set('ts_posts_hide_emoji_spam', true);
+    session.options.set('ts_posts_emoji_mode', 'emoji-only');
     expect(emojiOnly.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(emojiSpam.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    session.options.set('ts_posts_emoji_mode', 'limit');
     expect(emojiSpam.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(cleanTextQuotingImage.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
     // Raising threshold to 4 reveals emojiSpam (which has exactly 4 emojis).
     session.options.set('ts_posts_emoji_spam_max', 4);
     expect(emojiSpam.hasAttribute(HIDDEN_ATTR)).toBe(false);
+  });
+
+  it('filters video media, external vs internal links, tag-only posts, @mention spam, and respects Keep custom rules', async () => {
+    const { list } = mountShell('/');
+    const videoOnly = buildStatusItem({
+      index: 0,
+      id: '150',
+      author: 'clipper',
+      bodyHtml: '',
+      hasVideo: true,
+    });
+    const videoWithText = buildStatusItem({
+      index: 1,
+      id: '151',
+      author: 'reporter',
+      bodyHtml: 'Watch the full town hall briefing below.',
+      hasVideo: true,
+    });
+    const externalLinkPost = buildStatusItem({
+      index: 2,
+      id: '152',
+      author: 'linker',
+      bodyHtml:
+        'Full writeup at <a href="https://example.org/report">example.org/report</a> today.',
+    });
+    const internalLinkPost = buildStatusItem({
+      index: 3,
+      id: '153',
+      author: 'crossposter',
+      bodyHtml:
+        'See the earlier thread <a href="https://truthsocial.com/@alice/posts/10">here</a>.',
+    });
+    const tagOnlyPost = buildStatusItem({
+      index: 4,
+      id: '154',
+      author: 'tagger',
+      bodyHtml:
+        '<a class="hashtag" href="/tags/news">#news</a> <a class="mention" href="/@bob">@bob</a> 🔥',
+    });
+    const mentionSpamPost = buildStatusItem({
+      index: 5,
+      id: '155',
+      author: 'spammer',
+      bodyHtml:
+        'Check this out <a class="mention" href="/@a">@a</a> <a class="mention" href="/@b">@b</a> <a class="mention" href="/@c">@c</a> <a class="mention" href="/@d">@d</a> <a class="mention" href="/@e">@e</a>',
+    });
+    const vipVideoOnly = buildStatusItem({
+      index: 6,
+      id: '156',
+      author: 'vip_friend',
+      bodyHtml: '',
+      hasVideo: true,
+    });
+
+    list.append(
+      videoOnly,
+      videoWithText,
+      externalLinkPost,
+      internalLinkPost,
+      tagOnlyPost,
+      mentionSpamPost,
+      vipVideoOnly,
+    );
+
+    const session = await bootTruthSocial({
+      [`v2/truthsocial/test/${CUSTOM_FILTERS_KEY}`]: [
+        newFilter({
+          name: 'Keep VIP',
+          conditions: [{ ...newCondition('author'), values: ['vip_friend'] }],
+          actions: [newAction('keep')],
+          stopAfter: true,
+        }),
+      ],
+    });
+    cleanups.push(session.dispose);
+
+    // Media filter covers videos too (media-only hides videoOnly, keeps videoWithText; Keep overrides for VIP)
+    session.options.set('ts_posts_media_mode', 'media-only');
+    expect(videoOnly.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(videoWithText.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(vipVideoOnly.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    session.options.set('ts_posts_media_mode', 'all');
+    expect(videoWithText.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(vipVideoOnly.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // Link filter distinguishes external vs internal links
+    session.options.set('ts_posts_link_mode', 'external');
+    expect(externalLinkPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(internalLinkPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    session.options.set('ts_posts_link_mode', 'all');
+    expect(internalLinkPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+
+    // Tag-only and @mention spam (> 4 distinct accounts)
+    session.options.set('ts_posts_hide_tag_only', true);
+    session.options.set('ts_posts_limit_mentions', true);
+    session.options.set('ts_posts_max_mentions', 4);
+    expect(tagOnlyPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(mentionSpamPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+
+    // Raising max mentions to 5 reveals mentionSpamPost (exactly 5 distinct @mentions)
+    session.options.set('ts_posts_max_mentions', 5);
+    expect(mentionSpamPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // Verify new FilterSchema fields on extracted status
+    const extracted = buildTruthSocialStatus(mentionSpamPost);
+    expect(extracted?.readFields().get('mention_count')).toBe('5');
+    const extractedTag = buildTruthSocialStatus(tagOnlyPost);
+    expect(extractedTag?.readFields().get('type')).toContain('tag-only');
+    expect(extractedTag?.readFields().get('hashtag_count')).toBe('1');
+    const extractedExt = buildTruthSocialStatus(externalLinkPost);
+    expect(extractedExt?.readFields().get('external_link_count')).toBe('1');
+    expect(extractedExt?.readFields().get('type')).toContain('external-link');
+    const extractedInt = buildTruthSocialStatus(internalLinkPost);
+    expect(extractedInt?.readFields().get('internal_link_count')).toBe('1');
+    expect(extractedInt?.readFields().get('type')).toContain('internal-link');
   });
 
   it('supports custom Filter Rules with numeric counts, age, and in-item reveal notes preserving Virtuoso children', async () => {
@@ -506,16 +626,15 @@ describe('truthSocialSite adapter', () => {
     const session = await bootTruthSocial();
     cleanups.push(session.dispose);
 
-    session.options.set('ts_replies_hide_image_only', true);
-    session.options.set('ts_replies_hide_emoji_only', true);
-    session.options.set('ts_replies_hide_emoji_spam', true);
+    session.options.set('ts_replies_media_mode', 'media-only');
+    session.options.set('ts_replies_emoji_mode', 'limit');
     session.options.set('ts_replies_min_words', 3);
     session.options.set('ts_replies_highlight_op', true);
     session.options.set('ts_replies_default_sort', 'newest');
 
     // Focal post at index 0 is never touched by filters.
     expect(focalPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
-    // Meme reply (only @mention + image), emoji-only, emoji-spam (>3), and 1-word "THIS!" are collapsed.
+    // Meme reply (only @mention + image), emoji-only (0 words < 3), emoji-spam (>3), and 1-word "THIS!" are collapsed.
     expect(memeReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(emojiOnlyReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(emojiSpamReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
@@ -539,14 +658,62 @@ describe('truthSocialSite adapter', () => {
     expect(memeReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(emojiSpamReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
-    // Clicking "Text only" pill enables ts_replies_hide_with_images and hides imageWithCommentReply too.
+    // Clicking "Text only" pill sets ts_replies_media_mode = 'all' and hides imageWithCommentReply too.
     const textOnlyBtn = Array.from(bar?.querySelectorAll('button') ?? []).find(
       (b) => b.textContent === 'Text only',
     );
     textOnlyBtn?.click();
-    expect(session.options.get('ts_replies_hide_with_images')).toBe(true);
+    expect(session.options.get('ts_replies_media_mode')).toBe('all');
     expect(imageWithCommentReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     expect(opReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+  });
+
+  it('mirrors Feed Posts shields into Replies when ts_replies_match_posts is enabled and detaches cleanly on thread-bar click', async () => {
+    const { main, list } = mountShell('/@original_op/posts/9100');
+    const focalPost = buildStatusItem({
+      index: 0,
+      id: '9100',
+      author: 'original_op',
+      bodyHtml: 'Focal post text.',
+    });
+    const tagOnlyReply = buildStatusItem({
+      index: 1,
+      id: '9101',
+      author: 'bot1',
+      bodyHtml: '<a class="hashtag" href="/tags/promo">#promo</a>',
+      isReply: true,
+    });
+    const linkReply = buildStatusItem({
+      index: 2,
+      id: '9102',
+      author: 'bot2',
+      bodyHtml: 'Click <a href="https://spam.example.com">here</a> for deals.',
+      isReply: true,
+    });
+    list.append(focalPost, tagOnlyReply, linkReply);
+
+    const session = await bootTruthSocial();
+    cleanups.push(session.dispose);
+
+    session.options.set('ts_posts_hide_tag_only', true);
+    session.options.set('ts_replies_match_posts', true);
+
+    expect(tagOnlyReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(linkReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // Clicking "No links" on the inline thread bar detaches from match-posts and hides linkReply while preserving tag-only!
+    const bar = main.querySelector<HTMLElement>('.fs-ts-reply-bar');
+    const noLinksBtn = Array.from(bar?.querySelectorAll('button') ?? []).find(
+      (b) => b.textContent === 'No links',
+    );
+    noLinksBtn?.click();
+    await vi.waitFor(() => {
+      expect(session.options.get('ts_replies_match_posts')).toBe(false);
+      expect(session.options.get('ts_replies_link_mode')).toBe('all');
+      expect(session.options.get('ts_replies_hide_tag_only')).toBe(true);
+    });
+    expect(linkReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(tagOnlyReply.getAttribute(HIDDEN_ATTR)).toBe('collapse');
   });
 
   it('re-evaluates Virtuoso-recycled items when React swaps [data-id] and content in place', async () => {
@@ -560,7 +727,7 @@ describe('truthSocialSite adapter', () => {
 
     const session = await bootTruthSocial();
     cleanups.push(session.dispose);
-    session.options.set('ts_posts_hide_emoji_spam', true);
+    session.options.set('ts_posts_emoji_mode', 'limit');
 
     expect(recycled.hasAttribute(HIDDEN_ATTR)).toBe(false);
 
@@ -720,15 +887,126 @@ describe('truthSocialSite adapter', () => {
     expect(keptBoost.hasAttribute(HIDDEN_ATTR)).toBe(false);
   });
 
-  it('compiles polarity-aware shadcn, Tailwind v4 gray ladder, and em-emoji-picker theme CSS', () => {
-    const resolved = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'))!;
-    const css = compileHostThemeCss(resolved, truthSocialThemeMapping);
-    expect(css).toContain('--background:');
-    expect(css).toContain('--primary:');
-    expect(css).toContain('html.dark');
-    expect(css).toContain('html:not(.dark)');
-    expect(css).toContain('em-emoji-picker');
-    expect(css).toContain('--rgb-background:');
+  it('compiles polarity-aware shadcn, Tailwind v4 gray ladder, zero-flash utilities, CTAs, and em-emoji-picker theme CSS', () => {
+    const darkResolved = resolveTheme(
+      applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'),
+    )!;
+    const darkCss = compileHostThemeCss(darkResolved, truthSocialThemeMapping);
+    expect(darkCss).toContain('--background:');
+    expect(darkCss).toContain('--primary:');
+    expect(darkCss).toContain('html.dark');
+    expect(darkCss).toContain('html:not(.dark)');
+    expect(darkCss).toContain('html:not(.dark) img[alt="Logo"][src^="data:image/svg+xml"]');
+    expect(darkCss).toContain('[data-testid="dropdown-menu"]');
+    expect(darkCss).toContain('button[data-testid="button"].bg-secondary-500');
+    expect(darkCss).toContain('em-emoji-picker');
+    expect(darkCss).toContain('--rgb-background:');
+
+    const lightResolved = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'))!;
+    const lightCss = compileHostThemeCss(lightResolved, truthSocialThemeMapping);
+    expect(lightCss).toContain('html.dark img[alt="Logo"][src^="data:image/svg+xml"]');
+    expect(lightCss).toContain(
+      ':where(html.dark) :is(.dark\\:bg-gray-900, .dark\\:bg-gray-900\\!)',
+    );
+    expect(lightCss).toContain(':where(html.dark) .dark\\:bg-gray-900\\/90');
+    expect(lightCss).toContain(':where(html.dark) .dark\\:via-gray-900');
+    expect(lightCss).toContain('span.bg-secondary-500');
+
+    expect(truthSocialThemeMapping.adaptive?.neutralMaxChroma).toBe(0.065);
+    expect(truthSocialThemeMapping.surfaces?.overlayScopes).toContain(
+      '[data-testid="modal-component"]',
+    );
+    expect(truthSocialThemeMapping.surfaces?.popups).not.toContain(
+      '[data-testid="modal-component"]',
+    );
+    expect(truthSocialThemeMapping.surfaces?.popups).not.toContain('[role="dialog"]');
+    const modalCardSelector =
+      '[data-testid="modal-component"] > div.rounded-2xl:not(:has([data-testid="video-container"]))';
+    expect(truthSocialThemeMapping.surfaces?.popups).toContain(modalCardSelector);
+    expect(truthSocialThemeMapping.surfaces?.popups).toContain('[data-testid="dropdown-menu"]');
+    expect(truthSocialThemeMapping.surfaces?.searchContainers).toContain(
+      'form > div.rounded-2xl:has(textarea)',
+    );
+    expect(truthSocialThemeMapping.surfaces?.primaryCtas).toContain(
+      'button[data-testid="button"].bg-secondary-500',
+    );
+    expect(lightCss).toContain('.animate-pulse.dark\\:text-gray-800\\!');
+    expect(lightCss).toContain(
+      '[data-testid="spinner"] .animate-spinner:not(.after\\:bg-white)::after',
+    );
+    expect(lightCss).toContain('textarea:not([data-feed-sanity], .bg-transparent)');
+    expect(lightCss).toContain('form > div.rounded-2xl textarea');
+    expect(lightCss).toContain('button[title="Close"]');
+    expect(lightCss).not.toMatch(
+      /\[data-testid="modal-component"\](?:\s*,|\s*\{)[^{}]*\{[^}]*background-color:/,
+    );
+    expect(lightCss).not.toMatch(/\[data-testid="modal-component"\]\s*\{[^}]*background-color:/);
+
+    // Verify modal-card selector matches regular dialog cards while excluding the full-viewport
+    // overlay wrapper and Watch video theater modals.
+    const modalComp = document.createElement('div');
+    modalComp.setAttribute('data-testid', 'modal-component');
+    const dialogCard = document.createElement('div');
+    dialogCard.className = 'rounded-2xl';
+    modalComp.append(dialogCard);
+    expect(modalComp.matches(modalCardSelector)).toBe(false);
+    expect(dialogCard.matches(modalCardSelector)).toBe(true);
+    const watchVideo = document.createElement('div');
+    watchVideo.setAttribute('data-testid', 'video-container');
+    dialogCard.append(watchVideo);
+    expect(dialogCard.matches(modalCardSelector)).toBe(false);
     expect(truthSocialSite.id).toBe('truthsocial');
+  });
+
+  it('hides logged-out interstitial ad modals while keeping Watch video modals containing in-thread GPT slots visible', async () => {
+    mountShell('/?watch=true');
+
+    // 1. Watch modal with video + thread container + in-thread Virtuoso GPT ad slot.
+    const watchModal = document.createElement('div');
+    watchModal.setAttribute('data-testid', 'modal');
+    const watchClose = vi.fn();
+    const watchCloseBtn = document.createElement('button');
+    watchCloseBtn.setAttribute('data-testid', 'close-modal');
+    watchCloseBtn.addEventListener('click', watchClose);
+    const videoContainer = document.createElement('div');
+    videoContainer.setAttribute('data-testid', 'video-container');
+    videoContainer.append(document.createElement('video'));
+    const threadContainer = document.createElement('div');
+    threadContainer.setAttribute('data-testid', 'thread-container');
+    const threadList = document.createElement('div');
+    threadList.setAttribute('data-testid', 'virtuoso-item-list');
+    const threadAdItem = document.createElement('div');
+    threadAdItem.setAttribute('data-index', '0');
+    const threadGptSlot = document.createElement('div');
+    threadGptSlot.setAttribute('data-testid', 'gpt-slot');
+    threadAdItem.append(threadGptSlot);
+    threadList.append(threadAdItem);
+    threadContainer.append(threadList);
+    watchModal.append(watchCloseBtn, videoContainer, threadContainer);
+    document.body.append(watchModal);
+
+    // 2. Pure logged-out interstitial ad modal (no video, status, or thread).
+    const adModal = document.createElement('div');
+    adModal.setAttribute('data-testid', 'modal');
+    const adClose = vi.fn();
+    const adCloseBtn = document.createElement('button');
+    adCloseBtn.setAttribute('data-testid', 'close-modal');
+    adCloseBtn.addEventListener('click', adClose);
+    const adGptSlot = document.createElement('div');
+    adGptSlot.setAttribute('data-testid', 'gpt-slot');
+    adModal.append(adCloseBtn, adGptSlot);
+    document.body.append(adModal);
+
+    expect(watchModal.matches(TS_INTERSTITIAL_AD_SELECTOR)).toBe(false);
+    expect(adModal.matches(TS_INTERSTITIAL_AD_SELECTOR)).toBe(true);
+
+    const session = await bootTruthSocial();
+    cleanups.push(session.dispose);
+
+    expect(watchClose).not.toHaveBeenCalled();
+    expect(adClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('#feed_sanity_ts_hide_ads')?.textContent).toContain(
+      TS_INTERSTITIAL_AD_SELECTOR,
+    );
   });
 });

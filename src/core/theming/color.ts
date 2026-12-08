@@ -246,7 +246,8 @@ function parseHexColor(raw: string): RgbaColor | null {
   return { r, g, b, a };
 }
 
-const OKLCH_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const OK_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/;
+const OK_PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?%$/;
 
 function linearToSrgbChannel(value: number): number {
   const clamped = clamp01(value);
@@ -254,11 +255,7 @@ function linearToSrgbChannel(value: number): number {
   return clamp255(gamma * 255);
 }
 
-function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number] {
-  const rad = (hDeg * Math.PI) / 180;
-  const a = c * Math.cos(rad);
-  const b = c * Math.sin(rad);
-
+function oklabToRgb(l: number, a: number, b: number): [number, number, number] | null {
   const l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
   const m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
   const s_ = l - 0.089_484_177_5 * a - 1.291_485_548 * b;
@@ -271,7 +268,15 @@ function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number
   const gLin = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
   const bLin = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3;
 
+  if (!Number.isFinite(rLin) || !Number.isFinite(gLin) || !Number.isFinite(bLin)) {
+    return null;
+  }
   return [linearToSrgbChannel(rLin), linearToSrgbChannel(gLin), linearToSrgbChannel(bLin)];
+}
+
+function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number] | null {
+  const rad = (hDeg * Math.PI) / 180;
+  return oklabToRgb(l, c * Math.cos(rad), c * Math.sin(rad));
 }
 
 function parseAngleDegrees(raw: string): number | null {
@@ -292,36 +297,43 @@ function parseAngleDegrees(raw: string): number | null {
   return Number.isFinite(deg) ? deg : null;
 }
 
-function parseOklchComponent(raw: string, percentScale: number): number | null {
+function parseOkComponent(raw: string, percentScale: number): number | null {
   if (raw === 'none') {
     return 0;
   }
-  if (STRICT_PERCENT_RE.test(raw)) {
-    return (Number.parseFloat(raw.slice(0, -1)) / 100) * percentScale;
+  let value: number;
+  if (OK_PERCENT_RE.test(raw)) {
+    value = (Number.parseFloat(raw.slice(0, -1)) / 100) * percentScale;
+  } else if (OK_NUMBER_RE.test(raw)) {
+    value = Number.parseFloat(raw);
+  } else {
+    return null;
   }
-  if (OKLCH_NUMBER_RE.test(raw)) {
-    return Number.parseFloat(raw);
-  }
-  return null;
+  return Number.isFinite(value) ? value : null;
 }
 
 function parseOklchColor(mainParts: readonly string[], a: number): RgbaColor | null {
-  const l = parseOklchComponent(mainParts[0] ?? '', 1);
+  const l = parseOkComponent(mainParts[0] ?? '', 1);
   // CSS Color 4: 100% chroma maps to 0.4 in oklch().
-  const c = parseOklchComponent(mainParts[1] ?? '', 0.4);
+  const c = parseOkComponent(mainParts[1] ?? '', 0.4);
   const h = parseAngleDegrees(mainParts[2] ?? '');
-  if (
-    l === null ||
-    c === null ||
-    !Number.isFinite(l) ||
-    !Number.isFinite(c) ||
-    h === null ||
-    c < 0
-  ) {
+  if (l === null || c === null || h === null || c < 0) {
     return null;
   }
-  const [r, g, b] = oklchToRgb(clamp01(l), c, h);
-  return { r, g, b, a };
+  const rgb = oklchToRgb(clamp01(l), c, h);
+  return rgb ? { r: rgb[0], g: rgb[1], b: rgb[2], a } : null;
+}
+
+function parseOklabColor(mainParts: readonly string[], alpha: number): RgbaColor | null {
+  const l = parseOkComponent(mainParts[0] ?? '', 1);
+  // CSS Color 4: ±100% maps to ±0.4 for Oklab a and b axes.
+  const aAxis = parseOkComponent(mainParts[1] ?? '', 0.4);
+  const bAxis = parseOkComponent(mainParts[2] ?? '', 0.4);
+  if (l === null || aAxis === null || bAxis === null) {
+    return null;
+  }
+  const rgb = oklabToRgb(clamp01(l), aAxis, bAxis);
+  return rgb ? { r: rgb[0], g: rgb[1], b: rgb[2], a: alpha } : null;
 }
 
 function parseColorUncached(input: string): RgbaColor | null {
@@ -336,7 +348,7 @@ function parseColorUncached(input: string): RgbaColor | null {
   if (trimmed.startsWith('#')) {
     return parseHexColor(trimmed);
   }
-  const fnMatch = /^(rgba?|hsla?|oklch)\(([^)]+)\)$/.exec(trimmed);
+  const fnMatch = /^(rgba?|hsla?|oklch|oklab)\(([^)]+)\)$/.exec(trimmed);
   if (!fnMatch) {
     return null;
   }
@@ -364,6 +376,9 @@ function parseColorUncached(input: string): RgbaColor | null {
   if (fn === 'oklch') {
     return parseOklchColor(mainParts, a);
   }
+  if (fn === 'oklab') {
+    return parseOklabColor(mainParts, a);
+  }
   if (fn === 'rgb' || fn === 'rgba') {
     const r = parseRgbChannel(mainParts[0] ?? '');
     const g = parseRgbChannel(mainParts[1] ?? '');
@@ -389,7 +404,7 @@ function parseColorUncached(input: string): RgbaColor | null {
   return { r, g, b, a };
 }
 
-/** Parses any standard CSS hex/rgb/rgba/hsl/hsla/oklch/named color into RGBA. */
+/** Parses any standard CSS hex/rgb/rgba/hsl/hsla/oklch/oklab/named color into RGBA. */
 export function parseCssColor(input: string): RgbaColor | null {
   const cached = parseCache.get(input);
   if (cached !== undefined) {
@@ -552,13 +567,15 @@ export function rgbToOklch(color: RgbaColor): OklchColor {
   return result;
 }
 
+export const DEFAULT_NEUTRAL_MAX_CHROMA = 0.045;
+
 /**
  * True for achromatic and low-chroma UI chrome neutrals (greys, slates, X's
  * Dim `#15202b` navy-grey has `C ≈ 0.029`, while brand/status hues have `C > 0.10`).
  */
 export function isNeutralColor(
   color: RgbaColor,
-  maxChroma = 0.045,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
   oklch: OklchColor = rgbToOklch(color),
 ): boolean {
   return oklch.C <= maxChroma;
@@ -573,12 +590,13 @@ export function isOppositePolarityNeutral(
   color: RgbaColor,
   colorScheme: ThemeColorScheme,
   oklch?: OklchColor,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
 ): boolean {
   if (color.a < 0.5) {
     return false;
   }
   const lch = oklch ?? rgbToOklch(color);
-  if (!isNeutralColor(color, 0.045, lch)) {
+  if (!isNeutralColor(color, maxChroma, lch)) {
     return false;
   }
   return colorScheme === 'light' ? lch.L < 0.42 : lch.L > 0.8;
@@ -697,7 +715,8 @@ export function mapBrandColorToPalette(
   return color.a < 0.99 ? hexWithAlpha(base, color.a) : base;
 }
 
-const SHADOW_COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)|oklch\([^)]+\)/gi;
+const SHADOW_COLOR_TOKEN_RE =
+  /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)|okl(?:ch|ab)\([^)]+\)/gi;
 const SAFE_BOX_SHADOW_RE = /^[a-z0-9\t ,.()%#/+_-]+$/i;
 const UNSAFE_BOX_SHADOW_RE = /\b(?:var|url|expression)\s*\(|\/\*|\*\//i;
 
@@ -812,6 +831,7 @@ export function remapBoxShadow(
   hostScheme: ThemeColorScheme,
   brandOklch: readonly OklchColor[],
   palette: ThemePalette,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
 ): RemappedBoxShadow | null {
   if (!isSafeBoxShadowValue(rawShadow)) {
     return null;
@@ -836,7 +856,7 @@ export function remapBoxShadow(
         hasBrand = true;
         return mapBrandColorToPalette(parsed, brandMatch, palette);
       }
-      if (isNeutralColor(parsed, 0.045, oklch)) {
+      if (isNeutralColor(parsed, maxChroma, oklch)) {
         stripped ??= layer.replace(SHADOW_COLOR_TOKEN_RE, '').trim();
         const neutralMapped = classifyNeutralShadowLayer(
           stripped,
@@ -910,8 +930,9 @@ export function isCanvasTierNeutral(
   color: RgbaColor,
   oklch: OklchColor,
   hostScheme: ThemeColorScheme,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
 ): boolean {
-  if (color.a < 0.99 || !isNeutralColor(color, 0.045, oklch)) {
+  if (color.a < 0.99 || !isNeutralColor(color, maxChroma, oklch)) {
     return false;
   }
   const t = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;

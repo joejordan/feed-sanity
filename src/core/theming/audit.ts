@@ -21,6 +21,7 @@ import {
 } from './color';
 import {
   hasDirectText,
+  isBlockSkeletonText,
   isIntentionalInvertedPill,
   isOwnUiElement,
   isStyleHidden,
@@ -77,6 +78,8 @@ export interface ThemeAuditOptions {
   readonly maxElements?: number;
   /** Optional native host polarity so ordinary dark/light host buttons aren't misclassified as inverted CTAs. */
   readonly hostScheme?: ThemeColorScheme;
+  /** Optional OKLCH chroma ceiling for classifying tinted host surface grays as neutral. */
+  readonly neutralMaxChroma?: number;
 }
 
 const SKIP_AUDIT_TAGS = new Set([...NON_VISUAL_OR_MEDIA_TAGS, 'svg', 'path']);
@@ -261,8 +264,9 @@ export function auditThemeCoverage(
     const fg = parseCssColor(style.color);
     const bgAlpha = bg?.a ?? 0;
 
-    // 1. Check WCAG AA text contrast on elements with direct readable text.
-    if (fg && fg.a >= 0.3 && hasDirectText(el)) {
+    // 1. Check WCAG AA text contrast on elements with direct readable text
+    //    (skipping Unicode block-character loading skeletons like `████████`).
+    if (fg && fg.a >= 0.3 && hasDirectText(el) && !isBlockSkeletonText(el)) {
       textBoxes.push({ el, rect });
       const effectiveBg = resolveEffectiveBackground(el, view, fallbackBg, bgCache);
       const ratio = rgbaContrastRatio(fg, effectiveBg);
@@ -282,9 +286,17 @@ export function auditThemeCoverage(
     //    and surfaces explicitly matching the user's chosen palette colors).
     if (
       bg &&
-      isOppositePolarityNeutral(bg, palette.colorScheme) &&
+      isOppositePolarityNeutral(bg, palette.colorScheme, undefined, options.neutralMaxChroma) &&
       !matchesPaletteSurface(bg) &&
-      !isIntentionalInvertedPill(el, bg, fg, rect, options.hostScheme)
+      !isIntentionalInvertedPill(
+        el,
+        bg,
+        fg,
+        rect,
+        options.hostScheme,
+        view,
+        options.neutralMaxChroma,
+      )
     ) {
       polarityCount++;
       violatedElements.add(el);

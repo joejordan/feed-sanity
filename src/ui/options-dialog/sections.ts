@@ -162,12 +162,18 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
   },
 };
 
-const SITE_MEDIA_SUBTITLES: Readonly<Record<string, string>> = {
-  facebook: 'Video scrubbers, click-to-pause, one-click saves, and Story playback.',
-  x: 'Video scrubbers, click-to-pause, and custom playback speeds.',
-  youtube: 'Ad auto-mute, default playback speed & quality, Theater mode, and optional scrubber.',
-  instagram: 'Video scrubbers, click-to-pause, and one-click video saves.',
-  truthsocial: 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',
+const SITE_SECTION_SUBTITLES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  Media: {
+    facebook: 'Video scrubbers, click-to-pause, one-click saves, and Story playback.',
+    x: 'Video scrubbers, click-to-pause, and custom playback speeds.',
+    youtube: 'Ad auto-mute, default playback speed & quality, Theater mode, and optional scrubber.',
+    instagram: 'Video scrubbers, click-to-pause, and one-click video saves.',
+    truthsocial: 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',
+  },
+  Comments: {
+    truthsocial:
+      'Default reply sort, OP highlight, and inline thread bar — reply shields live in Filtering.',
+  },
 };
 
 export function getSectionMeta(section: string, siteId?: string): SectionMeta {
@@ -177,10 +183,8 @@ export function getSectionMeta(section: string, siteId?: string): SectionMeta {
     icon: 'sliders',
     subtitle: '',
   };
-  if (section === 'Media' && siteId && SITE_MEDIA_SUBTITLES[siteId]) {
-    return { ...base, subtitle: SITE_MEDIA_SUBTITLES[siteId] };
-  }
-  return base;
+  const override = siteId ? SITE_SECTION_SUBTITLES[section]?.[siteId] : undefined;
+  return override ? { ...base, subtitle: override } : base;
 }
 
 /** Sorts unique section names into intentional mental-model order (`THIS SITE` then `FEED SANITY`). */

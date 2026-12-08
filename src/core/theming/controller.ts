@@ -18,12 +18,13 @@ import type {
 } from './types';
 import { Listeners } from '../listeners';
 import { createLogger } from '../log';
-import { isOwnUiElement, OWN_ATTR } from '../surface';
+import { isOwnUiElement } from '../surface';
 import { createEffectsLayerController } from '../theme-effects/controller';
 import { DEFAULT_EFFECTS_MODE, sameEffectParams } from '../theme-effects/model';
 import {
   captureCssomSnapshot,
   compileAdaptiveRootCss,
+  isIgnoredStyleElement,
   sameCssomSnapshot,
 } from './adaptive-compiler';
 import { auditThemeCoverage, captureLayoutSnapshot } from './audit';
@@ -36,7 +37,13 @@ import {
   hasActiveBackdrop,
 } from './compile';
 import { createCssomWatcher, isConnectedRoot } from './cssom-watcher';
-import { THEME_STYLE_ID } from './early-cache';
+import {
+  ensureDarkReaderLockMeta,
+  ensureLayerOrderStyle,
+  LAYER_ORDER_STYLE_ID,
+  removeDarkReaderLockMeta,
+  THEME_STYLE_ID,
+} from './early-cache';
 import { createThemeHealer, HEALER_STYLE_ID } from './healer';
 import { detectConfirmedHostColorScheme, HOST_SCHEME_ATTRS } from './host-scheme';
 import { createThemeTransitionDriver, THEME_TRANSITION_STYLE_ID } from './transition';
@@ -260,9 +267,14 @@ export function createThemeController(
   const mediaOpt = adaptiveConfig?.mediaPreserveSelectors
     ? { mediaPreserveSelectors: adaptiveConfig.mediaPreserveSelectors }
     : {};
+  const neutralMaxChromaOpt =
+    adaptiveConfig?.neutralMaxChroma === undefined
+      ? {}
+      : { neutralMaxChroma: adaptiveConfig.neutralMaxChroma };
   const sharedAdaptiveOpts = {
     ...mediaOpt,
     ...(adaptiveConfig?.brandColors ? { brandColors: adaptiveConfig.brandColors } : {}),
+    ...neutralMaxChromaOpt,
   };
   let detectedHostScheme: ThemeColorScheme | undefined;
   let lastSchemeAttrKey = '';
@@ -279,6 +291,9 @@ export function createThemeController(
 
   const styles = new Map<Document | ShadowRoot, HTMLStyleElement>();
   const adaptiveStyles = new Map<Document | ShadowRoot, HTMLStyleElement>();
+  const layerOrderStyles = new Map<Document | ShadowRoot, HTMLStyleElement>();
+  // `null` = verified absent in DOM (avoids repeated querySelector scans when inactive).
+  const darkReaderLockMetas = new Map<Document, HTMLMetaElement | null>();
   const iframeDocs = new Set<Document>();
   const iframeCleanups = new Set<() => void>();
   const cleanups: Array<() => void> = [];
@@ -430,6 +445,29 @@ export function createThemeController(
     return undefined;
   };
 
+  const syncLayerOrder = (root: Document | ShadowRoot): void => {
+    const layerAnchor = ensureLayerOrderStyle(root, layerOrderStyles.get(root));
+    if (layerAnchor) {
+      layerOrderStyles.set(root, layerAnchor);
+    } else {
+      layerOrderStyles.delete(root);
+    }
+  };
+
+  const syncDarkReaderLock = (doc: Document, active: boolean): void => {
+    const tracked = darkReaderLockMetas.get(doc);
+    if (!active) {
+      if (tracked === null) {
+        return;
+      }
+      removeDarkReaderLockMeta(doc, tracked);
+      darkReaderLockMetas.set(doc, null);
+      return;
+    }
+    const meta = ensureDarkReaderLockMeta(doc, tracked ?? undefined);
+    darkReaderLockMetas.set(doc, meta);
+  };
+
   const syncNamedRoot = (
     root: Document | ShadowRoot,
     styleId: string,
@@ -437,13 +475,26 @@ export function createThemeController(
     cssText: string,
     beforeStyle?: HTMLStyleElement,
   ): void => {
+    const isDoc = root.nodeType === Node.DOCUMENT_NODE;
+    if (isDoc) {
+      syncDarkReaderLock(root as Document, Boolean(effectiveTheme()?.palette));
+    }
     const existing = findExistingStyle(root, styleId, store);
     if (!cssText) {
       existing?.remove();
       store.delete(root);
+      if (!styles.has(root) && !adaptiveStyles.has(root)) {
+        const layerAnchor = isDoc
+          ? findExistingStyle(root, LAYER_ORDER_STYLE_ID, layerOrderStyles)
+          : layerOrderStyles.get(root);
+        layerAnchor?.remove();
+        layerOrderStyles.delete(root);
+      } else {
+        syncLayerOrder(root);
+      }
       return;
     }
-    const isDoc = root.nodeType === Node.DOCUMENT_NODE;
+    syncLayerOrder(root);
     if (existing) {
       if (existing.textContent !== cssText) {
         existing.textContent = cssText;
@@ -845,7 +896,7 @@ export function createThemeController(
     let initializing = true;
     stopAdaptiveStyleWatch = env.watch('style, link[rel="stylesheet"]', {
       added: (el) => {
-        if (el.id.startsWith('feed_sanity_') || el.hasAttribute(OWN_ATTR)) {
+        if (isIgnoredStyleElement(el)) {
           return;
         }
         const root = el.getRootNode();
@@ -857,6 +908,9 @@ export function createThemeController(
           root.nodeType === Node.DOCUMENT_NODE || isShadow
             ? (root as Document | ShadowRoot)
             : env.doc;
+        if (!initializing && (styles.has(targetRoot) || adaptiveStyles.has(targetRoot))) {
+          syncLayerOrder(targetRoot);
+        }
         if (el.localName === 'link') {
           if ((el as HTMLLinkElement).sheet) {
             if (!initializing) {
@@ -1110,10 +1164,17 @@ export function createThemeController(
         }
         const existing = findExistingStyle(targetEnv.doc, THEME_STYLE_ID, styles);
         if (existing) {
+          syncLayerOrder(targetEnv.doc);
+          const lockActive = hasRenderedCss
+            ? Boolean(effectiveTheme()?.palette)
+            : Boolean(existing.textContent?.includes('color-scheme:'));
+          syncDarkReaderLock(targetEnv.doc, lockActive);
           if (existing.parentElement !== head) {
             head.append(existing);
           }
-          syncAdaptiveForRoot(targetEnv.doc);
+          if (hasRenderedCss) {
+            syncAdaptiveForRoot(targetEnv.doc);
+          }
         } else if (hostCss) {
           syncRoot(targetEnv.doc, hostCss);
         }
@@ -1124,10 +1185,15 @@ export function createThemeController(
 
   const cleanupRootStyles = (root: Document | ShadowRoot): void => {
     dirtyRoots.delete(root);
-    styles.get(root)?.remove();
-    styles.delete(root);
-    adaptiveStyles.get(root)?.remove();
-    adaptiveStyles.delete(root);
+    for (const store of [styles, adaptiveStyles, layerOrderStyles]) {
+      store.get(root)?.remove();
+      store.delete(root);
+    }
+    if (root.nodeType === Node.DOCUMENT_NODE) {
+      const doc = root as Document;
+      darkReaderLockMetas.get(doc)?.remove();
+      darkReaderLockMetas.delete(doc);
+    }
   };
 
   cleanups.push(
@@ -1275,6 +1341,7 @@ export function createThemeController(
         ignoreLayoutShift: Boolean(effective.fontFamily),
         hostScheme: getHostScheme(),
         ...mediaOpt,
+        ...neutralMaxChromaOpt,
       });
     },
     ...(adaptiveConfig
@@ -1328,14 +1395,16 @@ export function createThemeController(
       for (const stop of cleanups.splice(0)) {
         stop();
       }
-      for (const style of styles.values()) {
-        style.remove();
+      for (const store of [styles, adaptiveStyles, layerOrderStyles]) {
+        for (const style of store.values()) {
+          style.remove();
+        }
+        store.clear();
       }
-      styles.clear();
-      for (const style of adaptiveStyles.values()) {
-        style.remove();
+      for (const meta of darkReaderLockMetas.values()) {
+        meta?.remove();
       }
-      adaptiveStyles.clear();
+      darkReaderLockMetas.clear();
       iframeDocs.clear();
       setUiThemeCss('', { animate: false });
     },

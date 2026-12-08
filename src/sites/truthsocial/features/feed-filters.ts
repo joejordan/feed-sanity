@@ -1,22 +1,35 @@
 // Truth Social feed & post filtering:
 // - Zero-flash 1 px Virtuoso-safe ad, GPT slot, HTML card ad, promoted post,
 //   paid boost ("Sponsored Truth"), and logged-out interstitial hiding
-// - Built-in shields for ReTruths, quotes, group posts, link cards, image posts,
-//   image-only posts, emoji-only posts, and emoji-spam thresholds
-// - Bulk keyword blocklist + full custom Filter Rules (including numeric likes,
-//   retruths, replies, emoji_count, media_count, word_count, and age conditions)
+// - Platform Quick Shields for ReTruths, quotes, and group posts
+// - Unified Content Shields (photos & videos, external/internal links,
+//   tag-only posts, @mention spam thresholds, emojis, minimum written words,
+//   and muted words) + full custom Filter Rules
 
+import type { ContentShieldState } from '../../../core/content-signals';
+import type { OptionSpec } from '../../../core/options';
 import type { Scope } from '../../../core/scope';
 import type { ItemFilterSource } from '../../../features/shared/item-filters';
 import type { TruthSocialPage } from '../feature';
 import type { TruthSocialStatus } from '../statuses';
+import {
+  DEFAULT_CONTENT_SHIELD_STATE,
+  evaluateContentShields,
+  getContentShieldTracker,
+  hasActiveContentShields,
+} from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
-import { DEFAULT_EMOJI_SPAM_MAX, normalizeEmojiSpamMax } from '../../../core/emoji';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { getNerdStatsRecorder } from '../../../core/nerd-stats';
 import { COLLAPSE_HIDE_DECLARATIONS } from '../../../core/surface';
 import { parseKeywords, pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
+import {
+  buildContentShieldOptionSpecs,
+  readContentShieldState,
+  watchContentShieldOptions,
+} from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
+import { TS_POST_SHIELD_KEYS } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
 import { truthSocialPageType } from '../page';
 import {
@@ -117,134 +130,70 @@ function createFeedPostSource(
   };
 }
 
-interface FeedFilterFlags {
+interface PlatformShieldFlags {
   hideAds: boolean;
   hideReTruths: boolean;
   hideQuotes: boolean;
   hideGroupPosts: boolean;
-  hideLinkCards: boolean;
-  hideImageOnly: boolean;
-  hideWithImages: boolean;
-  hideEmojiOnly: boolean;
-  hideEmojiSpam: boolean;
 }
+
+const POST_SHIELD_OPTIONS: Record<string, OptionSpec> = {
+  ts_hide_ads: {
+    section: 'Filtering',
+    group: 'Quick Shields',
+    title: 'Hide ads, boosts & interstitials',
+    description:
+      'Hide Google ad slots, sponsored cards, promoted posts, paid Boosted Truths, and logged-out ad modals.',
+    keywords: ['ads', 'sponsored', 'boost', 'boosted', 'promoted', 'gpt', 'interstitial'],
+    default: true,
+  },
+  ts_hide_retruths: {
+    section: 'Filtering',
+    group: 'Quick Shields',
+    title: 'Hide ReTruths',
+    description: 'Hide reposted (ReTruthed) posts from timelines.',
+    keywords: ['retruth', 'repost', 'retweet', 'reblog'],
+    default: false,
+  },
+  ts_hide_quotes: {
+    section: 'Filtering',
+    group: 'Quick Shields',
+    title: 'Hide quote-Truths',
+    description: 'Hide posts that embed a quoted post.',
+    keywords: ['quote', 'quoted', 'repost'],
+    default: false,
+  },
+  ts_hide_group_posts: {
+    section: 'Filtering',
+    group: 'Quick Shields',
+    title: 'Hide group posts in feeds',
+    description:
+      'Hide posts from Groups on your Home feed and timelines (kept visible inside /group/ pages).',
+    keywords: ['group', 'groups', 'communities'],
+    default: false,
+  },
+  ...buildContentShieldOptionSpecs(TS_POST_SHIELD_KEYS, {
+    section: 'Filtering',
+    group: 'Content Shields',
+    nounSingular: 'post',
+    nounPlural: 'posts',
+  }),
+};
 
 export default defineTruthSocialFeature({
   id: 'ts_feed_filters',
-  options: {
-    ts_hide_ads: {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: 'Hide ads, boosts & interstitials',
-      description:
-        'Hide Google ad slots, sponsored cards, promoted posts, paid Boosted Truths, and logged-out ad modals.',
-      keywords: ['ads', 'sponsored', 'boost', 'boosted', 'promoted', 'gpt', 'interstitial'],
-      default: true,
-    },
-    ts_hide_retruths: {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: 'Hide ReTruths',
-      description: 'Hide reposted (ReTruthed) posts from timelines.',
-      keywords: ['retruth', 'repost', 'retweet', 'reblog'],
-      default: false,
-    },
-    ts_hide_quotes: {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: 'Hide quote-Truths',
-      description: 'Hide posts that embed a quoted post.',
-      keywords: ['quote', 'quoted', 'repost'],
-      default: false,
-    },
-    ts_hide_group_posts: {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: 'Hide group posts in feeds',
-      description:
-        'Hide posts from Groups on your Home feed and timelines (kept visible inside /group/ pages).',
-      keywords: ['group', 'groups', 'communities'],
-      default: false,
-    },
-    ts_hide_link_cards: {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: 'Hide link preview posts',
-      description: 'Hide posts with external article or website link preview cards.',
-      keywords: ['link', 'card', 'preview', 'articles'],
-      default: false,
-    },
-    ts_posts_hide_image_only: {
-      section: 'Filtering',
-      group: 'Image & Emoji Filters',
-      title: 'Hide image-only posts',
-      description:
-        'Hide timeline posts that attach an image without any written text (ignoring @mentions).',
-      keywords: ['image', 'meme', 'photo', 'spam', 'picture', 'text'],
-      default: false,
-    },
-    ts_posts_hide_with_images: {
-      section: 'Filtering',
-      group: 'Image & Emoji Filters',
-      title: 'Hide all posts with images',
-      description:
-        'Hide every timeline post containing an attached image to focus on written posts.',
-      keywords: ['image', 'photo', 'picture', 'media', 'text only'],
-      default: false,
-    },
-    ts_posts_hide_emoji_only: {
-      section: 'Filtering',
-      group: 'Image & Emoji Filters',
-      title: 'Hide emoji-only posts',
-      description: 'Hide posts whose body contains only Unicode emojis and no written text.',
-      keywords: ['emoji', 'spam', 'icons', 'text'],
-      default: false,
-    },
-    ts_posts_hide_emoji_spam: {
-      section: 'Filtering',
-      group: 'Image & Emoji Filters',
-      title: 'Filter emoji-spam posts',
-      description: 'Hide posts containing more than the allowed number of Unicode emojis.',
-      keywords: ['emoji', 'spam', 'limit', 'max', 'threshold'],
-      default: false,
-    },
-    ts_posts_emoji_spam_max: {
-      section: 'Filtering',
-      group: 'Image & Emoji Filters',
-      dependsOn: 'ts_posts_hide_emoji_spam',
-      title: 'Max emojis per post',
-      description:
-        'Hide posts with more than this many emojis in the post body (default 3 hides posts with 4 or more).',
-      keywords: ['emoji', 'spam', 'limit', 'max', 'threshold', 'count'],
-      default: DEFAULT_EMOJI_SPAM_MAX,
-    },
-    ts_keywords: {
-      section: 'Filtering',
-      group: 'Bulk Keyword Blocklist',
-      advanced: true,
-      title: 'Hide posts matching keywords',
-      description:
-        'One word or phrase per line (case-insensitive). Matches post text, author, link cards, and quoted posts.',
-      keywords: ['mute', 'words', 'blocklist', 'keywords', 'filter'],
-      default: '',
-      multiline: true,
-    },
-  },
+  options: POST_SHIELD_OPTIONS,
   setup({ page, options, data, scope, badge }) {
     const statsRecorder = getNerdStatsRecorder(data);
+    const shieldTracker = getContentShieldTracker(data);
 
-    const flags: FeedFilterFlags = {
+    const flags: PlatformShieldFlags = {
       hideAds: false,
       hideReTruths: false,
       hideQuotes: false,
       hideGroupPosts: false,
-      hideLinkCards: false,
-      hideImageOnly: false,
-      hideWithImages: false,
-      hideEmojiOnly: false,
-      hideEmojiSpam: false,
     };
-    let emojiSpamMax = DEFAULT_EMOJI_SPAM_MAX;
+    let shieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
     let keywords: string[] = [];
 
     let statusBadgeCount = 0;
@@ -255,8 +204,14 @@ export default defineTruthSocialFeature({
     let adSlotScope: Scope | undefined;
 
     const emitBadge = (): void => {
-      badge(statusBadgeCount + wrapperRefCounts.size);
+      const total = statusBadgeCount + wrapperRefCounts.size;
+      badge(total);
+      if (!scope.disposed) {
+        shieldTracker.setScopeCount('posts', total);
+      }
     };
+
+    scope.add(() => shieldTracker.clearScope('posts'));
 
     const syncAdSlots = (): void => {
       if (flags.hideAds && !adSlotScope && !scope.disposed) {
@@ -265,15 +220,22 @@ export default defineTruthSocialFeature({
         adSlotScope.add(
           page.watch(page.locate(TS_AD_SLOT), {
             added: (el) => {
-              const wrapper =
-                el.closest<HTMLElement>(TS_VIRTUOSO_ITEM_SELECTOR) ??
-                el.closest<HTMLElement>('[data-testid="modal"]') ??
-                (el instanceof HTMLElement ? el : null);
-              if (!wrapper || adNodeToWrapper.has(el)) {
+              if (adNodeToWrapper.has(el)) {
                 return;
               }
-              if (wrapper.matches('[data-testid="modal"]')) {
-                wrapper.querySelector<HTMLButtonElement>('[data-testid="close-modal"]')?.click();
+              const virtuosoItem = el.closest<HTMLElement>(TS_VIRTUOSO_ITEM_SELECTOR);
+              const interstitialModal = virtuosoItem
+                ? null
+                : el.closest<HTMLElement>(TS_INTERSTITIAL_AD_SELECTOR);
+              const wrapper =
+                virtuosoItem ?? interstitialModal ?? (el instanceof HTMLElement ? el : null);
+              if (!wrapper) {
+                return;
+              }
+              if (interstitialModal) {
+                interstitialModal
+                  .querySelector<HTMLButtonElement>('[data-testid="close-modal"]')
+                  ?.click();
               }
               adNodeToWrapper.set(el, wrapper);
               const prevCount = wrapperRefCounts.get(wrapper) ?? 0;
@@ -323,19 +285,7 @@ export default defineTruthSocialFeature({
       if (flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group') {
         return true;
       }
-      if (flags.hideLinkCards && status.hasLinkCard) {
-        return true;
-      }
-      if (flags.hideWithImages && status.hasImage) {
-        return true;
-      }
-      if (flags.hideImageOnly && status.isImageOnly) {
-        return true;
-      }
-      if (flags.hideEmojiOnly && status.isEmojiOnly) {
-        return true;
-      }
-      if (flags.hideEmojiSpam && status.emojiCount > emojiSpamMax) {
+      if (evaluateContentShields(status.signals, shieldState) !== null) {
         return true;
       }
       if (keywords.length === 0) {
@@ -360,75 +310,69 @@ export default defineTruthSocialFeature({
         flags.hideReTruths ||
         flags.hideQuotes ||
         flags.hideGroupPosts ||
-        flags.hideLinkCards ||
-        flags.hideImageOnly ||
-        flags.hideWithImages ||
-        flags.hideEmojiOnly ||
-        flags.hideEmojiSpam ||
+        hasActiveContentShields(shieldState) ||
         keywords.length > 0,
       shouldBuiltInHide,
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (status) => (status.isAd ? 'ad' : 'custom'),
       onHide: pauseMediaIn,
-      testCondition: (status) =>
-        status.postedAt
-          ? (condition, ctx) =>
-              condition.kind === 'age'
-                ? testAgeCondition(condition, status.postedAt, ctx.now)
-                : undefined
-          : undefined,
+      testCondition: (status) => {
+        const { postedAt } = status;
+        if (!postedAt) {
+          return;
+        }
+        return (condition, ctx) =>
+          condition.kind === 'age' ? testAgeCondition(condition, postedAt, ctx.now) : undefined;
+      },
     });
 
     let ready = false;
-    const syncIfReady = (): void => {
-      if (ready) {
-        syncAdSlots();
-        sync();
+    const syncIfReady = (updateAds = false): void => {
+      if (!ready) {
+        return;
       }
+      if (updateAds) {
+        syncAdSlots();
+      }
+      sync();
     };
 
-    const watchFlag = <K extends keyof FeedFilterFlags>(
-      optionKey:
-        | 'ts_hide_ads'
-        | 'ts_hide_retruths'
-        | 'ts_hide_quotes'
-        | 'ts_hide_group_posts'
-        | 'ts_hide_link_cards'
-        | 'ts_posts_hide_image_only'
-        | 'ts_posts_hide_with_images'
-        | 'ts_posts_hide_emoji_only'
-        | 'ts_posts_hide_emoji_spam',
-      flag: K,
+    const watchPlatformFlag = (
+      optionKey: 'ts_hide_ads' | 'ts_hide_retruths' | 'ts_hide_quotes' | 'ts_hide_group_posts',
+      flag: keyof PlatformShieldFlags,
+      updateAds = false,
     ): void => {
       options.watch(optionKey, (val) => {
-        flags[flag] = val;
-        syncIfReady();
+        flags[flag] = val === true;
+        syncIfReady(updateAds);
       });
     };
 
-    watchFlag('ts_hide_ads', 'hideAds');
-    watchFlag('ts_hide_retruths', 'hideReTruths');
-    watchFlag('ts_hide_quotes', 'hideQuotes');
-    watchFlag('ts_hide_group_posts', 'hideGroupPosts');
-    watchFlag('ts_hide_link_cards', 'hideLinkCards');
-    watchFlag('ts_posts_hide_image_only', 'hideImageOnly');
-    watchFlag('ts_posts_hide_with_images', 'hideWithImages');
-    watchFlag('ts_posts_hide_emoji_only', 'hideEmojiOnly');
-    watchFlag('ts_posts_hide_emoji_spam', 'hideEmojiSpam');
+    watchPlatformFlag('ts_hide_ads', 'hideAds', true);
+    watchPlatformFlag('ts_hide_retruths', 'hideReTruths');
+    watchPlatformFlag('ts_hide_quotes', 'hideQuotes');
+    watchPlatformFlag('ts_hide_group_posts', 'hideGroupPosts');
 
-    options.watch('ts_posts_emoji_spam_max', (val) => {
-      emojiSpamMax = normalizeEmojiSpamMax(val);
-      if (ready && flags.hideEmojiSpam) {
-        sync();
-      }
-    });
-    options.watch('ts_keywords', (val) => {
-      keywords = parseKeywords(val);
-      syncIfReady();
-    });
+    scope.add(
+      watchContentShieldOptions(options, TS_POST_SHIELD_KEYS, {
+        onState: (next) => {
+          shieldState = next;
+          shieldTracker.setScopeState('posts', next);
+          syncIfReady();
+        },
+        onKeywords: (next) => {
+          keywords = [...next];
+          syncIfReady();
+        },
+      }),
+    );
 
+    shieldState = readContentShieldState(options, TS_POST_SHIELD_KEYS);
+    keywords = parseKeywords(String(options.get(TS_POST_SHIELD_KEYS.keywords ?? '') ?? ''));
+    shieldTracker.setScopeState('posts', shieldState);
     ready = true;
     syncAdSlots();
     sync();
+    emitBadge();
   },
 });

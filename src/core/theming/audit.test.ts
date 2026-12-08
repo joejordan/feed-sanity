@@ -168,4 +168,32 @@ describe('core/theming/audit', () => {
     const onLightHost = auditThemeCoverage(document, midnight, { hostScheme: 'light' });
     expect(onLightHost.summary.polarityLeak).toBe(2);
   });
+
+  it('detects tinted dark-slate polarity leaks when neutralMaxChroma is raised and skips them at default chroma', () => {
+    const banner = document.createElement('div');
+    banner.style.backgroundColor = 'rgb(32, 28, 60)'; // #201c3c, C ≈ 0.059
+    banner.getBoundingClientRect = () => new DOMRect(0, 0, 400, 120);
+    document.body.append(banner);
+
+    const defaultReport = auditThemeCoverage(document, warmPaper, { hostScheme: 'dark' });
+    expect(defaultReport.summary.polarityLeak).toBe(0);
+
+    const tintedReport = auditThemeCoverage(document, warmPaper, {
+      hostScheme: 'dark',
+      neutralMaxChroma: 0.065,
+    });
+    expect(tintedReport.summary.polarityLeak).toBe(1);
+  });
+
+  it('does not flag low-contrast Unicode block loading skeletons as WCAG text contrast failures', () => {
+    document.body.style.backgroundColor = warmPaper.background;
+    const skeleton = document.createElement('span');
+    skeleton.style.color = warmPaper.surfaceAlt;
+    skeleton.textContent = '██████████████';
+    skeleton.getBoundingClientRect = () => new DOMRect(0, 0, 220, 18);
+    document.body.append(skeleton);
+
+    const report = auditThemeCoverage(document, warmPaper, { hostScheme: 'dark' });
+    expect(report.summary.contrast).toBe(0);
+  });
 });

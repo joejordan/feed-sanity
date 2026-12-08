@@ -661,4 +661,92 @@ describe('core/theming/adaptive-compiler', () => {
     expect(compiled).toContain(`--t7f9b7e1603e20b94: ${warmPaper.text} !important;`);
     expect(compiled).toContain(`--tffc2fd3a644f6275: ${warmPaper.text} !important;`);
   });
+
+  it('compiles Tailwind v4 oklab() utilities, tinted dark neutrals via neutralMaxChroma, opaque gradient stops, and ring colors while skipping translucent media scrims', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      .dark\\:bg-gray-900:is(.dark *) { background-color: rgb(8, 5, 27); }
+      .dark\\:bg-gray-800:is(.dark *) { background-color: rgb(32, 28, 60); }
+      .dark\\:via-gray-900:is(.dark *) { --tw-gradient-via: #08051b; }
+      .dark\\:to-gray-900:is(.dark *) { --tw-gradient-to: #08051b; }
+      .via-black\\/50 { --tw-gradient-via: rgba(0, 0, 0, 0.5); }
+      .dark\\:ring-gray-800:is(.dark *) { --tw-ring-color: #201c3c; }
+      .danger-fill { background-color: rgb(127, 29, 29); }
+    `;
+    document.head.append(style);
+
+    // Default chroma ceiling (0.045) skips indigo-tinted #08051b / #201c3c.
+    const defaultOut = compileAdaptiveRootCss(document, warmPaper, { hostScheme: 'dark' });
+    expect(defaultOut).not.toContain('.dark\\:bg-gray-900');
+
+    // Raising `neutralMaxChroma` to `0.065` remaps tinted dark neutrals, opaque canvas fade stops,
+    // and ring borders while preserving translucent scrims and danger red.
+    const tintedOut = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'dark',
+      neutralMaxChroma: 0.065,
+    });
+    expect(tintedOut).toContain('.dark\\:bg-gray-900:is(.dark *)');
+    expect(tintedOut).toContain(`background-color: ${warmPaper.background} !important;`);
+    expect(tintedOut).toContain('.dark\\:bg-gray-800:is(.dark *)');
+    expect(tintedOut).toContain(`background-color: ${warmPaper.surface} !important;`);
+    expect(tintedOut).toContain(`--tw-gradient-via: ${warmPaper.background} !important;`);
+    expect(tintedOut).toContain(`--tw-gradient-to: ${warmPaper.background} !important;`);
+    expect(tintedOut).toContain(`--tw-ring-color: ${warmPaper.border} !important;`);
+    expect(tintedOut).not.toContain('.via-black\\/50');
+    expect(tintedOut).not.toContain('.danger-fill');
+
+    // Verify CSS Color 4 `oklab()` declarations (emitted by LightningCSS / Tailwind v4) directly
+    // via a synthetic CSSOM rule since happy-dom's CSS parser strips `oklab()` values.
+    const oklabRule = {
+      type: 1,
+      selectorText: '.dark\\:bg-gray-900\\/90:is(.dark *)',
+      style: {
+        length: 1,
+        item: (idx: number) => (idx === 0 ? 'background-color' : ''),
+        getPropertyValue: (prop: string) =>
+          prop === 'background-color' ? 'oklab(0.13814 0.0132242 -0.0458318 / 0.9)' : '',
+      },
+    };
+    const fakeRoot = {
+      nodeType: Node.DOCUMENT_NODE,
+      defaultView: globalThis,
+      styleSheets: [{ ownerNode: null, disabled: false, cssRules: [oklabRule] }],
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    const oklabOut = compileAdaptiveRootCss(fakeRoot, warmPaper, {
+      hostScheme: 'dark',
+      neutralMaxChroma: 0.065,
+    });
+    expect(oklabOut).toContain('.dark\\:bg-gray-900\\/90:is(.dark *)');
+    expect(oklabOut).toContain(
+      `background-color: ${hexWithAlpha(warmPaper.background, 0.9)} !important;`,
+    );
+  });
+
+  it('ignores third-party Dark Reader stylesheets and --darkreader-* custom properties', () => {
+    const drStyle = document.createElement('style');
+    drStyle.className = 'darkreader darkreader--sync';
+    drStyle.textContent = `
+      :root {
+        --darkreader-text-ffffff: #e8e6e3;
+        --darkreader-background-ffffff: #181a1b;
+      }
+      .dr-only-surface { background-color: rgb(24, 26, 27); color: rgb(232, 230, 227); }
+    `;
+    const hostStyle = document.createElement('style');
+    hostStyle.textContent = `
+      :root {
+        --darkreader-text-ffffff: #e8e6e3;
+        --host-surface: #14112c;
+      }
+      .host-card { background-color: rgb(20, 20, 24); }
+    `;
+    document.head.append(drStyle, hostStyle);
+
+    const out = compileAdaptiveRootCss(document, warmPaper, { hostScheme: 'dark' });
+    expect(out).not.toContain('--darkreader-text-ffffff');
+    expect(out).not.toContain('--darkreader-background-ffffff');
+    expect(out).not.toContain('.dr-only-surface');
+    expect(out).toContain('.host-card');
+  });
 });
