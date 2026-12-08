@@ -189,6 +189,14 @@ export function readContentShieldState(
   });
 }
 
+/** Reads and parses the optional muted-keywords list for `keys`. */
+export function readContentShieldKeywords(
+  options: Pick<Options, 'get'>,
+  keys: ContentShieldOptionKeys,
+): string[] {
+  return keys.keywords ? parseKeywords(String(options.get(keys.keywords) ?? '')) : [];
+}
+
 /** Writes changed fields of `state` to `options` using `keys`, skipping unchanged values. */
 export async function writeContentShieldState(
   options: Pick<Options, 'get' | 'set'>,
@@ -245,6 +253,10 @@ export function watchContentShieldOptions(
 ): () => void {
   const stops: Array<() => void> = [];
   for (const key of listContentShieldOptionKeys(keys)) {
+    const isKeywordsKey = Boolean(keys.keywords && key === keys.keywords);
+    if (isKeywordsKey && !handlers.onKeywords) {
+      continue;
+    }
     let initialized = false;
     stops.push(
       options.watch(key, (val) => {
@@ -252,7 +264,7 @@ export function watchContentShieldOptions(
           initialized = true;
           return;
         }
-        if (keys.keywords && key === keys.keywords) {
+        if (isKeywordsKey) {
           handlers.onKeywords?.(parseKeywords(String(val)));
           return;
         }

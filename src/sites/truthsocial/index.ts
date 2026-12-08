@@ -5,6 +5,7 @@ import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
 import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
+import { APP_STORE_BUILD } from '../../platform/store-policy';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
 import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createTruthSocialPage, TRUTHSOCIAL_LOCATOR_OVERRIDES } from './feature';
@@ -13,6 +14,7 @@ import tsHideClutter from './features/hide-clutter';
 import { tsStopAutoplay, tsVideoControls, tsVideoDownload } from './features/media';
 import tsNavigation from './features/navigation';
 import tsReplyFilters from './features/reply-filters';
+import tsThreadAids from './features/thread-aids';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from './filter-schema';
 import { scrubTruthSocialPii, truthSocialAccountId, truthSocialPageType } from './page';
 import truthSocialTheme from './theme.css?inline';
@@ -27,13 +29,15 @@ import { isTruthSocialHost } from './urls';
 export const truthSocialFeatures: readonly Feature<TruthSocialPage>[] = [
   tsFeedFilters,
   tsReplyFilters,
+  tsThreadAids,
   tsHideClutter,
   tsNavigation,
   // Order `tsStopAutoplay` before `tsVideoControls` so its window-capture user-gesture
   // detector runs before `tsVideoControls`'s `intercept()` calls `stopImmediatePropagation()`.
   tsStopAutoplay,
   tsVideoControls,
-  tsVideoDownload,
+  // Video download stays out of the App Store build (see APP_STORE_BUILD).
+  ...(APP_STORE_BUILD ? [] : [tsVideoDownload]),
 ];
 
 /**

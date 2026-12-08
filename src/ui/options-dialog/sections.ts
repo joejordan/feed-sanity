@@ -1,4 +1,5 @@
 import type { UiIconName } from '../primitives/icons';
+import { APP_STORE_BUILD } from '../../platform/store-policy';
 
 export type SectionGroup = 'site' | 'manage';
 
@@ -168,7 +169,9 @@ const SITE_SECTION_SUBTITLES: Readonly<Record<string, Readonly<Record<string, st
     x: 'Video scrubbers, click-to-pause, and custom playback speeds.',
     youtube: 'Ad auto-mute, default playback speed & quality, Theater mode, and optional scrubber.',
     instagram: 'Video scrubbers, click-to-pause, and one-click video saves.',
-    truthsocial: 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',
+    truthsocial: APP_STORE_BUILD
+      ? 'Video scrubbers, click-to-pause, and stop autoplay.'
+      : 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',
   },
   Comments: {
     truthsocial:

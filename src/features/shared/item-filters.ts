@@ -40,7 +40,17 @@ export interface ConcealConfig {
   readonly maxMs?: number;
 }
 
-export interface ItemFilterControllerConfig<Item extends FilterableItem> {
+export type BuiltInHideReason<BuiltIn> = Exclude<BuiltIn, false | null | undefined>;
+
+export interface ItemEvaluationResult<BuiltIn = boolean> {
+  readonly hidden: boolean;
+  readonly customHidden: boolean;
+  readonly builtInHidden: boolean;
+  /** Non-null iff `builtInHidden` is true, carrying the truthy value returned by `shouldBuiltInHide`. */
+  readonly builtInReason: BuiltInHideReason<BuiltIn> | null;
+}
+
+export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn = boolean> {
   readonly source: ItemFilterSource<Item>;
   readonly data: FeatureData;
   readonly scope: Scope;
@@ -48,12 +58,20 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem> {
   readonly itemNoun: string;
   /** Returns true when at least one built-in quick toggle or keyword list is active. */
   readonly hasBuiltInRules: () => boolean;
-  /** Returns true when `item` should be hidden by a built-in quick toggle or keyword. */
-  readonly shouldBuiltInHide: (item: Item) => boolean;
+  /** Optional pause gate (e.g. thread-level "Reveal all"): disposes active hiding while true. */
+  readonly isPaused?: () => boolean;
+  /** Returns a truthy flag/reason when `item` should be hidden by a built-in quick toggle or keyword. */
+  readonly shouldBuiltInHide: (item: Item) => BuiltIn;
   /** Fallback `FilterFields` when `item.readFields` is not supplied. */
   readonly fallbackFields: (item: Item) => FilterFields;
   /** Optional side effect run when an item is hidden (e.g. pausing `<video>`/`<audio>`). */
   readonly onHide?: (element: HTMLElement) => void;
+  /** Optional hook called after each item is evaluated (e.g. for per-reason UI counters). */
+  readonly onEvaluated?: (item: Item, result: ItemEvaluationResult<BuiltIn>) => void;
+  /** Optional hook called when an item is removed or filtering pauses. */
+  readonly onForgotten?: (item: Item) => void;
+  /** Optional hook called once after a single-item or batch evaluation/removal/teardown pass. */
+  readonly onFlush?: () => void;
   /** Optional hidden-item classifier for Stats for Nerds (`'ad' | 'suggested' | 'custom' | 'other'`). */
   readonly classifyHidden?: (item: Item) => HiddenCategory;
   /** Optional site-specific condition hook (e.g. `age` conditions from item timestamps). */
@@ -71,21 +89,25 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem> {
  * debounced badge updates. Returns a `sync()` trigger for callers to invoke
  * whenever their built-in option state changes.
  */
-export function createItemFilterController<Item extends FilterableItem>({
+export function createItemFilterController<Item extends FilterableItem, BuiltIn = boolean>({
   source,
   data,
   scope,
   badge,
   itemNoun,
   hasBuiltInRules,
+  isPaused,
   shouldBuiltInHide,
   fallbackFields,
   onHide,
+  onEvaluated,
+  onForgotten,
+  onFlush,
   classifyHidden,
   testCondition: getTestCondition,
   conceal,
   hideMode = 'none',
-}: ItemFilterControllerConfig<Item>): { readonly sync: () => void } {
+}: ItemFilterControllerConfig<Item, BuiltIn>): { readonly sync: () => void } {
   const customSaved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
   const statsRecorder = getNerdStatsRecorder(data);
@@ -98,14 +120,35 @@ export function createItemFilterController<Item extends FilterableItem>({
     const tracked = new Map<HTMLElement, Item>();
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
+    // Controller-private tokens prevent two controllers sharing one `FilterHitTracker`
+    // from erasing each other's hits when a virtualized DOM element migrates between them.
+    const hitTokens = new Map<HTMLElement, object>();
     let hiddenCount = 0;
     let lastBadge = -1;
 
-    const updateBadge = (): void => {
+    const hitTokenFor = (el: HTMLElement): object => {
+      let token = hitTokens.get(el);
+      if (!token) {
+        token = {};
+        hitTokens.set(el, token);
+      }
+      return token;
+    };
+
+    const forgetHitToken = (el: HTMLElement): void => {
+      const token = hitTokens.get(el);
+      if (token) {
+        hitTokens.delete(el);
+        hitTracker.forgetItem(token);
+      }
+    };
+
+    const flushBatch = (): void => {
       if (hiddenCount !== lastBadge) {
         lastBadge = hiddenCount;
         badge(lastBadge);
       }
+      onFlush?.();
     };
 
     if (conceal) {
@@ -125,13 +168,22 @@ export function createItemFilterController<Item extends FilterableItem>({
     }
 
     subScope.add(() => {
+      if (activeScope === subScope) {
+        activeScope = undefined;
+        reevaluateActive = undefined;
+      }
+      for (const [el, item] of tracked) {
+        forgetHitToken(el);
+        onForgotten?.(item);
+      }
+      hitTokens.clear();
       applied.clear();
       checkedRemovers.clear();
       tracked.clear();
-      hitTracker.clear();
       hiddenCount = 0;
       lastBadge = 0;
       badge(0);
+      onFlush?.();
     });
 
     const clearApplied = (element: HTMLElement): void => {
@@ -155,7 +207,8 @@ export function createItemFilterController<Item extends FilterableItem>({
       // Dispose prior DOM mutations (such as `replace` text redactions) before
       // re-evaluating rules so text-matching filters stay idempotent.
       clearApplied(item.element);
-      const builtInHide = shouldBuiltInHide(item);
+      const rawBuiltIn = shouldBuiltInHide(item);
+      const builtInHide = Boolean(rawBuiltIn);
       let outcome = EMPTY_OUTCOME;
       if (customFilters.length > 0) {
         const matchedFilters: Filter[] = [];
@@ -167,9 +220,9 @@ export function createItemFilterController<Item extends FilterableItem>({
           ...(itemTestCondition ? { testCondition: itemTestCondition } : {}),
           onFilterMatch: (filter) => matchedFilters.push(filter),
         });
-        hitTracker.setItemMatches(item.element, matchedFilters);
+        hitTracker.setItemMatches(hitTokenFor(item.element), matchedFilters);
       } else {
-        hitTracker.forgetItem(item.element);
+        forgetHitToken(item.element);
       }
       const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
       const settled = willHide || item.pending !== true;
@@ -180,7 +233,8 @@ export function createItemFilterController<Item extends FilterableItem>({
         );
       }
       const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, applyOptions);
-      if (next?.hidden) {
+      const hidden = Boolean(next?.hidden);
+      if (hidden) {
         hiddenCount++;
         statsRecorder.recordHidden(
           item.element,
@@ -193,23 +247,31 @@ export function createItemFilterController<Item extends FilterableItem>({
       if (next) {
         applied.set(item.element, next);
       }
+      const builtInHidden = builtInHide && !outcome.kept && outcome.hiding === null;
+      onEvaluated?.(item, {
+        hidden,
+        customHidden: outcome.hiding !== null,
+        builtInHidden,
+        builtInReason: builtInHidden ? (rawBuiltIn as BuiltInHideReason<BuiltIn>) : null,
+      });
     };
 
     const forgetOne = (item: Item): void => {
       tracked.delete(item.element);
-      hitTracker.forgetItem(item.element);
+      forgetHitToken(item.element);
       clearApplied(item.element);
       const unmark = checkedRemovers.get(item.element);
       if (unmark) {
         unmark();
         checkedRemovers.delete(item.element);
       }
+      onForgotten?.(item);
     };
 
     const onItem = (item: Item): void => {
       tracked.set(item.element, item);
       evaluateOne(item);
-      updateBadge();
+      flushBatch();
     };
 
     subScope.add(source.onAdd(onItem));
@@ -219,7 +281,7 @@ export function createItemFilterController<Item extends FilterableItem>({
     subScope.add(
       source.onRemove((item) => {
         forgetOne(item);
-        updateBadge();
+        flushBatch();
       }),
     );
     if (source.onReset) {
@@ -230,7 +292,7 @@ export function createItemFilterController<Item extends FilterableItem>({
               forgetOne(item);
             }
           }
-          updateBadge();
+          flushBatch();
         }),
       );
     }
@@ -239,12 +301,15 @@ export function createItemFilterController<Item extends FilterableItem>({
       for (const item of tracked.values()) {
         evaluateOne(item);
       }
-      updateBadge();
+      flushBatch();
     };
   };
 
   const sync = (): void => {
-    const want = hasBuiltInRules() || customFilters.length > 0;
+    if (scope.disposed) {
+      return;
+    }
+    const want = !isPaused?.() && (hasBuiltInRules() || customFilters.length > 0);
     if (want && !activeScope) {
       activeScope = scope.child();
       reevaluateActive = startFiltering(activeScope);

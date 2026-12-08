@@ -480,10 +480,10 @@ export const SITE_QUICK_CONFIGS: Readonly<Record<string, SiteQuickConfig>> = {
     toggles: [
       { key: 'ts_hide_ads', label: 'Hide ads & boosts', defaultValue: true },
       { key: 'ts_hide_truth_plus', label: 'Hide Truth+ promos', defaultValue: true },
-      { key: 'ts_replies_hide_tag_only', label: 'Hide tag-only replies', defaultValue: false },
+      { key: 'ts_posts_hide_tag_only', label: 'Hide tag-only posts', defaultValue: false },
       {
-        key: 'ts_replies_limit_mentions',
-        label: 'Block @mention spam replies',
+        key: 'ts_posts_limit_mentions',
+        label: 'Block @mention spam',
         defaultValue: false,
       },
     ],
@@ -497,6 +497,7 @@ export const SITE_QUICK_CONFIGS: Readonly<Record<string, SiteQuickConfig>> = {
       ts_replies_hide_tag_only: false,
       ts_replies_limit_mentions: false,
       ts_replies_emoji_mode: 'allow',
+      ts_replies_min_words: 0,
       ts_replies_default_sort: 'default',
       ts_default_home_tab: 'default',
       ts_hide_account_carousel: false,

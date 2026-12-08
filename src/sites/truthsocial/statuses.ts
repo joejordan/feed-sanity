@@ -1172,3 +1172,116 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
     this.#removeListeners.emit(status);
   }
 }
+
+/**
+ * Multi-subscriber-safe filtered view over `TruthSocialStatusList` (e.g.
+ * top-level posts vs replies). Emits `onRemove` when a Virtuoso-recycled item
+ * flips out of `predicate` and `onAdd` when it flips in.
+ */
+export function filterStatusSource(
+  source: Pick<TruthSocialStatusList, 'onAdd' | 'onUpdate' | 'onRemove' | 'onReset'>,
+  predicate: (status: TruthSocialStatus) => boolean,
+): ItemFilterSource<TruthSocialStatus> {
+  const included = new Map<HTMLElement, TruthSocialStatus>();
+  const addListeners = new Listeners<[TruthSocialStatus]>(log);
+  const updateListeners = new Listeners<[TruthSocialStatus]>(log);
+  const removeListeners = new Listeners<[TruthSocialStatus]>(log);
+  const resetListeners = new Listeners<[]>(log);
+
+  let started = false;
+  const stops: Array<() => void> = [];
+
+  const evict = (statusEl: HTMLElement): void => {
+    const prev = included.get(statusEl);
+    if (prev) {
+      included.delete(statusEl);
+      removeListeners.emit(prev);
+    }
+  };
+
+  const ensureStarted = (): void => {
+    if (started) {
+      return;
+    }
+    started = true;
+    const syncStatus = (status: TruthSocialStatus): void => {
+      const prev = included.get(status.statusElement);
+      if (!predicate(status)) {
+        evict(status.statusElement);
+        return;
+      }
+      if (prev && prev.element !== status.element) {
+        // Hide container changed (e.g. Virtuoso wrapper swap): release the old container first.
+        included.delete(status.statusElement);
+        removeListeners.emit(prev);
+        included.set(status.statusElement, status);
+        addListeners.emit(status);
+        return;
+      }
+      included.set(status.statusElement, status);
+      if (prev) {
+        updateListeners.emit(status);
+      } else {
+        addListeners.emit(status);
+      }
+    };
+    const register = (stop: () => void): void => {
+      if (!started) {
+        stop();
+        return;
+      }
+      stops.push(stop);
+    };
+    register(source.onAdd(syncStatus));
+    if (!started) {
+      return;
+    }
+    register(source.onUpdate(syncStatus));
+    register(source.onRemove((status) => evict(status.statusElement)));
+    register(
+      source.onReset(() => {
+        for (const el of [...included.keys()]) {
+          if (!el.isConnected) {
+            evict(el);
+          }
+        }
+        resetListeners.emit();
+      }),
+    );
+  };
+
+  const maybeStop = (): void => {
+    if (addListeners.size + updateListeners.size + removeListeners.size + resetListeners.size > 0) {
+      return;
+    }
+    started = false;
+    for (const stop of stops.splice(0)) {
+      stop();
+    }
+    included.clear();
+  };
+
+  const subscribe = <Args extends unknown[]>(
+    listeners: Listeners<Args>,
+    listener: (...args: Args) => void,
+  ): (() => void) => {
+    const remove = listeners.add(listener);
+    ensureStarted();
+    return () => {
+      remove();
+      maybeStop();
+    };
+  };
+
+  return {
+    onAdd(listener) {
+      for (const status of included.values()) {
+        callSafely(log, listener, status);
+      }
+      return subscribe(addListeners, listener);
+    },
+    onUpdate: (listener) => subscribe(updateListeners, listener),
+    onRemove: (listener) => subscribe(removeListeners, listener),
+    onReset: (listener) => subscribe(resetListeners, listener),
+  };
+}

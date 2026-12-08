@@ -1,7 +1,14 @@
 import type { SiteThemeMapping, ThemePalette } from '../../core/theming';
 import { OWN_ATTR } from '../../core/surface';
 import { hexToRgbTriplet, hexWithAlpha, mixHex, TEXT_INPUT_SELECTOR } from '../../core/theming';
-import { TS_STATUS_SELECTOR } from './selectors';
+import {
+  TS_ANNOUNCEMENT_SELECTOR,
+  TS_QUOTED_STATUS_SELECTOR,
+  TS_RIGHT_RAIL_SELECTOR,
+  TS_SIGN_UP_PANEL_SELECTOR,
+  TS_STATUS_SELECTOR,
+  TS_TRUTH_PLUS_PANEL_SELECTOR,
+} from './selectors';
 
 const placeholderToneOf = (p: ThemePalette): string => mixHex(p.surfaceAlt, p.border, 0.6);
 
@@ -147,7 +154,7 @@ nav.sticky {
  * Wrapping root polarity in :where(...) keeps utility specificity at (0, 1, 0) so
  * later semantic component rules (popups, quoted posts, inputs, hover tints) win cleanly. */
 :where(html.dark) :is(.dark\\:bg-gray-900, .dark\\:bg-gray-900\\!),
-:where(html:not(.dark)) .bg-white:not(:where(${TRUTHSOCIAL_MEDIA_EXCLUDE})) {
+:where(html:not(.dark)) .bg-white:not(:where(${TRUTHSOCIAL_MEDIA_EXCLUDE}, [role="switch"], [role="switch"] *)) {
   background-color: var(--fs-reveal-canvas, ${p.background}) !important;
 }
 :where(html.dark) .dark\\:bg-gray-900\\/90,
@@ -224,7 +231,7 @@ ${TS_STATUS_SELECTOR} {
 ${TS_STATUS_SELECTOR}:hover {
   background-color: ${hoverTint} !important;
 }
-[data-testid="quoted-status"] {
+${TS_QUOTED_STATUS_SELECTOR} {
   background-color: ${p.surface} !important;
   border-color: ${p.border} !important;
   color: ${p.text} !important;
@@ -245,9 +252,9 @@ p[data-testid="markup"] a[href^="http"] {
 }
 
 /* === 4. Right rail cards, announcements, modals, dropdown menus, Messages dock, and inputs === */
-[data-testid="truth-plus-panel"],
-[data-testid="announcement"],
-[data-testid="sign-up-panel"],
+${TS_TRUTH_PLUS_PANEL_SELECTOR},
+${TS_ANNOUNCEMENT_SELECTOR},
+${TS_SIGN_UP_PANEL_SELECTOR},
 ${TRUTHSOCIAL_POPUP_SELECTOR_LIST},
 div.messages-trigger {
   background-color: ${p.surface} !important;
@@ -266,7 +273,7 @@ div.messages-trigger {
   button[aria-label="Previous"]
 ).text-white:not([data-testid="video-container"] *) {
   background-color: ${p.surface} !important;
-  border: 1px solid ${p.border} !important;
+  box-shadow: inset 0 0 0 1px ${p.border} !important;
   color: ${p.text} !important;
 }
 /* Crisp hover feedback for left-column navigation links and dropdown menu items
@@ -283,19 +290,13 @@ span.bg-primary-500 {
   background-color: ${p.accent} !important;
   color: ${p.accentText} !important;
 }
+/* Keep textarea/select specificity at (0,0,1) so compileBaseChromeCss's
+ * [role="combobox"] textarea / searchContainers transparent-inner rules win. */
 ${TEXT_INPUT_SELECTOR},
-textarea:not([${OWN_ATTR}], .bg-transparent),
-select:not([${OWN_ATTR}]),
-[role="combobox"] {
+textarea:not(:where([${OWN_ATTR}], .bg-transparent)),
+select:not(:where([${OWN_ATTR}])) {
   background-color: ${p.surfaceAlt} !important;
   border-color: ${p.border} !important;
-  color: ${p.text} !important;
-}
-[role="combobox"] ${TEXT_INPUT_SELECTOR},
-[role="combobox"] textarea,
-form > div.rounded-2xl textarea {
-  background-color: transparent !important;
-  border-color: transparent !important;
   color: ${p.text} !important;
 }
 
@@ -311,8 +312,12 @@ em-emoji-picker {
   surfaces: {
     transparentShell: ['aside.sticky', 'nav.sticky'],
     columns: ['main'],
-    softSurfaces: ['[data-testid="announcement"]', '[data-testid="sign-up-panel"]'],
-    leafCards: ['[data-testid="truth-plus-panel"]'],
+    softSurfaces: [TS_ANNOUNCEMENT_SELECTOR, TS_SIGN_UP_PANEL_SELECTOR],
+    leafCards: [
+      TS_TRUTH_PLUS_PANEL_SELECTOR,
+      TS_QUOTED_STATUS_SELECTOR,
+      `${TS_RIGHT_RAIL_SELECTOR} section:not(:has(${TS_TRUTH_PLUS_PANEL_SELECTOR}, ${TS_ANNOUNCEMENT_SELECTOR}, ${TS_SIGN_UP_PANEL_SELECTOR}, section))`,
+    ],
     overlayScopes: [
       '[data-testid="modal"]',
       '[data-testid="modal-component"]',

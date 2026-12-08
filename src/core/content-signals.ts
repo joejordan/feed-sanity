@@ -351,19 +351,6 @@ export function countActiveContentShields(state: ContentShieldState): number {
   return count;
 }
 
-function sameShieldState(a: ContentShieldState, b: ContentShieldState): boolean {
-  return (
-    a.mediaMode === b.mediaMode &&
-    a.linkMode === b.linkMode &&
-    a.hideTagOnly === b.hideTagOnly &&
-    a.limitMentions === b.limitMentions &&
-    a.maxMentions === b.maxMentions &&
-    a.emojiMode === b.emojiMode &&
-    a.maxEmojis === b.maxEmojis &&
-    a.minWords === b.minWords
-  );
-}
-
 function sameEffectiveShieldState(a: ContentShieldState, b: ContentShieldState): boolean {
   return (
     a.mediaMode === b.mediaMode &&
@@ -436,7 +423,6 @@ export function summarizeContentShields(
  */
 export class ContentShieldTracker {
   readonly #counts = new Map<string, number>();
-  readonly #states = new Map<string, ContentShieldState>();
   readonly #listeners = new Listeners(createLogger('content-shields'));
   #version = 0;
 
@@ -467,24 +453,9 @@ export class ContentShieldTracker {
   }
 
   clearScope(scopeId: string): void {
-    const removedCount = this.#counts.delete(scopeId);
-    const removedState = this.#states.delete(scopeId);
-    if (!removedCount && !removedState) {
+    if (!this.#counts.delete(scopeId)) {
       return;
     }
-    this.#notify();
-  }
-
-  stateFor(scopeId: string): ContentShieldState | undefined {
-    return this.#states.get(scopeId);
-  }
-
-  setScopeState(scopeId: string, state: ContentShieldState): void {
-    const prev = this.#states.get(scopeId);
-    if (prev && sameShieldState(prev, state)) {
-      return;
-    }
-    this.#states.set(scopeId, state);
     this.#notify();
   }
 

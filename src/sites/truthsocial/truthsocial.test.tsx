@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeatureRunner } from '../../core/app';
+import { getContentShieldTracker } from '../../core/content-signals';
+import { getFilterHitTracker } from '../../core/filter-hits';
 import { CUSTOM_FILTERS_KEY, newAction, newCondition, newFilter } from '../../core/filter-types';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
@@ -13,10 +15,13 @@ import {
 } from '../../core/theming';
 import { testFilterAgainstSample } from '../../ui/filters/tester';
 import { createTruthSocialPage } from './feature';
+import tsFeedFilters from './features/feed-filters';
+import tsReplyFilters from './features/reply-filters';
+import tsThreadAids from './features/thread-aids';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from './filter-schema';
 import { truthSocialFeatures, truthSocialSite } from './index';
 import { TS_INTERSTITIAL_AD_SELECTOR } from './selectors';
-import { buildTruthSocialStatus } from './statuses';
+import { buildTruthSocialStatus, filterStatusSource } from './statuses';
 import { truthSocialThemeMapping } from './theme-mapping';
 import { readTruthSocialVideoSources } from './videos';
 
@@ -934,9 +939,34 @@ describe('truthSocialSite adapter', () => {
     expect(lightCss).toContain(
       '[data-testid="spinner"] .animate-spinner:not(.after\\:bg-white)::after',
     );
-    expect(lightCss).toContain('textarea:not([data-feed-sanity], .bg-transparent)');
-    expect(lightCss).toContain('form > div.rounded-2xl textarea');
+    expect(lightCss).toContain('textarea:not(:where([data-feed-sanity], .bg-transparent))');
+    expect(lightCss).toContain('form > div.rounded-2xl:has(textarea) textarea');
     expect(lightCss).toContain('button[title="Close"]');
+    expect(lightCss).toContain('box-shadow: inset 0 0 0 1px');
+    expect(lightCss).toContain('[role="switch"], [role="switch"] *');
+    expect(truthSocialThemeMapping.surfaces?.leafCards).toContain('[data-testid="quoted-status"]');
+    const rightRailLeafCardSel = truthSocialThemeMapping.surfaces?.leafCards?.find((s) =>
+      s.includes('main + aside'),
+    );
+    expect(rightRailLeafCardSel).toBeDefined();
+    if (rightRailLeafCardSel) {
+      const mainEl = document.createElement('main');
+      const asideEl = document.createElement('aside');
+      const plainSection = document.createElement('section');
+      const plusSection = document.createElement('section');
+      const plusPanel = document.createElement('div');
+      plusPanel.setAttribute('data-testid', 'truth-plus-panel');
+      plusSection.append(plusPanel);
+      const nestedOuter = document.createElement('section');
+      const nestedInner = document.createElement('section');
+      nestedOuter.append(nestedInner);
+      asideEl.append(plainSection, plusSection, nestedOuter);
+      document.body.append(mainEl, asideEl);
+      expect(plainSection.matches(rightRailLeafCardSel)).toBe(true);
+      expect(plusSection.matches(rightRailLeafCardSel)).toBe(false);
+      expect(nestedOuter.matches(rightRailLeafCardSel)).toBe(false);
+      expect(nestedInner.matches(rightRailLeafCardSel)).toBe(true);
+    }
     expect(lightCss).not.toMatch(
       /\[data-testid="modal-component"\](?:\s*,|\s*\{)[^{}]*\{[^}]*background-color:/,
     );
@@ -1082,5 +1112,356 @@ describe('truthSocialSite adapter', () => {
     await vi.waitFor(() => {
       expect(onNewest).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('applies custom Keep/Hide rules and video pausing on replies without wiping shared FilterHitTracker counts or counting ads as shields', async () => {
+    const { list } = mountShell('/@op/posts/9999');
+
+    const focalPost = buildStatusItem({
+      index: 0,
+      id: '9999',
+      author: 'op',
+      bodyHtml: 'Focal thread post.',
+    });
+    const adPost = buildStatusItem({
+      index: 1,
+      id: '9001',
+      author: 'sponsor',
+      bodyHtml: 'Buy now!',
+      isPromoted: true,
+    });
+    const emojiPost = buildStatusItem({
+      index: 2,
+      id: '9002',
+      author: 'emojiuser',
+      bodyHtml: '🔥🔥🔥',
+    });
+    const customHiddenPost = buildStatusItem({
+      index: 3,
+      id: '9003',
+      author: 'spammer',
+      bodyHtml: 'Check out this spamword offer today',
+    });
+    const keptImageReply = buildStatusItem({
+      index: 4,
+      id: '9004',
+      author: 'vip',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const customHiddenReply = buildStatusItem({
+      index: 5,
+      id: '9005',
+      author: 'replyspam',
+      bodyHtml: 'Another spamword reply here',
+      isReply: true,
+    });
+    const videoOnlyReply = buildStatusItem({
+      index: 6,
+      id: '9006',
+      author: 'clipper',
+      bodyHtml: null,
+      hasVideo: true,
+      isReply: true,
+    });
+    const replyVideo = videoOnlyReply.querySelector('video')!;
+    Object.defineProperty(replyVideo, 'paused', { value: false, configurable: true });
+    const pauseSpy = vi.spyOn(replyVideo, 'pause').mockImplementation(() => undefined);
+
+    list.append(
+      focalPost,
+      adPost,
+      emojiPost,
+      customHiddenPost,
+      keptImageReply,
+      customHiddenReply,
+      videoOnlyReply,
+    );
+
+    const keepVip = newFilter({
+      name: 'Keep VIP',
+      conditions: [{ ...newCondition('author'), values: ['vip'] }],
+      actions: [newAction('keep')],
+    });
+    const hideSpamword = newFilter({
+      name: 'Hide spamword',
+      conditions: [{ ...newCondition('text'), values: ['spamword'] }],
+      actions: [newAction('hide')],
+    });
+
+    const store = inMemoryStore({
+      'v2/truthsocial/test/options': {
+        ts_hide_ads: true,
+        ts_posts_emoji_mode: 'emoji-only',
+        ts_replies_media_mode: 'media-only',
+      },
+      [`v2/truthsocial/test/${CUSTOM_FILTERS_KEY}`]: [keepVip, hideSpamword],
+    });
+    const options = new Options(store, 'v2/truthsocial/test/options');
+    const data = new SavedData(store, 'v2/truthsocial/test');
+    const page = createTruthSocialPage(data);
+    const feedRunner = new FeatureRunner([tsFeedFilters], options, page, data);
+    const replyRunner = new FeatureRunner([tsReplyFilters], options, page, data);
+    await feedRunner.start();
+    await replyRunner.start();
+    cleanups.push(() => {
+      replyRunner.stop();
+      feedRunner.stop();
+      options.dispose();
+      data.dispose();
+    });
+
+    // Custom Keep overrides Reply Content Shields; custom Hide hides matching replies;
+    // collapsed video replies pause playback automatically.
+    await vi.waitFor(() => {
+      expect(adPost.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(emojiPost.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(customHiddenPost.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(keptImageReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(customHiddenReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(videoOnlyReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(pauseSpy).toHaveBeenCalled();
+    });
+
+    // ContentShieldTracker counts only Content-Shield-hidden items (excludes ads & custom rules).
+    const shieldTracker = getContentShieldTracker(data);
+    expect(shieldTracker.countFor('posts')).toBe(1);
+    expect(shieldTracker.countFor('replies')).toBe(1);
+
+    // Shared FilterHitTracker accumulates hits across both posts and replies.
+    const hitTracker = getFilterHitTracker(data);
+    expect(hitTracker.countFor(hideSpamword)).toBe(2);
+
+    // Clicking "Reveal all" on the inline thread bar pauses BOTH reply shields and custom
+    // rules on replies (leaving feed post hits untouched) and restores them on "Re-hide filtered".
+    await vi.waitFor(() => {
+      expect(document.querySelector('.fs-ts-reply-bar')).not.toBeNull();
+    });
+    const revealBtn = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('.fs-ts-reply-bar button'),
+    ).find((btn) => btn.textContent?.includes('Reveal all'));
+    expect(revealBtn).toBeDefined();
+    revealBtn?.click();
+    expect(customHiddenReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(videoOnlyReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(hitTracker.countFor(hideSpamword)).toBe(1);
+    expect(shieldTracker.countFor('replies')).toBe(0);
+    revealBtn?.click();
+    expect(customHiddenReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    expect(videoOnlyReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    expect(hitTracker.countFor(hideSpamword)).toBe(2);
+    expect(shieldTracker.countFor('replies')).toBe(1);
+
+    // Turning off reply shields drops reply shield count to 0 without wiping custom filter hits.
+    options.set('ts_replies_media_mode', 'allow');
+    expect(videoOnlyReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(shieldTracker.countFor('replies')).toBe(0);
+    expect(hitTracker.countFor(hideSpamword)).toBe(2);
+
+    // Stopping `ts_reply_filters` forgets only reply elements, leaving feed post hit count intact.
+    replyRunner.stop();
+    expect(hitTracker.countFor(hideSpamword)).toBe(1);
+  });
+
+  it('runs ts_thread_aids (OP badge & post-to-post SPA sort) independently of ts_reply_filters and mirrors ts_posts_* without ts_feed_filters', async () => {
+    const { main, list } = mountShell('/@alice/posts/7777');
+    const opReply = buildStatusItem({
+      index: 0,
+      id: '7778',
+      author: 'alice',
+      bodyHtml: 'Original poster clarification.',
+      isReply: true,
+    });
+    const emojiReply = buildStatusItem({
+      index: 1,
+      id: '7779',
+      author: 'bob',
+      bodyHtml: '🔥🔥🔥',
+      isReply: true,
+    });
+    list.append(opReply, emojiReply);
+
+    // Sort trigger for post 1 (`Trending` -> `Newest`).
+    const sortBtn1 = document.createElement('button');
+    sortBtn1.type = 'button';
+    sortBtn1.textContent = 'Trending';
+    sortBtn1.addEventListener('click', () => {
+      sortBtn1.textContent = 'Newest';
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      const newest = document.createElement('button');
+      newest.setAttribute('role', 'menuitem');
+      newest.textContent = 'Newest';
+      newest.addEventListener('click', () => menu.remove());
+      menu.append(newest);
+      document.body.append(menu);
+    });
+    main.prepend(sortBtn1);
+
+    const store = inMemoryStore({
+      'v2/truthsocial/test/options': {
+        ts_replies_highlight_op: true,
+        ts_replies_default_sort: 'newest',
+        ts_replies_match_posts: true,
+        ts_posts_emoji_mode: 'allow',
+      },
+    });
+    const options = new Options(store, 'v2/truthsocial/test/options');
+    // Register `tsFeedFilters` option specs without running `tsFeedFilters` itself.
+    if (tsFeedFilters.options) {
+      options.register(tsFeedFilters.options);
+    }
+    const data = new SavedData(store, 'v2/truthsocial/test');
+    const page = createTruthSocialPage(data);
+    const replyRunner = new FeatureRunner([tsReplyFilters], options, page, data);
+    const aidsRunner = new FeatureRunner([tsThreadAids], options, page, data);
+    await replyRunner.start();
+    await aidsRunner.start();
+    cleanups.push(() => {
+      replyRunner.stop();
+      aidsRunner.stop();
+      options.dispose();
+      data.dispose();
+    });
+
+    await vi.waitFor(() => {
+      expect(opReply.querySelector('.fs-ts-op-badge')?.textContent).toBe('OP');
+      expect(emojiReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(sortBtn1.textContent).toBe('Newest');
+    });
+
+    // Changing `ts_posts_emoji_mode` updates replies directly via options without `ts_feed_filters`.
+    options.set('ts_posts_emoji_mode', 'emoji-only');
+    await vi.waitFor(() => {
+      expect(emojiReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    });
+
+    // Stopping `ts_reply_filters` leaves `ts_thread_aids`'s OP badge intact.
+    replyRunner.stop();
+    expect(opReply.querySelector('.fs-ts-op-badge')?.textContent).toBe('OP');
+
+    // Post-to-post SPA navigation: stale `sortBtn1` ("Newest") is still mounted at `pushState`
+    // time, so `lastAppliedSortButton` must ignore it until post 2's "Trending" button mounts;
+    // OP badge must move from `@alice` to `@bob`.
+    history.pushState({}, '', '/@bob/posts/8888');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    sortBtn1.remove();
+    const onPost2Newest = vi.fn();
+    const sortBtn2 = document.createElement('button');
+    sortBtn2.type = 'button';
+    sortBtn2.textContent = 'Trending';
+    sortBtn2.addEventListener('click', () => {
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      const newest = document.createElement('button');
+      newest.setAttribute('role', 'menuitem');
+      newest.textContent = 'Newest';
+      newest.addEventListener('click', onPost2Newest);
+      menu.append(newest);
+      document.body.append(menu);
+    });
+    main.prepend(sortBtn2);
+
+    await vi.waitFor(() => {
+      expect(onPost2Newest).toHaveBeenCalledTimes(1);
+      expect(opReply.querySelector('.fs-ts-op-badge')).toBeNull();
+      expect(emojiReply.querySelector('.fs-ts-op-badge')?.textContent).toBe('OP');
+    });
+  });
+
+  it('filterStatusSource handles predicate flips, container swaps, multi-subscriber replay, and ref-counted teardown', () => {
+    type Listener<T> = (value: T) => void;
+    const adds = new Set<Listener<ReturnType<typeof buildTruthSocialStatus>>>();
+    const updates = new Set<Listener<ReturnType<typeof buildTruthSocialStatus>>>();
+    const removes = new Set<Listener<ReturnType<typeof buildTruthSocialStatus>>>();
+    const resets = new Set<() => void>();
+    let upstreamStarts = 0;
+    let upstreamStops = 0;
+
+    const stubSource = {
+      onAdd(fn: Listener<ReturnType<typeof buildTruthSocialStatus>>) {
+        upstreamStarts++;
+        adds.add(fn);
+        return () => {
+          adds.delete(fn);
+          upstreamStops++;
+        };
+      },
+      onUpdate(fn: Listener<ReturnType<typeof buildTruthSocialStatus>>) {
+        updates.add(fn);
+        return () => updates.delete(fn);
+      },
+      onRemove(fn: Listener<ReturnType<typeof buildTruthSocialStatus>>) {
+        removes.add(fn);
+        return () => removes.delete(fn);
+      },
+      onReset(fn: () => void) {
+        resets.add(fn);
+        return () => resets.delete(fn);
+      },
+    };
+
+    const { list } = mountShell('/');
+    const wrapA = buildStatusItem({ index: 0, id: '1', bodyHtml: 'Hello', isReply: false });
+    const wrapB = document.createElement('div');
+    wrapB.setAttribute('data-index', '9');
+    list.append(wrapA, wrapB);
+    const statusEl = wrapA.querySelector<HTMLElement>('[data-testid="status"]')!;
+
+    const replyView = filterStatusSource(stubSource, (s) => s.isReply);
+    const events1: string[] = [];
+    const events2: string[] = [];
+
+    const stop1 = [
+      replyView.onAdd((s) => events1.push(`add:${s.id}:${s.element.getAttribute('data-index')}`)),
+      replyView.onUpdate!((s) => events1.push(`upd:${s.id}`)),
+      replyView.onRemove((s) =>
+        events1.push(`rem:${s.id}:${s.element.getAttribute('data-index')}`),
+      ),
+    ];
+    expect(upstreamStarts).toBe(1);
+
+    // 1. Initial non-reply ignored; predicate flip to reply emits `onAdd`.
+    const asPost = buildTruthSocialStatus(statusEl);
+    for (const fn of adds) {
+      fn(asPost);
+    }
+    expect(events1).toEqual([]);
+
+    const asReply = { ...asPost, isReply: true };
+    for (const fn of updates) {
+      fn(asReply);
+    }
+    expect(events1).toEqual(['add:1:0']);
+
+    // 2. Second subscriber receives replay without double-notifying subscriber 1.
+    const stop2 = replyView.onAdd((s) => events2.push(`add:${s.id}`));
+    expect(events2).toEqual(['add:1']);
+    expect(events1).toEqual(['add:1:0']);
+
+    // 3. Container swap (`element` changes) emits `onRemove(prev)` then `onAdd(next)`.
+    const swapped = { ...asReply, element: wrapB };
+    for (const fn of updates) {
+      fn(swapped);
+    }
+    expect(events1).toEqual(['add:1:0', 'rem:1:0', 'add:1:9']);
+
+    // 4. Predicate flip back to non-reply emits `onRemove`.
+    const flippedBack = { ...swapped, isReply: false };
+    for (const fn of updates) {
+      fn(flippedBack);
+    }
+    expect(events1).toEqual(['add:1:0', 'rem:1:0', 'add:1:9', 'rem:1:9']);
+
+    // 5. Ref-counted teardown: upstream stays alive until final subscriber unsubscribes.
+    stop2();
+    expect(upstreamStops).toBe(0);
+    for (const stop of stop1) {
+      stop();
+    }
+    expect(upstreamStops).toBe(1);
   });
 });
