@@ -27,6 +27,7 @@ import {
   SKY_WIDTH,
 } from './nebula-sky';
 import { derivePalette, mixRgb, rgbCss, WHITE } from './palette';
+import { CLOCK_TURN } from './scene-host';
 
 const nebulaParams = deriveEffectParams(NEBULA_PARAM_SPECS, (p) => ({
   density: p.density as number,
@@ -140,11 +141,9 @@ const PARALLAX = 38;
 /** Slow idle sway of the nearest star layer, in CSS px. */
 const SWAY = 30;
 /**
- * The host wraps the scene clock every hour (`CLOCK_WRAP_SECONDS` in scene-host.ts).
- * Each sway term turns a whole number of times in that hour, so the sky and the
+ * Each sway term turns a whole number of times per clock wrap, so the sky and the
  * planet sit in the same place on both sides of the wrap instead of jumping.
  */
-const CLOCK_TURN = (Math.PI * 2) / 3600;
 const SWAY_X_RATE = 26 * CLOCK_TURN;
 const SWAY_X_SLOW_RATE = 11 * CLOCK_TURN;
 const SWAY_Y_RATE = 21 * CLOCK_TURN;

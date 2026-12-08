@@ -22,10 +22,12 @@ import {
   compileChromeUiCss,
   compileRibbonRule,
   compileUiThemeCss,
+  resolveRibbonHeight,
 } from './compile-ui';
 import {
   formatRootSelectors,
   LOADER_SCOPE,
+  TEXT_FIELD_SELECTORS,
   TEXT_INPUT_SELECTOR,
   withThemeLayerOrder,
   wrapThemeLayer,
@@ -48,6 +50,9 @@ export function compileChromeHostCss(
   const ribbonCss = compileRibbonRule(chrome.ribbon, 'body::before', 'fixed', 2_147_483_640);
   if (ribbonCss) {
     rules.push(ribbonCss);
+    if (chrome.ribbon && chrome.ribbon.position !== 'bottom') {
+      rules.push(`:root { --fs-ribbon-top: ${resolveRibbonHeight(chrome.ribbon)}px; }`);
+    }
   }
   if (!hasLiveBackdrop && chrome.ambientGlow?.enabled && chrome.ambientGlow.spots.length > 0) {
     const layers = chrome.ambientGlow.spots.map((spot) => {
@@ -117,7 +122,7 @@ function compileFontOverrideCss(fontFamily: string, target: 'host' | 'shadow'): 
   return [
     `:root {\n  ${varDecls}\n}`,
     `html, body {\n  font-family: ${fontFamily} !important;\n}`,
-    `${TEXT_INPUT_SELECTOR}, textarea, select, button {\n  font-family: inherit;\n}`,
+    `${TEXT_INPUT_SELECTOR}, textarea, select, button, td, th {\n  font-family: inherit;\n}`,
   ].join('\n\n');
 }
 
@@ -256,11 +261,14 @@ function compileBaseChromeCss(
 
   const searchContainers = mapping.surfaces?.searchContainers?.flatMap(splitSelectorList);
   if (searchContainers && searchContainers.length > 0) {
+    const innerInputs = searchContainers.flatMap((sel) =>
+      TEXT_FIELD_SELECTORS.map((field) => `${sel} ${field}`),
+    );
     parts.push(
       `${searchContainers.join(',\n')} {\n  background-color: ${palette.surfaceAlt} !important;\n  border-color: ${palette.border} !important;\n  color: ${palette.text} !important;\n}`,
       `${searchContainers.map((sel) => `${sel}:focus-within`).join(',\n')} {\n  border-color: ${palette.accent} !important;\n  outline: none !important;\n}`,
-      `${searchContainers.map((sel) => `${sel} ${TEXT_INPUT_SELECTOR}`).join(',\n')} {\n  background-color: transparent !important;\n  border-color: transparent !important;\n  box-shadow: none !important;\n  outline: none !important;\n  color: ${palette.text} !important;\n}`,
-      `${searchContainers.map((sel) => `${sel} ${TEXT_INPUT_SELECTOR}::placeholder`).join(',\n')} {\n  color: ${palette.textMuted} !important;\n}`,
+      `${innerInputs.join(',\n')} {\n  background-color: transparent !important;\n  border-color: transparent !important;\n  box-shadow: none !important;\n  outline: none !important;\n  color: ${palette.text} !important;\n}`,
+      `${innerInputs.map((sel) => `${sel}::placeholder`).join(',\n')} {\n  color: ${palette.textMuted} !important;\n}`,
     );
   }
 

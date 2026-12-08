@@ -5,11 +5,18 @@ import type { FilterFields } from '../../core/filter-engine';
 import type { OptionSpec } from '../../core/options';
 import type { Scope } from '../../core/scope';
 import { defineCapabilityFeature } from '../../capabilities';
-import { queryDeepAll } from '../../core/dom';
 import { createLazyFields } from '../../core/filter-engine';
-import { OWN_ATTR } from '../../core/surface';
-import { parseKeywords } from './apply-filter-outcome';
+import { parseKeywords, pauseMediaIn } from './apply-filter-outcome';
 import { createItemFilterController } from './item-filters';
+
+export interface ExtraFeedToggle {
+  readonly key: string;
+  readonly title: string;
+  readonly description: string;
+  readonly default?: boolean;
+  readonly keywords?: readonly string[];
+  readonly matches: (item: FeedItem) => boolean;
+}
 
 export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly id: string;
@@ -17,11 +24,18 @@ export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly prefix: string;
   /** CSS selector matching pending feed items for zero-flash `concealPending`. */
   readonly itemSelector: string;
+  /** Singular noun used in filter notes and bulk keyword copy (default `'post'`). */
+  readonly itemNoun?: string;
   readonly sponsoredTitle: string;
   readonly sponsoredDescription: string;
+  readonly sponsoredDefault?: boolean;
   readonly suggestedTitle: string;
   readonly suggestedDescription: string;
+  readonly suggestedDefault?: boolean;
+  readonly keywordsTitle?: string;
   readonly keywordsDescription?: string;
+  /** Optional site-specific Quick Shield toggles evaluated alongside sponsored/suggested/keywords. */
+  readonly extraToggles?: readonly ExtraFeedToggle[];
   /** Optional hook notified whenever the sponsored-hiding toggle changes (e.g. MAIN-world Network Tap). */
   readonly onSponsoredChange?: (page: P, enabled: boolean, scope: Scope) => void;
 }
@@ -46,14 +60,6 @@ function fallbackFields(item: FeedItem): FilterFields {
     suggested: () => (item.isSuggested ? 'suggested' : null),
   });
   return fields;
-}
-
-function pauseMediaIn(root: ParentNode): void {
-  for (const media of queryDeepAll(root, 'video, audio', OWN_ATTR)) {
-    if (media instanceof HTMLMediaElement && !media.paused) {
-      media.pause();
-    }
-  }
 }
 
 function matchesBuiltInHide(
@@ -88,6 +94,8 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
   const checkedAttr = `data-feed-sanity-${config.prefix}-checked`;
   const concealStyleId = `feed_sanity_${config.prefix}_conceal`;
 
+  const extraToggles = config.extraToggles ?? [];
+
   const optionsSpec: Record<string, OptionSpec> = {
     [sponsoredKey]: {
       section: 'Filtering',
@@ -95,7 +103,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
       title: config.sponsoredTitle,
       description: config.sponsoredDescription,
       keywords: ['ads', 'sponsored', 'promoted'],
-      default: true,
+      default: config.sponsoredDefault ?? true,
     },
     [suggestedKey]: {
       section: 'Filtering',
@@ -103,19 +111,28 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
       title: config.suggestedTitle,
       description: config.suggestedDescription,
       keywords: ['suggested', 'recommended', 'algorithm'],
-      default: true,
+      default: config.suggestedDefault ?? true,
     },
-    [keywordsKey]: {
+  };
+  for (const extra of extraToggles) {
+    optionsSpec[extra.key] = {
       section: 'Filtering',
-      group: 'Bulk Keyword Blocklist',
-      advanced: true,
-      title: 'Hide posts matching keywords',
-      description:
-        config.keywordsDescription ?? 'One keyword or phrase per line (case-insensitive).',
-      keywords: ['mute', 'words', 'blocklist'],
-      default: '',
-      multiline: true,
-    },
+      group: 'Quick Shields',
+      title: extra.title,
+      description: extra.description,
+      ...(extra.keywords ? { keywords: extra.keywords } : {}),
+      default: extra.default ?? false,
+    };
+  }
+  optionsSpec[keywordsKey] = {
+    section: 'Filtering',
+    group: 'Bulk Keyword Blocklist',
+    advanced: true,
+    title: config.keywordsTitle ?? 'Hide posts matching keywords',
+    description: config.keywordsDescription ?? 'One keyword or phrase per line (case-insensitive).',
+    keywords: ['mute', 'words', 'blocklist'],
+    default: '',
+    multiline: true,
   };
 
   return defineCapabilityFeature<typeof optionsSpec, 'feed', P>({
@@ -127,6 +144,9 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
 
       let hideSponsored = options.get(sponsoredKey) === true;
       let hideSuggested = options.get(suggestedKey) === true;
+      const activeExtras = new Set<ExtraFeedToggle>(
+        extraToggles.filter((extra) => options.get(extra.key) === true),
+      );
       let rawKeywords = String(options.get(keywordsKey) ?? '');
       let keywords = parseKeywords(rawKeywords);
 
@@ -135,10 +155,20 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
         data,
         scope,
         badge,
-        itemNoun: 'post',
-        hasBuiltInRules: () => hideSponsored || hideSuggested || keywords.length > 0,
-        shouldBuiltInHide: (item) =>
-          matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords),
+        itemNoun: config.itemNoun ?? 'post',
+        hasBuiltInRules: () =>
+          hideSponsored || hideSuggested || keywords.length > 0 || activeExtras.size > 0,
+        shouldBuiltInHide: (item) => {
+          if (matchesBuiltInHide(item, hideSponsored, hideSuggested, keywords)) {
+            return true;
+          }
+          for (const extra of activeExtras) {
+            if (extra.matches(item)) {
+              return true;
+            }
+          }
+          return false;
+        },
         fallbackFields,
         onHide: pauseMediaIn,
         classifyHidden: (item) => {
@@ -181,6 +211,20 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
         hideSuggested = next;
         sync();
       });
+      for (const extra of extraToggles) {
+        options.watch(extra.key, (val) => {
+          const next = val === true;
+          if (next === activeExtras.has(extra)) {
+            return;
+          }
+          if (next) {
+            activeExtras.add(extra);
+          } else {
+            activeExtras.delete(extra);
+          }
+          sync();
+        });
+      }
       options.watch(keywordsKey, (val) => {
         const nextRaw = String(val ?? '');
         if (nextRaw === rawKeywords) {

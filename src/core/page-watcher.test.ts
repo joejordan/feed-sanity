@@ -107,6 +107,62 @@ describe('PageWatcher', () => {
 
       expect(added).not.toHaveBeenCalled();
     });
+
+    it('reports mutated parents on Text-node changes with per-batch deduplication while ignoring OWN_ATTR additions, skipped tags, and disconnected targets', async () => {
+      const mutated = vi.fn();
+      const box = document.createElement('div');
+      const ownHost = document.createElement('div');
+      ownHost.setAttribute(OWN_ATTR, 'slot');
+      const skipped = document.createElement('style');
+      document.body.append(box, ownHost, skipped);
+
+      const stop = later(watcher.watchTree({ mutated }));
+
+      // Multiple Text-node additions on the same parent in one batch coalesce to one `mutated(box)` call.
+      const t1 = document.createTextNode('hello');
+      const t2 = document.createTextNode(' world');
+      box.append(t1, t2);
+      await vi.waitFor(() => expect(mutated).toHaveBeenCalledTimes(1));
+      expect(mutated).toHaveBeenLastCalledWith(box);
+
+      // Text-node removal also triggers `mutated(box)`.
+      mutated.mockClear();
+      t1.remove();
+      await vi.waitFor(() => expect(mutated).toHaveBeenCalledTimes(1));
+      expect(mutated).toHaveBeenLastCalledWith(box);
+
+      // Inserting OWN_ATTR children into a host parent, mutating an OWN_ATTR target, or mutating a
+      // skipped tag must not fire `mutated`.
+      mutated.mockClear();
+      const ownChild = document.createElement('span');
+      ownChild.setAttribute(OWN_ATTR, 'badge');
+      box.append(ownChild);
+      ownHost.append(document.createTextNode('inside own'));
+      skipped.append(document.createTextNode('body {}'));
+      await sleep(20);
+      expect(mutated).not.toHaveBeenCalled();
+
+      // Mutating a target that is detached in the same turn never reports the disconnected target.
+      const transient = document.createElement('p');
+      document.body.append(transient);
+      transient.append(document.createTextNode('gone'));
+      transient.remove();
+      await vi.waitFor(() => expect(mutated).toHaveBeenCalledWith(document.body));
+      expect(mutated).not.toHaveBeenCalledWith(transient);
+
+      // Removing an OWN_ATTR child still reports `mutated(box)` (symmetric with `removed` self-healing).
+      mutated.mockClear();
+      ownChild.remove();
+      await vi.waitFor(() => expect(mutated).toHaveBeenCalledTimes(1));
+      expect(mutated).toHaveBeenLastCalledWith(box);
+
+      // Stopping halts further `mutated` delivery.
+      mutated.mockClear();
+      stop();
+      box.append(document.createTextNode('after stop'));
+      await sleep(20);
+      expect(mutated).not.toHaveBeenCalled();
+    });
   });
 
   describe('watch', () => {

@@ -164,6 +164,18 @@ export function initSiteTheme(
     }
   });
 
+  let stopEffectsModeWatch: (() => void) | undefined;
+  if (library) {
+    const syncEffectsMode = (): void => {
+      if (!disposed) {
+        controller.setEffectsMode?.(library.getEffectsMode());
+      }
+    };
+    syncEffectsMode();
+    stopEffectsModeWatch = library.onChange(syncEffectsMode);
+    void library.ready.then(syncEffectsMode);
+  }
+
   const globalSync = library
     ? connectGlobalThemeSync({
         data,
@@ -211,6 +223,7 @@ export function initSiteTheme(
       }
       disposed = true;
       stopWatch();
+      stopEffectsModeWatch?.();
       globalSync?.dispose();
       controller.dispose();
     },

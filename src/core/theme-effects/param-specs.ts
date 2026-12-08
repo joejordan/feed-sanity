@@ -20,6 +20,8 @@ export const BACKDROP_EFFECT_IDS = [
   'dot-spotlight',
   'jungle-canopy',
   'coral-shoreline',
+  'penny-candy',
+  'snowy-lane',
   'custom-scene',
   'custom-shader',
 ] as const;
@@ -35,6 +37,8 @@ export const SURFACE_FINISH_IDS = [
   'moonlit',
   'dappled',
   'caustic',
+  'glaze',
+  'snowcap',
 ] as const;
 export type SurfaceFinishId = (typeof SURFACE_FINISH_IDS)[number];
 
@@ -49,6 +53,8 @@ export const CLICK_EFFECT_IDS = [
   'petals',
   'seafoam',
   'stardust',
+  'sprinkles',
+  'snowflakes',
 ] as const;
 export type ClickEffectId = (typeof CLICK_EFFECT_IDS)[number];
 
@@ -474,6 +480,70 @@ export const SHORELINE_PARAM_SPECS: readonly EffectParamSpec[] = [
   },
 ];
 
+export const PENNY_CANDY_PARAM_SPECS: readonly EffectParamSpec[] = [
+  backdropScaleParam('sweets', 'Floating sweets'),
+  backdropScaleParam('sprinkles', 'Sprinkle drizzle'),
+  backdropScaleParam('stripes', 'Wallpaper stripes'),
+  {
+    key: 'gumballs',
+    kind: 'boolean',
+    label: 'Gumball pile',
+    defaultValue: true,
+  },
+  {
+    key: 'pinwheels',
+    kind: 'boolean',
+    label: 'Spin sweets on scroll',
+    defaultValue: true,
+  },
+];
+
+export const LIGHT_PATTERNS = ['twinkle', 'chase', 'fade', 'steady', 'off'] as const;
+export type LightPattern = (typeof LIGHT_PATTERNS)[number];
+
+export const SNOWY_LANE_PARAM_SPECS: readonly EffectParamSpec[] = [
+  backdropScaleParam('snowfall', 'Snowfall'),
+  backdropScaleParam('wind', 'Wind'),
+  {
+    key: 'lights',
+    kind: 'enum',
+    label: 'Light pattern',
+    options: LIGHT_PATTERNS,
+    optionLabels: {
+      twinkle: 'Twinkle',
+      chase: 'Chase',
+      fade: 'Slow fade',
+      steady: 'Steady glow',
+      off: 'Unplugged',
+    },
+    defaultValue: 'twinkle',
+  },
+  {
+    key: 'life',
+    kind: 'boolean',
+    label: 'Life on the street',
+    defaultValue: true,
+  },
+  {
+    key: 'sleigh',
+    kind: 'boolean',
+    label: 'Sleigh sightings',
+    defaultValue: true,
+  },
+  {
+    key: 'closeSnow',
+    kind: 'boolean',
+    label: 'Snow in front of the page',
+    defaultValue: true,
+  },
+  {
+    key: 'frost',
+    kind: 'boolean',
+    label: 'Frost on the glass',
+    defaultValue: true,
+  },
+];
+
 /** Declarative parameter specifications keyed by backdrop engine ID. */
 export const BACKDROP_PARAM_SPECS: Readonly<
   Record<Exclude<BackdropEffectId, 'none'>, readonly EffectParamSpec[]>
@@ -488,6 +558,8 @@ export const BACKDROP_PARAM_SPECS: Readonly<
   'dot-spotlight': DOT_SPOTLIGHT_PARAM_SPECS,
   'jungle-canopy': CANOPY_PARAM_SPECS,
   'coral-shoreline': SHORELINE_PARAM_SPECS,
+  'penny-candy': PENNY_CANDY_PARAM_SPECS,
+  'snowy-lane': SNOWY_LANE_PARAM_SPECS,
   'custom-scene': [],
   'custom-shader': [],
 };
@@ -714,6 +786,8 @@ export const SURFACE_PARAM_SPECS: Readonly<Record<SurfaceFinishId, readonly Effe
     surfaceScaleParam('caustics', 'Caustic light'),
     surfaceScaleParam('rim', 'Sea-glass rim'),
   ],
+  glaze: [surfaceScaleParam('icing', 'Icing drips'), surfaceScaleParam('gloss', 'Glaze shine')],
+  snowcap: [surfaceScaleParam('snow', 'Snow cover'), surfaceScaleParam('glow', 'Candle glow')],
 };
 
 export const CLICK_PARAM_SPECS: Readonly<Record<ClickEffectId, readonly EffectParamSpec[]>> = {
@@ -816,6 +890,36 @@ export const CLICK_PARAM_SPECS: Readonly<Record<ClickEffectId, readonly EffectPa
       defaultValue: 'both',
     },
     clickScaleParam('Burst size'),
+  ],
+  sprinkles: [
+    {
+      key: 'style',
+      kind: 'enum',
+      label: 'Burst style',
+      options: ['both', 'sprinkles', 'swirl'],
+      optionLabels: {
+        both: 'Peppermint & Sprinkles',
+        sprinkles: 'Sprinkles',
+        swirl: 'Peppermint',
+      },
+      defaultValue: 'both',
+    },
+    clickScaleParam('Burst size'),
+  ],
+  snowflakes: [
+    {
+      key: 'style',
+      kind: 'enum',
+      label: 'Flurry style',
+      options: ['both', 'flakes', 'puff'],
+      optionLabels: {
+        both: 'Puff & Flakes',
+        flakes: 'Snowflakes',
+        puff: 'Snow puff',
+      },
+      defaultValue: 'both',
+    },
+    clickScaleParam('Flurry size'),
   ],
 };
 

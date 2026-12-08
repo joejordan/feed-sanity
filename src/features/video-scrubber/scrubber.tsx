@@ -83,6 +83,8 @@ interface ScrubberProps {
   place: Watched<StripPlace>;
   /** Hides one of Facebook's elements, and returns a function that shows it again. */
   hide: (element: Element) => () => void;
+  /** Optional live-stream detector for finite-duration DVR streams (e.g. YouTube Live). */
+  isLive?: () => boolean;
 }
 
 /**
@@ -96,7 +98,7 @@ interface ScrubberProps {
  * in for is hidden only while it shows, so that bar is never hidden with
  * nothing in its place.
  */
-export function Scrubber({ video, place, hide }: ScrubberProps) {
+export function Scrubber({ video, place, hide, isLive }: ScrubberProps) {
   const media = useMedia(video);
   const { left, right, hides } = useSyncExternalStore(place.subscribe, place.get);
   const seeker = useMemo(() => new Seeker(video), [video]);
@@ -139,7 +141,7 @@ export function Scrubber({ video, place, hide }: ScrubberProps) {
   }, [video, seeker]);
 
   const { duration } = media;
-  const shows = isSeekable(duration) && !inFullscreen;
+  const shows = isSeekable(duration) && !inFullscreen && !isLive?.();
   // Preact runs this after the next paint, so for a frame Facebook's bar and
   // the strip can both show, or neither. The feature's hider shows the bar
   // again at once when the feature stops.

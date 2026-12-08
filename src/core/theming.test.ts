@@ -2,15 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FB_MODE_SYNC_ATTR } from '../facebook/display-mode-page';
 import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../facebook/feature';
 import { facebookThemeMapping } from '../sites/facebook/theme-mapping';
+import { gmailThemeMapping } from '../sites/gmail/theme-mapping';
+import { hackernewsThemeMapping } from '../sites/hackernews/theme-mapping';
 import { instagramThemeMapping } from '../sites/instagram/theme-mapping';
 import { xThemeMapping } from '../sites/x/theme-mapping';
+import { youtubeThemeMapping } from '../sites/youtube/theme-mapping';
 import { HOST_TAG, renderInShadow, setUserThemeCss } from '../ui/mount';
 import { createDomEnvironment } from './dom-env';
 import { SHELL_ATTR } from './surface';
-import { BACKDROP_SELECTOR, DEFAULT_THEME_EFFECTS } from './theme-effects';
-import { resolvePopups } from './theme-engine/materials';
+import {
+  BACKDROP_SELECTOR,
+  compileBackdropRevealCss,
+  DEFAULT_THEME_EFFECTS,
+  LIVE_THEMES,
+} from './theme-effects';
+import { compileMaterialCss, resolvePopups } from './theme-engine/materials';
 import {
   applyEarlyThemeCss,
+  applyLiveTheme,
   applyThemePreset,
   BUILTIN_THEMES,
   clearEarlyThemeStyle,
@@ -1058,6 +1067,71 @@ describe('first-class multi-site theming engine', () => {
     expect(document.querySelectorAll(`[${SHELL_ATTR}]`).length).toBe(0);
   });
 
+  it('anchors transparentShell landmarks in backdrop-shells so group/page wrappers inside [role="main"] reveal Studio backdrops and strip stale background heals', async () => {
+    const main = document.createElement('div');
+    main.setAttribute('role', 'main');
+    const groupHeader = document.createElement('div');
+    groupHeader.id = 'group-header';
+    const discussionRoot = document.createElement('div');
+    discussionRoot.dataset.pagelet = 'DiscussionRootSuccess';
+    const washWrapper = document.createElement('div');
+    washWrapper.id = 'group-wash-wrapper';
+    washWrapper.setAttribute('style', 'background-color: rgb(238, 233, 242);');
+    const layoutRow = document.createElement('div');
+    const feed = document.createElement('div');
+    feed.id = 'group-feed';
+    feed.setAttribute('role', 'feed');
+    const postCard = document.createElement('div');
+    postCard.id = 'group-post-card';
+    postCard.setAttribute('role', 'article');
+    const sidebarCard = document.createElement('div');
+    sidebarCard.id = 'group-about-card';
+
+    feed.append(postCard);
+    layoutRow.append(feed, sidebarCard);
+    washWrapper.append(layoutRow);
+    discussionRoot.append(washWrapper);
+    main.append(groupHeader, discussionRoot);
+    document.body.append(main);
+
+    const env = createDomEnvironment();
+    cleanups.push(() => env.dispose());
+    const controller = createThemeController(env, facebookThemeMapping, vi.fn());
+    cleanups.push(() => controller.dispose());
+
+    const royalCobalt = BUILTIN_THEMES.find((t) => t.id === 'royal-cobalt')!.palette;
+    controller.apply({
+      palette: royalCobalt,
+      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+    });
+
+    // Wrappers between `[role="main"]` and `[role="feed"]` (declared in `surfaces.transparentShell`)
+    // get `data-fs-shell` even when no `[data-pagelet^="FeedUnit_"]` cards exist.
+    expect(main.hasAttribute(SHELL_ATTR)).toBe(true);
+    expect(discussionRoot.hasAttribute(SHELL_ATTR)).toBe(true);
+    expect(washWrapper.hasAttribute(SHELL_ATTR)).toBe(true);
+    expect(layoutRow.hasAttribute(SHELL_ATTR)).toBe(true);
+    // Sibling header, feed cards, and sidebar cards are NOT marked as shells.
+    expect(groupHeader.hasAttribute(SHELL_ATTR)).toBe(false);
+    expect(postCard.hasAttribute(SHELL_ATTR)).toBe(false);
+    expect(sidebarCard.hasAttribute(SHELL_ATTR)).toBe(false);
+
+    // Deferred SPA mount of a new `[role="feed"]` wrapper marks its ancestors and clears any
+    // stale `HEAL_BG_ATTR` that may have been stamped before shell sync ran.
+    const lateWash = document.createElement('div');
+    lateWash.id = 'late-group-wash';
+    lateWash.setAttribute(HEAL_BG_ATTR, 'surface');
+    const lateFeed = document.createElement('div');
+    lateFeed.setAttribute('role', 'feed');
+    lateWash.append(lateFeed);
+    main.append(lateWash);
+
+    await vi.waitFor(() => {
+      expect(lateWash.hasAttribute(SHELL_ATTR)).toBe(true);
+      expect(lateWash.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    });
+  });
+
   it('morphs host and shadow colors smoothly on theme switches, skips initial boot & reduced motion, and cleans up after completion', () => {
     vi.useFakeTimers();
     try {
@@ -1609,5 +1683,705 @@ describe('first-class multi-site theming engine', () => {
     expect(facebookThemeMapping.surfaces?.searchContainers?.[0]).toContain(
       'label:not(form[role="search"] label):has(',
     );
+  });
+
+  it('routes YouTube search styling and Live Theme focus rings onto the rounded pill container and strips inner input/textarea borders', () => {
+    const eventHorizon = BUILTIN_THEMES.find((t) => t.id === 'event-horizon')!;
+    const css = compileHostThemeCss(
+      {
+        palette: eventHorizon.palette,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'snowcap' },
+      },
+      youtubeThemeMapping,
+    );
+
+    const searchContainers = youtubeThemeMapping.surfaces?.searchContainers ?? [];
+    expect(searchContainers).not.toContain('yt-searchbox');
+    expect(searchContainers.length).toBe(3);
+
+    // Outer `<yt-searchbox>` host is never painted directly as a rectangular search container.
+    expect(css).not.toMatch(/(?:^|\n)yt-searchbox(?::focus-within)?\s*\{/);
+    // Rounded pill and expanded focused container both receive `:focus-within` rings, while both
+    // inner `<input>` and `<textarea>` fields have focus rings and borders stripped.
+    for (const sel of searchContainers) {
+      expect(css).toContain(`${sel}:focus-within`);
+      expect(css).toContain(`${sel} textarea:focus-visible`);
+      expect(css).toContain(`${sel} textarea::placeholder`);
+    }
+
+    // Verify mutual exclusion & full coverage across direct-child Classic, single-line Unified, and expanded Unified DOM.
+    document.body.innerHTML = `
+      <yt-searchbox id="yt-host-classic" class="ytSearchboxComponentHost ytSearchboxComponentDesktop">
+        <div id="yt-pill-classic" class="ytSearchboxComponentInputBox ytSearchboxComponentInputBoxDark">
+          <form class="ytSearchboxComponentSearchForm"><input class="ytSearchboxComponentInput" type="text" /></form>
+        </div>
+      </yt-searchbox>
+      <yt-searchbox id="yt-host-single" class="ytSearchboxComponentHost ytSearchboxComponentHostUnified">
+        <div class="ytSearchboxComponentInputWrapper">
+          <div id="yt-container-single" class="ytSearchboxComponentInputContainer ytSearchboxComponentInputContainerUnified">
+            <div id="yt-pill-single" class="ytSearchboxComponentInputBox ytSearchboxComponentInputBoxUnified">
+              <form class="ytSearchboxComponentSearchForm"><textarea class="ytSearchboxComponentInput ytSearchboxComponentInputTextArea"></textarea></form>
+            </div>
+          </div>
+        </div>
+      </yt-searchbox>
+      <yt-searchbox id="yt-host-expanded" class="ytSearchboxComponentHost ytSearchboxComponentHostUnified ytSearchboxComponentHostIsFocused">
+        <div class="ytSearchboxComponentInputWrapper ytSearchboxComponentInputWrapperIsFocused">
+          <div id="yt-container-expanded" class="ytSearchboxComponentInputContainer ytSearchboxComponentInputContainerUnified ytSearchboxComponentInputContainerIsFocused">
+            <div id="yt-pill-expanded" class="ytSearchboxComponentInputBox ytSearchboxComponentInputBoxUnified ytSearchboxComponentInputBoxHasFocus">
+              <form class="ytSearchboxComponentSearchForm"><textarea class="ytSearchboxComponentInput ytSearchboxComponentInputTextArea"></textarea></form>
+            </div>
+          </div>
+        </div>
+      </yt-searchbox>
+    `;
+    const combined = searchContainers.join(', ');
+    expect(document.querySelector('#yt-host-classic')?.matches(combined)).toBe(false);
+    expect(document.querySelector('#yt-pill-classic')?.matches(combined)).toBe(true);
+    expect(document.querySelector('#yt-host-single')?.matches(combined)).toBe(false);
+    expect(document.querySelector('#yt-container-single')?.matches(combined)).toBe(false);
+    expect(document.querySelector('#yt-pill-single')?.matches(combined)).toBe(true);
+    expect(document.querySelector('#yt-host-expanded')?.matches(combined)).toBe(false);
+    expect(document.querySelector('#yt-container-expanded')?.matches(combined)).toBe(true);
+    expect(document.querySelector('#yt-pill-expanded')?.matches(combined)).toBe(false);
+
+    // Top chrome ribbons expose `--fs-ribbon-top` and shift YouTube's masthead & toolbar height down cleanly.
+    const ribbonCss = compileHostThemeCss(
+      { palette: eventHorizon.palette, chrome: eventHorizon.chrome! },
+      youtubeThemeMapping,
+    );
+    expect(ribbonCss).toContain(':root { --fs-ribbon-top: 3px; }');
+    expect(ribbonCss).toContain(
+      '--ytd-toolbar-height: calc(56px + var(--fs-ribbon-top, 0px)) !important;',
+    );
+    expect(ribbonCss).toContain('padding-top: var(--fs-ribbon-top, 0px) !important;');
+  });
+
+  it('handles YouTube Watch theming, non-overlapping feed cards, lockup hover halo suppression, shelf Show more rounding, and portal feedHoverStates', () => {
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!;
+    const eventHorizon = BUILTIN_THEMES.find((t) => t.id === 'event-horizon')!;
+
+    const watchLightCss = compileHostThemeCss({ palette: warmPaper.palette }, youtubeThemeMapping);
+    expect(watchLightCss).toContain(
+      '#cinematics, #cinematics-container, #cinematics-full-bleed-container {\n  display: none !important;\n}',
+    );
+    expect(watchLightCss).toContain(
+      `--yt-saturated-raised-background: ${warmPaper.palette.surface} !important;`,
+    );
+    expect(watchLightCss).toContain(
+      `--yt-saturated-text-primary: ${warmPaper.palette.text} !important;`,
+    );
+    expect(watchLightCss).toContain(
+      'html[dark] like-button-view-model lottie-component svg [stroke]:is(',
+    );
+    expect(watchLightCss).toContain('stroke: currentColor !important;');
+
+    const watchDarkCss = compileHostThemeCss(
+      { palette: eventHorizon.palette },
+      youtubeThemeMapping,
+    );
+    expect(watchDarkCss).toContain(
+      'html:not([dark]) like-button-view-model lottie-component svg [stroke]:is(',
+    );
+
+    // Backdrop-only reveal suppresses `#cinematics` without duplicating the rule when a palette is active.
+    const backdropOnlyReveal = compileBackdropRevealCss(
+      null,
+      'dark',
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+      youtubeThemeMapping,
+    );
+    expect(backdropOnlyReveal).toContain('#cinematics, #cinematics-container');
+    const paletteReveal = compileBackdropRevealCss(
+      eventHorizon.palette,
+      'dark',
+      { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+      youtubeThemeMapping,
+    );
+    expect(paletteReveal).not.toContain('#cinematics');
+    expect(youtubeThemeMapping.surfaces?.primaryCtas).toContain(
+      'ytd-subscribe-button-renderer button.ytSpecButtonShapeNextFilled',
+    );
+
+    // Nested `yt-lockup-view-model` or `ytd-backstage-post-renderer` inside
+    // `ytd-rich-item-renderer` must never double-match `leafCards`/`feedCards`, while
+    // standalone Watch `#related` lockups and unobtrusive Watch/Community leaf cards
+    // (description and standalone Community posts) match `leafCards`.
+    const leafSelector = (youtubeThemeMapping.surfaces?.leafCards ?? []).join(', ');
+    const feedSelector = (youtubeThemeMapping.surfaces?.feedCards ?? []).join(', ');
+    for (const feedSel of youtubeThemeMapping.surfaces?.feedCards ?? []) {
+      expect(youtubeThemeMapping.surfaces?.leafCards).toContain(feedSel);
+    }
+    expect(youtubeThemeMapping.surfaces?.softSurfaces).not.toContain(
+      'ytd-watch-metadata #description.ytd-watch-metadata',
+    );
+    expect(youtubeThemeMapping.surfaces?.softSurfaces).toContain('ytd-playlist-panel-renderer');
+    document.body.innerHTML = `
+      <ytd-rich-item-renderer id="rich-card">
+        <div id="content">
+          <yt-lockup-view-model id="nested-lockup"></yt-lockup-view-model>
+          <ytd-backstage-post-thread-renderer>
+            <ytd-backstage-post-renderer id="nested-post"></ytd-backstage-post-renderer>
+          </ytd-backstage-post-thread-renderer>
+        </div>
+      </ytd-rich-item-renderer>
+      <div id="related">
+        <yt-lockup-view-model id="standalone-lockup"></yt-lockup-view-model>
+      </div>
+      <ytd-watch-metadata>
+        <div id="description" class="ytd-watch-metadata"></div>
+      </ytd-watch-metadata>
+      <ytd-item-section-renderer>
+        <ytd-backstage-post-thread-renderer>
+          <ytd-backstage-post-renderer id="standalone-post"></ytd-backstage-post-renderer>
+        </ytd-backstage-post-thread-renderer>
+      </ytd-item-section-renderer>
+    `;
+    expect(document.querySelector('#rich-card')?.matches(leafSelector)).toBe(true);
+    expect(document.querySelector('#nested-lockup')?.matches(leafSelector)).toBe(false);
+    expect(document.querySelector('#nested-lockup')?.matches(feedSelector)).toBe(false);
+    expect(document.querySelector('#nested-post')?.matches(leafSelector)).toBe(false);
+    expect(document.querySelector('#standalone-lockup')?.matches(leafSelector)).toBe(true);
+    expect(document.querySelector('#standalone-lockup')?.matches(feedSelector)).toBe(true);
+    expect(document.querySelector('#description')?.matches(leafSelector)).toBe(true);
+    expect(document.querySelector('#description')?.matches(feedSelector)).toBe(false);
+    expect(document.querySelector('#standalone-post')?.matches(leafSelector)).toBe(true);
+
+    // YouTube suppresses per-video random-color `-12px` lockup touch-feedback hover halos
+    // (leaving nested menu button ripples intact), rounds feed cards via `surfaces.feedCardRadius`
+    // to match 12px thumbnails, and paints `feedHover` inset bars on a `::after` overlay
+    // (`feedHoverOverlay: true`) above flush video thumbnails and inline `#video-preview` portals.
+    expect(watchLightCss).toContain(
+      '.ytLockupViewModelHost > yt-touch-feedback-shape > .ytSpecTouchFeedbackShapeHoverEffect',
+    );
+    expect(watchLightCss).toContain(
+      '.button-container.ytd-rich-shelf-renderer {\n  border-radius: 9999px !important;\n}',
+    );
+    expect(backdropOnlyReveal).toContain(
+      '.ytLockupViewModelHost > yt-touch-feedback-shape > .ytSpecTouchFeedbackShapeHoverEffect',
+    );
+    expect(backdropOnlyReveal).toContain('.button-container.ytd-rich-shelf-renderer');
+    expect(backdropOnlyReveal).toContain('border-radius: 12px;');
+    expect(paletteReveal).not.toContain('ytSpecTouchFeedbackShapeHoverEffect');
+    expect(paletteReveal).not.toContain('.button-container.ytd-rich-shelf-renderer');
+
+    const finishCss = compileHostThemeCss(
+      {
+        palette: eventHorizon.palette,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'dappled' },
+      },
+      youtubeThemeMapping,
+    );
+    expect(finishCss).toContain('ytd-rich-item-renderer:hover::after,');
+    expect(finishCss).toContain(
+      'ytd-rich-item-renderer:has(.ytLockupViewModelHost > .ytSpecTouchFeedbackShapeHovered, [style*="--ytd-video-preview-anchor"])::after',
+    );
+    expect(finishCss).toContain(
+      'ytd-video-renderer:has([style*="--ytd-video-preview-anchor"])::after',
+    );
+    // `position: relative;` anchors statically on `feedCards` without duplicating `:has(...)` rules.
+    expect(finishCss).toMatch(/ytd-rich-item-renderer,[\s\S]*\{\n {2}position: relative;\n\}/);
+    expect(finishCss.match(/--ytd-video-preview-anchor/g)).toHaveLength(
+      youtubeThemeMapping.surfaces!.feedHoverStates!.length,
+    );
+    expect(finishCss).toContain('pointer-events: none !important;');
+    expect(finishCss).toContain('z-index: 2 !important;');
+    expect(finishCss).toContain('border-radius: 12px;');
+    expect(finishCss).toContain(
+      'ytd-video-preview.ytdVideoPreviewActive::after,\nytd-video-preview[active]::after',
+    );
+    expect(finishCss).toContain(
+      'border-radius: var(--fs-layout-card-radius, 12px) var(--fs-layout-card-radius, 12px) 0 0 !important;',
+    );
+    const sharpRadiusCss = compileHostThemeCss(
+      {
+        palette: eventHorizon.palette,
+        layout: { cardRadius: 0 },
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'dappled' },
+      },
+      youtubeThemeMapping,
+    );
+    expect(sharpRadiusCss).toContain('--fs-layout-card-radius: 0px;');
+
+    // Snowcap targets unobtrusive Watch description and standalone Community post cards.
+    // Because YouTube feed cards already wear Snowcap's outer top snow mound (`leafCards`),
+    // both the card hover `::after` and active preview portal `::after` omit the duplicate
+    // inner `0 3px` top snow bar (preventing a double white top border on hover), while the
+    // preview portal also omits the bottom `-18px` candlelight glow.
+    const snowcapCss = compileHostThemeCss(
+      {
+        palette: eventHorizon.palette,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'snowcap' },
+      },
+      youtubeThemeMapping,
+    );
+    expect(snowcapCss).toContain('ytd-watch-metadata #description.ytd-watch-metadata');
+    expect(snowcapCss).toContain(
+      'ytd-item-section-renderer ytd-backstage-post-thread-renderer > ytd-backstage-post-renderer',
+    );
+    const findRuleBlock = (css: string, needle: string): string | undefined =>
+      css.split('\n\n').find((block) => block.includes(needle));
+
+    const cardHoverBlock = findRuleBlock(snowcapCss, 'ytd-rich-item-renderer:hover::after');
+    expect(cardHoverBlock).toBeDefined();
+    expect(cardHoverBlock).toContain('inset 3px 0 0 0');
+    expect(cardHoverBlock).toContain('-18px');
+    expect(cardHoverBlock).not.toContain('inset 0 3px 0 0');
+    const portalBlock = findRuleBlock(snowcapCss, 'ytd-video-preview.ytdVideoPreviewActive::after');
+    expect(portalBlock).toBeDefined();
+    expect(portalBlock).toContain('inset 3px 0 0 0');
+    expect(portalBlock).not.toContain('inset 0 3px 0 0');
+    expect(portalBlock).not.toContain('-18px');
+
+    // Snowcap drapes its snow lumps and icicles onto a slim `::before` strip (`z-index: 1`)
+    // above YouTube vertical top-thumbnail feed cards and active video preview portals (excluding
+    // the bottom candlelight radial wash), while horizontal Watch `#related` / Search cards keep
+    // trims in their host `background-image` behind titles at `y = 0`, and vertical host cards
+    // keep only the thin top-border seal + bottom wash + outer snow cap (no host icicles/stagger).
+    const snowTrimBlock = findRuleBlock(snowcapCss, 'ytd-rich-item-renderer::before');
+    expect(snowTrimBlock).toBeDefined();
+    expect(snowTrimBlock).toContain('ytd-grid-renderer yt-lockup-view-model::before');
+    expect(snowTrimBlock).toContain('yt-horizontal-list-renderer yt-lockup-view-model::before');
+    expect(snowTrimBlock).toContain('ytd-video-preview.ytdVideoPreviewActive::before');
+    expect(snowTrimBlock).not.toContain('#related yt-lockup-view-model::before');
+    expect(snowTrimBlock).not.toContain('ytd-search yt-lockup-view-model::before');
+    expect(snowTrimBlock).not.toContain('ytd-video-renderer::before');
+    expect(snowTrimBlock).toContain('height: 24px !important;');
+    expect(snowTrimBlock).toContain('z-index: 1 !important;');
+    expect(snowTrimBlock).toContain('pointer-events: none !important;');
+    expect(snowTrimBlock).toContain('conic-gradient(');
+    expect(snowTrimBlock).not.toContain('ellipse 70% 62%');
+    const feedHostBlock = findRuleBlock(
+      snowcapCss,
+      'ytd-rich-item-renderer,\nytd-grid-renderer yt-lockup-view-model',
+    );
+    expect(feedHostBlock).toBeDefined();
+    expect(feedHostBlock).toContain('ellipse 70% 62%');
+    expect(feedHostBlock).toContain('background-origin: border-box !important;');
+    expect(feedHostBlock).toContain('linear-gradient(180deg,');
+    expect(feedHostBlock).not.toContain('conic-gradient(');
+    const horizontalAndContentHostBlock = findRuleBlock(
+      snowcapCss,
+      '#related yt-lockup-view-model,\nytd-search yt-lockup-view-model',
+    );
+    expect(horizontalAndContentHostBlock).toBeDefined();
+    expect(horizontalAndContentHostBlock).toContain(
+      'ytd-watch-metadata #description.ytd-watch-metadata',
+    );
+    expect(horizontalAndContentHostBlock).toContain('conic-gradient(');
+    expect(snowcapCss).toContain('ytd-rich-item-renderer:nth-child(even)::before');
+    expect(snowcapCss).not.toContain('ytd-rich-item-renderer:nth-child(even),');
+    expect(finishCss).not.toContain('ytd-rich-item-renderer::before');
+
+    // Candy Glaze drapes only its icing scallops/drips (not the full-card sugar sheen or bottom glow).
+    const glazeCss = compileHostThemeCss(
+      {
+        palette: eventHorizon.palette,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'glaze' },
+      },
+      youtubeThemeMapping,
+    );
+    const glazeTrimBlock = findRuleBlock(glazeCss, 'ytd-rich-item-renderer::before');
+    expect(glazeTrimBlock).toBeDefined();
+    expect(glazeTrimBlock).toContain('radial-gradient(circle at 50% 0%');
+    expect(glazeTrimBlock).not.toContain('at 100% 100%');
+    expect(glazeTrimBlock).not.toContain('transparent 36%');
+
+    // Site Default (`palette: null`) + Surface Finish with `backdrop: 'none'` also suppresses
+    // YouTube's conflicting lockup hover halo and applies `surfaces.feedCardRadius`.
+    const surfaceOnlyCss = compileHostThemeCss(
+      {
+        palette: null,
+        effects: { ...DEFAULT_THEME_EFFECTS, surface: 'moonlit' },
+      },
+      youtubeThemeMapping,
+    );
+    expect(surfaceOnlyCss).toContain(
+      '.ytLockupViewModelHost > yt-touch-feedback-shape > .ytSpecTouchFeedbackShapeHoverEffect',
+    );
+    expect(surfaceOnlyCss).toContain('border-radius: 12px;');
+  });
+
+  it('keeps feedHover border on the card while moving inset shadows to ::after only when feedHoverOverlay is enabled', () => {
+    const palette = BUILTIN_THEMES.find((t) => t.id === 'event-horizon')!.palette;
+    const hoverMaterial = {
+      feedHover: {
+        border: 'accent',
+        shadows: [{ x: 3, y: 0, blur: 0, spread: 0, color: 'accent' }],
+      },
+    };
+    const withoutOverlay = compileMaterialCss(hoverMaterial, palette, 'dark', {
+      feedCards: ['.video-card'],
+    });
+    expect(withoutOverlay).toContain('.video-card:hover {\n  border-color:');
+    expect(withoutOverlay).toContain('box-shadow: inset 3px 0 0 0 ');
+    expect(withoutOverlay).not.toContain('::after');
+    expect(withoutOverlay).not.toContain('position: relative;');
+
+    const overlaySurfaces = {
+      feedCards: ['.video-card'],
+      feedHoverOverlay: true,
+    };
+    const withShadowAndBorder = compileMaterialCss(hoverMaterial, palette, 'dark', overlaySurfaces);
+    expect(withShadowAndBorder).toContain('.video-card {\n  position: relative;\n}');
+    expect(withShadowAndBorder).toContain('.video-card:hover {\n  border-color:');
+    expect(withShadowAndBorder).toContain('.video-card:hover::after {\n  content: "" !important;');
+    expect(withShadowAndBorder).toContain('box-shadow: inset 3px 0 0 0 ');
+
+    const borderOnly = compileMaterialCss(
+      {
+        feedHover: {
+          border: 'accent',
+        },
+      },
+      palette,
+      'dark',
+      overlaySurfaces,
+    );
+    expect(borderOnly).toContain('.video-card:hover {\n  border-color:');
+    expect(borderOnly).not.toContain('::after');
+    expect(borderOnly).not.toContain('position: relative;');
+
+    // Bottom-only (`y < 0`) feedHover shadows never emit onto upper-media preview portals.
+    const bottomOnlyPortal = compileMaterialCss(
+      {
+        feedHover: {
+          shadows: [{ x: 0, y: -2, blur: 0, spread: 0, color: 'accent' }],
+        },
+      },
+      palette,
+      'dark',
+      {
+        feedCards: ['.video-card'],
+        feedHoverOverlay: true,
+        feedHoverPortalSelectors: ['.preview-portal'],
+        feedCardRadius: 12,
+      },
+    );
+    expect(bottomOnlyPortal).toContain('.video-card:hover::after');
+    expect(bottomOnlyPortal).not.toContain('.preview-portal');
+
+    // When feedCards are NOT in leafCards, top-edge hover shadows (e.g. Snowcap's `0 3px`)
+    // stay intact even when `feedHoverOverlay: true` and `cards` has an outer top cap.
+    const disjointSnowcap = compileMaterialCss('snowcap', palette, 'dark', {
+      leafCards: ['.sidebar-card'],
+      feedCards: ['.video-card'],
+      feedHoverOverlay: true,
+    });
+    expect(disjointSnowcap).toContain('.video-card:hover::after');
+    expect(disjointSnowcap).toContain('inset 0 3px 0 0');
+
+    // Inset `y < 0` card shadows (e.g. Moonlit's bottom rim) are NOT outer top caps, so
+    // top-edge hover highlights stay intact on both card and preview portal overlays;
+    // expanding 4-sided inset frames (`spread > 0`) are never dropped as top-edge-only either.
+    const moonlitOverlay = compileMaterialCss(
+      'moonlit',
+      palette,
+      'dark',
+      youtubeThemeMapping.surfaces,
+    );
+    const moonlitCardAfter = moonlitOverlay
+      .split('\n\n')
+      .find((b) => b.includes('ytd-rich-item-renderer:hover::after'));
+    const moonlitPortalAfter = moonlitOverlay
+      .split('\n\n')
+      .find((b) => b.includes('ytd-video-preview.ytdVideoPreviewActive::after'));
+    expect(moonlitCardAfter).toContain('inset 0 1px 0 0');
+    expect(moonlitPortalAfter).toContain('inset 0 1px 0 0');
+
+    const fullFrameUnderCap = compileMaterialCss(
+      {
+        cards: { shadows: [{ x: 0, y: -3, blur: 0, spread: 0, color: 'white' }] },
+        feedHover: { shadows: [{ x: 0, y: 1, blur: 0, spread: 2, color: 'accent' }] },
+      },
+      palette,
+      'dark',
+      {
+        leafCards: ['.video-card'],
+        feedCards: ['.video-card'],
+        feedHoverOverlay: true,
+      },
+    );
+    expect(fullFrameUnderCap).toContain('inset 0 1px 0 2px');
+  });
+
+  it('partitions top-edge trims onto ::before only for opted-in leaf cards and handles radius, glass, and custom gradients', () => {
+    const palette = BUILTIN_THEMES.find((t) => t.id === 'event-horizon')!.palette;
+    const findBlock = (css: string, needle: string): string | undefined =>
+      css.split('\n\n').find((b) => b.includes(needle));
+
+    // (a) Unset `feedCardTopTrimOverlay` emits zero `::before` and keeps trims + host stagger on cards.
+    const optOut = compileMaterialCss('snowcap', palette, 'dark', {
+      leafCards: ['.video-card'],
+      feedCards: ['.video-card'],
+    });
+    expect(optOut).not.toContain('::before');
+    expect(optOut).toContain('conic-gradient(');
+    expect(optOut).toContain('.video-card:nth-child(even),');
+
+    // (b) Disjoint `feedCards` outside `leafCards` receive zero orphaned `::before` trims (including portals).
+    const disjointTrim = compileMaterialCss('snowcap', palette, 'dark', {
+      leafCards: ['.sidebar-card'],
+      feedCards: ['.non-leaf-row'],
+      feedHoverPortalSelectors: ['.preview-portal'],
+      feedCardTopTrimOverlay: true,
+    });
+    expect(disjointTrim).not.toContain('.non-leaf-row::before');
+    expect(disjointTrim).not.toContain('.preview-portal::before');
+    expect(disjointTrim).toContain('.sidebar-card');
+
+    // (c) `material.glass` + top-trim `cards` partitions `hostTrimLeafCards` vs `overlayTrimLeafCards`.
+    const glassSnow = compileMaterialCss(
+      {
+        extends: 'snowcap',
+        glass: { strength: 0.3, blur: 8 },
+      },
+      palette,
+      'dark',
+      {
+        leafCards: ['.video-card', '.desc-card'],
+        feedCards: ['.video-card'],
+        feedCardTopTrimOverlay: true,
+        feedCardRadius: 12,
+      },
+    );
+    const glassDesc = findBlock(glassSnow, '.desc-card {');
+    const glassVideo = findBlock(glassSnow, '.video-card {');
+    expect(glassDesc).toContain('backdrop-filter: blur(8px)');
+    expect(glassDesc).toContain('conic-gradient(');
+    expect(glassVideo).toContain('backdrop-filter: blur(8px)');
+    expect(glassVideo).not.toContain('conic-gradient(');
+    expect(findBlock(glassSnow, '.video-card::before')).toContain('conic-gradient(');
+
+    // (d) Omitting `feedCardRadius` uses top-only inherited corners (bottom corners `0`) so
+    // radii > 12px never proportionally shrink on the 24px `::before` strip, and `position: relative;`
+    // is emitted once per selector even when both `feedCardTopTrimOverlay` and `feedHoverOverlay` run.
+    const noRadius = compileMaterialCss('snowcap', palette, 'dark', {
+      leafCards: ['.video-card'],
+      feedCards: ['.video-card'],
+      feedCardTopTrimOverlay: true,
+      feedHoverOverlay: true,
+    });
+    const noRadiusBefore = findBlock(noRadius, '.video-card::before');
+    expect(noRadiusBefore).toContain('border-radius: 0 !important;');
+    expect(noRadiusBefore).toContain('border-top-left-radius: inherit !important;');
+    expect(noRadiusBefore).toContain('border-top-right-radius: inherit !important;');
+    expect(noRadiusBefore).not.toContain('border-radius: inherit !important;');
+    const relativeMatches =
+      noRadius.match(/^\.video-card \{\n {2}position: relative;\n\}$/gm) ?? [];
+    expect(relativeMatches).toHaveLength(1);
+
+    // (e) `extractTopTrim` keeps bottom-anchored (`0 100%`) and tall (`> 28px`) 180deg pixel linear
+    // gradients in host `baseGradients` rather than moving or clipping them on the top `::before` strip.
+    const customTrim = compileMaterialCss(
+      {
+        cards: {
+          gradients: [
+            {
+              kind: 'radial',
+              shape: 'circle',
+              at: '50% 0%',
+              stops: [
+                { color: 'white', at: '0px' },
+                { color: 'transparent', at: '8px' },
+              ],
+              tile: { size: '18px 9px' },
+            },
+            {
+              kind: 'linear',
+              angle: 180,
+              stops: [
+                { color: 'accent', at: '0px' },
+                { color: 'transparent', at: '6px' },
+              ],
+              tile: { size: '100% 6px', repeat: 'no-repeat', position: '0 100%' },
+            },
+            {
+              kind: 'linear',
+              angle: 180,
+              stops: [
+                { color: 'sun', at: '0px' },
+                { color: 'transparent', at: '120px' },
+              ],
+            },
+          ],
+        },
+      },
+      palette,
+      'dark',
+      {
+        leafCards: ['.video-card'],
+        feedCards: ['.video-card'],
+        feedCardTopTrimOverlay: true,
+      },
+    );
+    const customBefore = findBlock(customTrim, '.video-card::before');
+    const customHost = findBlock(customTrim, '.video-card {\n  background-image:');
+    expect(customBefore).toContain('radial-gradient(circle at 50% 0%');
+    expect(customBefore).not.toContain('120px');
+    expect(customBefore).not.toContain('0 100%');
+    expect(customHost).toContain('120px');
+    expect(customHost).toContain('0 100%');
+  });
+
+  it('adapts feedHover inset shadows into clean bottom underlines for compact row layouts (feedHoverStyle: "row")', () => {
+    const palette = resolveTheme(applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'))!
+      .palette!;
+    const findBlock = (css: string, header: string) => {
+      const start = css.indexOf(header);
+      if (start === -1) return '';
+      const end = css.indexOf('}', start);
+      return css.slice(start, end + 1);
+    };
+    const rowSurfaces = {
+      feedCards: ['tr.row'],
+      feedHoverStyle: 'row' as const,
+    };
+
+    // Candy (`glaze`): single 2px accent underline instead of 3 stacked left stripes (3/6/9px).
+    const glazeRow = findBlock(
+      compileMaterialCss('glaze', palette, 'light', rowSurfaces),
+      'tr.row:hover {',
+    );
+    expect(glazeRow).toContain(`inset 0 -2px 0 0 ${palette.accent}`);
+    expect(glazeRow).not.toContain('inset 3px 0');
+    expect(glazeRow).not.toContain('inset 6px 0');
+    expect(glazeRow).not.toContain('inset 9px 0');
+    expect(glazeRow).not.toContain('#ffffff');
+
+    // Christmas (`snowcap`): 2px holly-red underline + warm bottom glow, zero 3px white overline.
+    const snowcapRow = findBlock(
+      compileMaterialCss('snowcap', palette, 'dark', rowSurfaces),
+      'tr.row:hover {',
+    );
+    expect(snowcapRow).toContain(`inset 0 -2px 0 0 ${palette.accent}`);
+    expect(snowcapRow).toContain('inset 0 -18px 20px -16px');
+    expect(snowcapRow).not.toContain('inset 0 3px');
+    expect(snowcapRow).not.toContain('inset 3px 0');
+
+    // Forest (`dappled`): 2px sunlit yellow underline + bottom-oriented glow, zero yellow overline.
+    const dappledRow = findBlock(
+      compileMaterialCss('dappled', palette, 'dark', rowSurfaces),
+      'tr.row:hover {',
+    );
+    expect(dappledRow).toContain('inset 0 -2px 0 0 ');
+    expect(dappledRow).toContain('inset 0 -14px 18px -16px ');
+    expect(dappledRow).not.toContain('inset 0 1px');
+    expect(dappledRow).not.toContain('inset 3px 0');
+    expect(dappledRow).not.toContain('inset 28px 0');
+
+    // Remaining built-in hover materials also emit bottom underlines with zero top/left hard bars.
+    for (const preset of ['caustic', 'moonlit', 'neon', 'prism'] as const) {
+      const hoverBlock = findBlock(
+        compileMaterialCss(preset, palette, 'dark', rowSurfaces),
+        'tr.row:hover {',
+      );
+      expect(hoverBlock, preset).toContain('inset 0 -2px 0 0 ');
+      expect(hoverBlock, preset).not.toMatch(/inset 0 [1-9]\d*px 0 0/);
+      expect(hoverBlock, preset).not.toMatch(/inset [1-9]\d*px 0 0 0/);
+    }
+
+    // Default (`card`) mode preserves original card hover geometry untouched.
+    const glazeCard = findBlock(
+      compileMaterialCss('glaze', palette, 'light', { feedCards: ['article.card'] }),
+      'article.card:hover {',
+    );
+    expect(glazeCard).toContain('inset 3px 0 0 0');
+    expect(glazeCard).toContain('inset 6px 0 0 0');
+    expect(glazeCard).toContain('inset 9px 0 0 0');
+
+    // Custom material edge cases:
+    // - right-edge-only bar converts to a bottom underline;
+    // - non-blurred positive-spread shifted shadow is not mutated into a solid 14px bottom fill;
+    // - top-edge soft glow (`y > 0, blur > 0`) with explicit `spread: 0` re-orients to a subtle
+    //   bottom glow clamped to `spread <= -10` instead of a 14px slab.
+    const customRow = findBlock(
+      compileMaterialCss(
+        {
+          feedHover: {
+            shadows: [
+              { x: -3, y: 0, blur: 0, spread: 0, color: 'accent' },
+              { x: 2, y: 0, blur: 0, spread: 1, color: 'alpha(accent, 0.2)' },
+              { x: 0, y: 12, blur: 16, spread: 0, color: 'alpha(sun, 0.3)' },
+            ],
+          },
+        },
+        palette,
+        'dark',
+        rowSurfaces,
+      ),
+      'tr.row:hover {',
+    );
+    expect(customRow).toContain(`inset 0 -2px 0 0 ${palette.accent}`);
+    expect(customRow).not.toContain('inset 0 -14px 0 0');
+    expect(customRow).toContain('inset 2px 0 0 1px');
+    expect(customRow).toContain('inset 0 -14px 16px -10px');
+    expect(customRow).not.toContain('inset 0 12px 16px');
+
+    // Link-list mode (`feedHoverStyle: 'link'`) underlines only hovered link targets without
+    // painting inset box shadows across the enclosing row/div.
+    const linkSurfaces = {
+      feedCards: ['tr.row'],
+      feedHoverStyle: 'link' as const,
+      feedHoverLinks: ['.titleline > a'],
+    };
+    const glazeLinkCss = compileMaterialCss('glaze', palette, 'light', linkSurfaces);
+    const glazeLinkBlock = findBlock(glazeLinkCss, '.titleline > a:hover {');
+    expect(glazeLinkBlock).toContain('text-decoration-line: underline !important;');
+    expect(glazeLinkBlock).toContain('text-decoration-style: solid !important;');
+    expect(glazeLinkBlock).toContain(`text-decoration-color: ${palette.accent} !important;`);
+    expect(glazeLinkBlock).toContain('text-decoration-thickness: 2px !important;');
+    expect(glazeLinkBlock).toContain('text-underline-offset: 2px !important;');
+    expect(glazeLinkCss).not.toContain('tr.row:hover');
+
+    // Omitting `feedHoverLinks` falls back to `${feedCard} a:hover`, and materials with only a
+    // glow shadow or border still resolve a themed underline color.
+    const borderFallbackCss = compileMaterialCss(
+      { feedHover: { border: 'accent' } },
+      palette,
+      'dark',
+      { feedCards: ['tr.row'], feedHoverStyle: 'link' },
+    );
+    expect(findBlock(borderFallbackCss, 'tr.row a:hover {')).toContain(
+      `text-decoration-color: ${palette.accent} !important;`,
+    );
+    const glowFallbackCss = compileMaterialCss(
+      { feedHover: { shadows: [{ x: 0, y: 0, blur: 12, color: 'accent' }] } },
+      palette,
+      'dark',
+      linkSurfaces,
+    );
+    expect(findBlock(glowFallbackCss, '.titleline > a:hover {')).toContain(
+      `text-decoration-color: ${palette.accent} !important;`,
+    );
+
+    // Site contracts: HN uses link-level hover underlines; Gmail uses full-row bottom underlines.
+    expect(hackernewsThemeMapping.surfaces?.feedHoverStyle).toBe('link');
+    expect(hackernewsThemeMapping.surfaces?.feedHoverLinks).toEqual(['.titleline > a']);
+    expect(gmailThemeMapping.surfaces?.feedHoverStyle).toBe('row');
+
+    for (const [themeId, forbiddenRowShadow, expectedLinkColor] of [
+      ['sweet-shop', 'inset 6px 0', '#d6246e'],
+      ['christmas-eve', 'inset 0 3px', '#d92b3a'],
+      ['rainforest-canopy', 'inset 0 1px', 'rgb(244 201 93 / 80%)'],
+    ] as const) {
+      const resolved = resolveTheme(
+        applyLiveTheme(DEFAULT_THEME_DOCUMENT, LIVE_THEMES.find((v) => v.id === themeId)!),
+      )!;
+      const hnCss = compileHostThemeCss(resolved, hackernewsThemeMapping);
+      const hnLinkHover = findBlock(hnCss, '.titleline > a:hover {');
+      expect(hnLinkHover, `hn:${themeId}`).toContain('text-decoration-line: underline !important;');
+      expect(hnLinkHover, `hn:${themeId}`).toContain(
+        `text-decoration-color: ${expectedLinkColor} !important;`,
+      );
+      expect(hnCss, `hn:${themeId}`).not.toContain('tr.athing.submission:hover');
+
+      const gmailHover = findBlock(
+        compileHostThemeCss(resolved, gmailThemeMapping),
+        'div[role="main"] tr[role="row"]:hover {',
+      );
+      expect(gmailHover, `gmail:${themeId}`).toContain('inset 0 -2px 0 0');
+      expect(gmailHover, `gmail:${themeId}`).not.toContain(forbiddenRowShadow);
+    }
   });
 });

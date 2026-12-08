@@ -24,9 +24,13 @@ describe('site settings and equal site registry', () => {
     expect(siteRegistry.matchHost('www.instagram.com')?.id).toBe('instagram');
     expect(siteRegistry.matchHost('x.com')?.id).toBe('x');
     expect(siteRegistry.matchHost('twitter.com')?.id).toBe('x');
+    expect(siteRegistry.matchHost('www.youtube.com')?.id).toBe('youtube');
+    expect(siteRegistry.matchHost('youtube.com')?.id).toBe('youtube');
     expect(siteRegistry.matchHost('mail.google.com')?.id).toBe('gmail');
     expect(siteRegistry.matchHost('www.reddit.com')?.id).toBe('reddit');
     expect(siteRegistry.matchHost('sh.reddit.com')?.id).toBe('reddit');
+    expect(siteRegistry.matchHost('truthsocial.com')?.id).toBe('truthsocial');
+    expect(siteRegistry.matchHost('www.truthsocial.com')?.id).toBe('truthsocial');
     expect(siteRegistry.matchHost('example.com')).toBeUndefined();
   });
 
@@ -47,6 +51,7 @@ describe('site settings and equal site registry', () => {
     expect(readEnabledSites(['facebook'])).toEqual({});
     expect(isSiteEnabled({}, 'facebook')).toBe(true);
     expect(isSiteEnabled({}, 'x')).toBe(true);
+    expect(isSiteEnabled({}, 'youtube')).toBe(true);
     expect(isSiteEnabled({}, 'instagram')).toBe(false);
     expect(isSiteEnabled({}, 'reddit')).toBe(false);
     expect(isSiteEnabled({}, 'gmail')).toBe(false);

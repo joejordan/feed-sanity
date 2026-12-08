@@ -39,6 +39,8 @@ export interface SharedVideoControlsConfig {
   /** Option key prefix (e.g. `'ig'` -> `ig_video_scrubber`, `ig_video_click_pauses`). */
   readonly prefix: string;
   readonly scrubberDescription: string;
+  /** Default state of the scrubber option (defaults to `true`). */
+  readonly scrubberDefault?: boolean;
   /** Optional click-to-pause support for platforms that do not natively pause on video click. */
   readonly clickToPause?: SharedClickToPauseConfig;
 }
@@ -217,7 +219,7 @@ export function createVideoControlsFeature<P extends VideoControlsPage>(
       title: 'Video scrubber',
       description: config.scrubberDescription,
       keywords: ['progress', 'seek', 'video'],
-      default: true,
+      default: config.scrubberDefault ?? true,
     },
     ...(click
       ? {
@@ -264,7 +266,12 @@ export function createVideoControlsFeature<P extends VideoControlsPage>(
               placeStrip(video.element.getBoundingClientRect(), measureControls(video)),
             same: samePlace,
             render: (video, place) => (
-              <Scrubber video={video.element} place={place} hide={noopHide} />
+              <Scrubber
+                video={video.element}
+                place={place}
+                hide={noopHide}
+                {...(video.isLive ? { isLive: video.isLive.bind(video) } : {})}
+              />
             ),
           },
         );

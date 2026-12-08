@@ -925,6 +925,31 @@ dialog.dialog:not([open]) {
   animation: fs-pane-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* "See also" chips at the foot of a section that jump to a related option elsewhere. */
+.see-also-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.button.see-also-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 8px 5px 12px;
+  border-radius: 999px;
+}
+
+.see-also-chip-section,
+.see-also-chip .fs-icon {
+  color: var(--fs-text-secondary);
+}
+
+.see-also-chip-section {
+  font-weight: 500;
+}
+
 @media (prefers-reduced-motion: reduce) {
   dialog.dialog[open],
   .dialog::backdrop {

@@ -472,6 +472,77 @@ describe('Theme Engine: Declarative WAAPI Interaction Emitters', () => {
     ctrl.dispose();
     expect(document.querySelector(`[${OWN_ATTR}="${CLICK_FX_OWN_VALUE}"]`)).toBeNull();
   });
+
+  it('clamps origin offsets and re-randomizes randomized click emitters on every burst', () => {
+    const shifted = compileEmitterGroups(
+      [
+        {
+          shape: 'orb',
+          layout: 'center',
+          motion: 'expand',
+          count: 1,
+          size: 16,
+          offsetX: 999,
+          offsetY: -999,
+          duration: 300,
+          colors: ['accent'],
+        },
+      ],
+      { palette: DARK_PALETTE, scheme: 'dark', params: {}, signals: {} },
+    );
+    expect(shifted[0]?.dx).toBe(80);
+    expect(shifted[0]?.dy).toBe(-80);
+
+    const ctrl = mountInteractionEmitters(document);
+    ctrl.sync({
+      spec: 'snowflakes',
+      palette: DARK_PALETTE,
+      scheme: 'dark',
+      params: { scale: 1, style: 'flakes' },
+      interactive: true,
+    });
+    const snapshot = (): string => {
+      const root = document.querySelector(`[${OWN_ATTR}="${CLICK_FX_OWN_VALUE}"]`)?.shadowRoot;
+      const children = Array.from(root?.children ?? []) as HTMLElement[];
+      const sig = children
+        .map((el) => `${el.style.left},${el.style.top},${el.style.width}`)
+        .join('|');
+      for (const child of children) {
+        child.remove();
+      }
+      return sig;
+    };
+
+    ctrl.triggerAt(200, 200);
+    const first = snapshot();
+    ctrl.triggerAt(200, 200);
+    const second = snapshot();
+    expect(first.length).toBeGreaterThan(0);
+    expect(second).not.toBe(first);
+    ctrl.dispose();
+  });
+
+  it('unmounts the click-FX overlay host once its last particle finishes', () => {
+    vi.useFakeTimers();
+    const ctrl = mountInteractionEmitters(document);
+    try {
+      ctrl.sync({
+        spec: 'ripple',
+        palette: DARK_PALETTE,
+        scheme: 'dark',
+        params: { scale: 1 },
+        interactive: true,
+      });
+      ctrl.triggerAt(150, 150);
+      expect(document.querySelector(`[${OWN_ATTR}="${CLICK_FX_OWN_VALUE}"]`)).not.toBeNull();
+
+      vi.advanceTimersByTime(400);
+      expect(document.querySelector(`[${OWN_ATTR}="${CLICK_FX_OWN_VALUE}"]`)).toBeNull();
+    } finally {
+      ctrl.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Theme Engine: Procedural Resource Baker & Multi-Pass WebGL 2 Runner', () => {
@@ -711,10 +782,12 @@ describe('Theme Engine: Procedural Resource Baker & Multi-Pass WebGL 2 Runner', 
       click: { x: 0.5, y: 0.5, age: 999, count: 0 },
       clicks: [],
       scroll: { y: 0, velocity: 0 },
+      keys: { count: 0, age: 999 },
       frameIndex: 0,
       time: 1,
       dt: 0.04,
       still: false,
+      settled: true,
     });
 
     // Two RGBA16F ping-pong textures allocated and two fullscreen passes drawn (buffer + main).

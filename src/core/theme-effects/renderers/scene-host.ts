@@ -12,7 +12,9 @@
 import type { ScenePalette } from './palette';
 import type { BackdropContext, BackdropInstance } from './types';
 import { clamp, easeFactor } from '../digital-rain/math';
+import { isFullscreenSuspended, watchFullscreenSuspension } from '../fullscreen';
 import { MAX_SHADER_CLICKS } from '../scene-schema';
+import { releaseCanvas } from './canvas';
 import { resolveScenePalette } from './palette';
 
 export interface SceneViewport {
@@ -60,6 +62,13 @@ export interface SceneClickState {
   readonly count: number;
 }
 
+export interface SceneKeyState {
+  /** Characters typed into the page during this scene lifecycle. What was typed is never read. */
+  readonly count: number;
+  /** Seconds since the most recent one (`999` before the first). */
+  readonly age: number;
+}
+
 export interface SceneScrollState {
   /** Normalized viewport scroll ratio (`0..1`). */
   readonly y: number;
@@ -79,6 +88,8 @@ export interface SceneFrame {
   readonly clicks: readonly SceneClickSlot[];
   /** Viewport scroll parallax state (populated when `trackScroll` is enabled). */
   readonly scroll: SceneScrollState;
+  /** Typing cadence (populated when `trackTyping` is enabled). */
+  readonly keys: SceneKeyState;
   /** Monotonic painted frame counter. */
   readonly frameIndex: number;
   /** Scene clock in seconds, already scaled by the motion speed. */
@@ -87,6 +98,13 @@ export interface SceneFrame {
   readonly dt: number;
   /** True while painting a single still frame (paused, reduced motion, or idle). */
   readonly still: boolean;
+  /**
+   * False while the view's size or the theme's colours are still changing (a window being
+   * dragged, a colour being picked) and true once they have held still for `SETTLE_MS`. A
+   * scene whose artwork is slow to paint can keep what it has until then: the host paints
+   * one more frame when things settle, even with motion paused.
+   */
+  readonly settled: boolean;
 }
 
 export interface BackingSizeOptions {
@@ -101,6 +119,8 @@ export interface Scene extends BackingSizeOptions {
   resize?: (view: SceneViewport) => void;
   render: (frame: SceneFrame) => void;
   burst?: (normX: number, normY: number) => void;
+  /** The backdrop is being crossfaded away: fade anything the scene keeps outside its canvas. */
+  retire?: () => void;
   dispose?: () => void;
 }
 
@@ -140,6 +160,12 @@ export interface SceneSpec {
   readonly cssFallback: (palette: ScenePalette) => string;
   /** Frame cap while animating (default 20). */
   readonly fps?: number;
+  /**
+   * A higher frame cap while the pointer is moving the scene, and for a moment after it
+   * comes to rest (default `fps`). Motion that answers the hand is where a low cap shows:
+   * the eye follows it, and a frame the page makes late is a visible hitch at 30 a second.
+   */
+  readonly pointerFps?: number;
   /** Render only while the pointer is moving or settling instead of continuously. */
   readonly onDemand?: boolean;
   /** Initial scene clock so the very first and reduced-motion frames look composed. */
@@ -148,6 +174,8 @@ export interface SceneSpec {
   readonly pointerRate?: number;
   /** Attach a passive scroll listener to populate `frame.scroll`. */
   readonly trackScroll?: boolean;
+  /** Attach a passive text-entry listener to populate `frame.keys`, so a scene can answer typing. */
+  readonly trackTyping?: boolean;
   /** Expose `BackdropInstance.burst` so primary clicks feed into `frame.click` & `scene.burst`. */
   readonly acceptsBursts?: boolean;
   /** Optional slow-frame watchdog for untrusted / custom GPU shaders. */
@@ -162,11 +190,22 @@ const SETTLE_EPSILON_PX = 0.35;
 const VELOCITY_RATE = 12;
 const MAX_POINTER_SPEED = 4;
 const VELOCITY_EPSILON = 0.001;
+/** How long a scene keeps its `pointerFps` after the pointer has come to rest. */
+export const POINTER_FPS_HOLD_MS = 600;
 const IDLE_CLICK_AGE = 999;
 /** Longest built-in or custom click burst ripple duration before an `onDemand` scene can sleep. */
 const CLICK_SETTLE_SECONDS = 4;
 /** Shader clocks wrap so float precision never degrades over long sessions. */
-const CLOCK_WRAP_SECONDS = 3600;
+export const CLOCK_WRAP_SECONDS = 3600;
+/**
+ * Radians per second of a motion that turns once per clock wrap. A sway whose rate is a
+ * whole multiple of this sits in the same place on both sides of the wrap, so nothing jumps.
+ */
+export const CLOCK_TURN = (Math.PI * 2) / CLOCK_WRAP_SECONDS;
+/** How long a scene's size and colours have to hold still before a frame reads as settled. */
+export const SETTLE_MS = 220;
+/** How long after the last typed character an `onDemand` scene keeps painting. */
+const KEY_SETTLE_SECONDS = 1.5;
 /** Pending rAF older than this while visible indicates a dropped/frozen browser callback. */
 const STALE_RAF_MS = 2000;
 /** Gaps larger than this are browser throttling/background freezes, not GPU shader stalls. */
@@ -205,11 +244,11 @@ export function resolveBackingSize(
   };
 }
 
-/** A full-viewport, non-interactive canvas promoted to its own compositor layer. */
+/** A full-viewport, non-interactive canvas for backdrop rendering. */
 export function createSceneCanvas(doc: Document): HTMLCanvasElement {
   const canvas = doc.createElement('canvas');
   canvas.style.cssText =
-    'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;will-change:transform;transform:translateZ(0);';
+    'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;';
   return canvas;
 }
 
@@ -222,6 +261,9 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   const { signal } = abort;
   const fps = spec.fps ?? 20;
   const frameInterval = 1000 / fps;
+  const pointerFrameInterval = 1000 / Math.max(fps, spec.pointerFps ?? fps);
+  /** Frame time until which the scene is drawn at its `pointerFps`. */
+  let pointerFpsUntil = 0;
   const pointerRate = spec.pointerRate ?? 5;
   const reducedMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null;
 
@@ -239,6 +281,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   let slowStreak = 0;
   let scaleMultiplier = 1;
   let destroyed = false;
+  let needsMeasure = false;
   let needsPrimaryRecovery = false;
   let releasedForBackground = false;
   let bgReleaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -297,9 +340,16 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   }));
   let nextClickSlot = 0;
   const scroll = { y: 0, velocity: 0, lastPx: 0, maxPx: 1, boundsAt: 0, dirty: false };
+  const keys = { count: 0, age: IDLE_CLICK_AGE };
+  /** When the view's size or the theme's colours last changed, and the paint owed once they settle. */
+  let changedAt = Number.NEGATIVE_INFINITY;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
   const animating = (): boolean =>
-    !ctx.effects.paused && !doc.hidden && !(reducedMotion?.matches ?? false);
+    !ctx.effects.paused &&
+    !doc.hidden &&
+    !isFullscreenSuspended(doc) &&
+    !(reducedMotion?.matches ?? false);
 
   const readScrollPx = (): number => {
     const el = doc.scrollingElement ?? doc.documentElement;
@@ -348,7 +398,8 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     Math.abs(target.y - pointer.y) < SETTLE_EPSILON_PX &&
     Math.abs(target.presence - pointer.presence) < 0.004;
 
-  const demandSettled = (): boolean => pointerSettled() && click.age >= CLICK_SETTLE_SECONDS;
+  const demandSettled = (): boolean =>
+    pointerSettled() && click.age >= CLICK_SETTLE_SECONDS && keys.age >= KEY_SETTLE_SECONDS;
 
   const normalizePointer = (): void => {
     pointer.nx = view.cssWidth > 0 ? pointer.x / view.cssWidth : 0.5;
@@ -367,7 +418,8 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     pointer.x += (target.x - pointer.x) * follow;
     pointer.y += (target.y - pointer.y) * follow;
     pointer.presence += (target.presence - pointer.presence) * easeFactor(PRESENCE_RATE, dt);
-    if (pointerSettled()) {
+    const settled = pointerSettled();
+    if (settled) {
       pointer.x = target.x;
       pointer.y = target.y;
       pointer.presence = target.presence;
@@ -385,6 +437,9 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
         restPointer();
       }
     }
+    if (!settled || pointer.vx !== 0 || pointer.vy !== 0) {
+      pointerFpsUntil = now + POINTER_FPS_HOLD_MS;
+    }
     if (click.count > 0 && click.age < IDLE_CLICK_AGE) {
       click.age = Math.min(IDLE_CLICK_AGE, click.age + dt);
       for (const slot of clicks) {
@@ -393,7 +448,10 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
         }
       }
     }
-    if (spec.trackScroll) {
+    if (keys.count > 0 && keys.age < IDLE_CLICK_AGE) {
+      keys.age = Math.min(IDLE_CLICK_AGE, keys.age + dt);
+    }
+    if (spec.trackScroll && !ctx.calm) {
       sampleScroll(now);
       scroll.velocity *= Math.max(0, 1 - dt * 6);
       if (Math.abs(scroll.velocity) < 0.002) {
@@ -437,10 +495,12 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     click,
     clicks,
     scroll,
+    keys,
     frameIndex: 0,
     time: 0,
     dt: 0,
     still: false,
+    settled: true,
   };
 
   const paint = (dt: number, still: boolean, frameOverrunMs = 0): void => {
@@ -456,6 +516,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       frameObj.time = clock % CLOCK_WRAP_SECONDS;
       frameObj.dt = dt;
       frameObj.still = still;
+      frameObj.settled = performance.now() - changedAt >= SETTLE_MS;
       scene.render(frameObj);
       frameIndex += 1;
     } catch {
@@ -470,14 +531,31 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     }
   };
 
+  // Marks the size or colours as on the move. A running loop sees them settle on a later
+  // frame by itself; a stopped one (paused, reduced motion, asleep) is painted once more.
+  const unsettle = (): void => {
+    changedAt = performance.now();
+    if (settleTimer !== undefined) {
+      clearTimeout(settleTimer);
+    }
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      changedAt = Number.NEGATIVE_INFINITY;
+      if (!destroyed && raf === 0 && !doc.hidden && !isFullscreenSuspended(doc)) {
+        paint(0, !animating());
+      }
+    }, SETTLE_MS);
+  };
+
   const tick = (now: number): void => {
     raf = 0;
     rafScheduledAt = 0;
     if (destroyed || !scene || !animating()) {
       return;
     }
+    const interval = now < pointerFpsUntil ? pointerFrameInterval : frameInterval;
     // 0.88x tolerance prevents 60 Hz vsync jitter from skipping every other 30 FPS tick.
-    if (lastFrame !== 0 && now - lastFrame < frameInterval * 0.88) {
+    if (lastFrame !== 0 && now - lastFrame < interval * 0.88) {
       raf = scheduleRaf(tick);
       return;
     }
@@ -522,7 +600,13 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   };
 
   const tryRecoverPrimary = (ignoreCooldown = false): boolean => {
-    if (destroyed || doc.hidden || !needsPrimaryRecovery || spec.factories.length === 0) {
+    if (
+      destroyed ||
+      doc.hidden ||
+      isFullscreenSuspended(doc) ||
+      !needsPrimaryRecovery ||
+      spec.factories.length === 0
+    ) {
       return false;
     }
     const now = performance.now();
@@ -605,8 +689,9 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     if (destroyed) {
       return;
     }
+    const fullscreenSuspended = isFullscreenSuspended(doc);
     let painted = alreadyPainted;
-    if (!doc.hidden && releasedForBackground) {
+    if (!doc.hidden && !fullscreenSuspended && releasedForBackground) {
       const beforeFrame = frameIndex;
       tryRecoverPrimary(true);
       painted = painted || frameIndex > beforeFrame;
@@ -614,7 +699,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     if (cssLayer) {
       cssLayer.style.background = spec.cssFallback(palette);
     }
-    if (!scene || doc.hidden || cachedCtx2d?.isContextLost?.() === true) {
+    if (!scene || doc.hidden || fullscreenSuspended || cachedCtx2d?.isContextLost?.() === true) {
       stop();
       if (doc.hidden && scene?.kind === 'webgl') {
         scheduleBgWebglRelease();
@@ -641,6 +726,10 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     if (!canvas || !scene) {
       return;
     }
+    if (isFullscreenSuspended(doc)) {
+      needsMeasure = true;
+      return;
+    }
     let cssWidth = hintWidth ?? 0;
     let cssHeight = hintHeight ?? 0;
     if (cssWidth <= 0 || cssHeight <= 0) {
@@ -651,6 +740,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     if (cssWidth <= 0 || cssHeight <= 0) {
       return;
     }
+    needsMeasure = false;
     const size = resolveBackingSize(cssWidth, cssHeight, win.devicePixelRatio || 1, {
       ...scene,
       renderScale: (scene.renderScale ?? 1) * scaleMultiplier,
@@ -669,6 +759,10 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     }
     canvas.width = size.width;
     canvas.height = size.height;
+    // The first size a scene is given is where it starts, not a change to it.
+    if (view.width > 0) {
+      unsettle();
+    }
     view = { cssWidth, cssHeight, ...size };
     if (!target.seeded) {
       target.x = cssWidth / 2;
@@ -679,7 +773,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     // Normalize against the new size now so a resize never reads as pointer speed.
     normalizePointer();
     scene.resize?.(view);
-    if (spec.trackScroll) {
+    if (spec.trackScroll && !ctx.calm) {
       refreshScrollBounds();
     }
     // Repaint immediately: resizing clears the canvas, and waiting for the next
@@ -693,10 +787,15 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     sceneAbort?.abort();
     sceneAbort = null;
     cachedCtx2d = null;
-    scene?.dispose?.();
-    scene = null;
-    canvas?.remove();
+    const oldCanvas = canvas;
+    const oldScene = scene;
     canvas = null;
+    scene = null;
+    // Detach the canvas before tearing down its WebGL/2D context so Chromium drops its
+    // DirectComposition surface before releasing the GPU backing store.
+    oldCanvas?.remove();
+    oldScene?.dispose?.();
+    releaseCanvas(oldCanvas);
     view = { cssWidth: 0, cssHeight: 0, pixelRatio: 1, width: 0, height: 0 };
   };
 
@@ -731,9 +830,9 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
           if (destroyed || current !== generation) {
             return;
           }
-          // When a background tab loses its GPU context, wait until the tab returns
-          // to visibility before remounting instead of burning through fallbacks.
-          if (options?.recoverable && doc.hidden) {
+          // When a background or fullscreen tab loses its GPU context, wait until the tab
+          // returns before remounting instead of burning through fallbacks.
+          if (options?.recoverable && (doc.hidden || isFullscreenSuspended(doc))) {
             disposeScene();
             return;
           }
@@ -778,7 +877,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
             () => {
               if (!destroyed && current === generation) {
                 needsPrimaryRecovery = true;
-                if (!doc.hidden) {
+                if (!doc.hidden && !isFullscreenSuspended(doc)) {
                   tryRecoverPrimary(true);
                   sync();
                 }
@@ -796,7 +895,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   };
 
   const onPointerMove = (event: PointerEvent): void => {
-    if (event.pointerType === 'touch' || !ctx.effects.interactive) {
+    if (event.pointerType === 'touch' || !ctx.effects.interactive || isFullscreenSuspended(doc)) {
       return;
     }
     target.x = event.clientX;
@@ -817,25 +916,56 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       return;
     }
     target.presence = 0;
-    if (spec.onDemand && animating()) {
+    if (spec.onDemand && animating() && !pointerSettled()) {
       start();
     }
   };
 
-  const onWake = (): void => {
+  // Counts text going into an editable field and nothing else. `beforeinput` fires only for
+  // real text entry, so shortcuts and keys that scroll or move focus never register, and the
+  // event is never looked at, so what was typed stays unknown here.
+  const onTextEntry = (): void => {
+    if (!ctx.effects.interactive || isFullscreenSuspended(doc)) {
+      return;
+    }
+    keys.count += 1;
+    keys.age = 0;
+    wakeIfNeeded();
+  };
+
+  const resume = (remeasure = false): void => {
     if (destroyed) {
       return;
     }
-    if (doc.hidden) {
+    if (doc.hidden || isFullscreenSuspended(doc)) {
+      if (remeasure) {
+        needsMeasure = true;
+      }
       sync();
       return;
     }
     clearBgReleaseTimer();
     const beforeFrame = frameIndex;
-    recoverIfNeeded(true, true);
+    const recovered = recoverIfNeeded(true, true);
+    if ((remeasure || needsMeasure) && !recovered) {
+      measure();
+    }
     clearStaleRaf();
     sync(frameIndex > beforeFrame || raf !== 0);
   };
+
+  const onWake = (): void => resume();
+
+  const stopFullscreenWatch = watchFullscreenSuspension(doc, (suspended) => {
+    if (destroyed) {
+      return;
+    }
+    if (suspended) {
+      stop();
+      return;
+    }
+    resume(true);
+  });
 
   mountNext();
 
@@ -857,12 +987,19 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   reducedMotion?.addEventListener?.('change', () => sync(), { signal });
   doc.addEventListener('pointermove', onPointerMove, { signal, passive: true, capture: true });
   doc.addEventListener('pointerout', onPointerOut, { signal, passive: true, capture: true });
+  if (spec.trackTyping) {
+    doc.addEventListener('beforeinput', onTextEntry, { signal, passive: true, capture: true });
+  }
   if (spec.trackScroll) {
-    refreshScrollBounds(true);
+    if (!ctx.calm) {
+      refreshScrollBounds(true);
+    }
     win.addEventListener(
       'scroll',
       () => {
-        scroll.dirty = true;
+        if (!ctx.calm) {
+          scroll.dirty = true;
+        }
       },
       { signal, passive: true },
     );
@@ -871,21 +1008,29 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
 
   return {
     update(next) {
+      const wasCalm = Boolean(ctx.calm);
       ctx = next;
       const nextPalette = resolveScenePalette(next);
       // Keep the same object while colors are unchanged so derived caches stay warm.
       if (nextPalette.key !== palette.key) {
         palette = nextPalette;
+        unsettle();
       }
       if (!ctx.effects.interactive) {
         target.presence = 0;
+      }
+      if (ctx.calm) {
+        scroll.dirty = false;
+        scroll.velocity = 0;
+      } else if (wasCalm && spec.trackScroll) {
+        refreshScrollBounds(true);
       }
       sync();
     },
     ...(spec.acceptsBursts
       ? {
           burst(normX: number, normY: number) {
-            if (destroyed || !ctx.effects.interactive) {
+            if (destroyed || !ctx.effects.interactive || isFullscreenSuspended(doc)) {
               return;
             }
             click.x = clamp(normX, 0, 1);
@@ -905,12 +1050,17 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
           },
         }
       : {}),
+    retire() {
+      scene?.retire?.();
+    },
     destroy() {
       if (destroyed) {
         return;
       }
       destroyed = true;
+      stopFullscreenWatch();
       clearBgReleaseTimer();
+      clearTimeout(settleTimer);
       abort.abort();
       resizeObserver?.disconnect();
       disposeScene();

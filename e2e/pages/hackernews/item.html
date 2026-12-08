@@ -1,0 +1,175 @@
+<html lang="en" op="item">
+  <head>
+    <meta charset="utf-8" />
+    <title>SQLite B-Tree Internals | Hacker News</title>
+    <style>
+      body { font-family: Verdana, Geneva, sans-serif; font-size: 10pt; color: #828282; }
+      td { font-family: Verdana, Geneva, sans-serif; font-size: 10pt; color: #828282; }
+      a:link { color: #000000; text-decoration: none; }
+      .pagetop { font-size: 10pt; color: #222222; }
+      .comhead { font-size: 8pt; }
+      .commtext { font-size: 9pt; }
+      .c00 { color: #000000; }
+      .c5a { color: #5a5a5a; }
+      .noshow { display: none; }
+    </style>
+  </head>
+  <body>
+    <center>
+      <table id="hnmain" border="0" cellpadding="0" cellspacing="0" width="85%" bgcolor="#f6f6ef">
+        <tbody>
+          <tr>
+            <td id="hn-header" bgcolor="#ff6600">
+              <span class="pagetop"><b class="hnname"><a href="news">Hacker News</a></b></span>
+            </td>
+          </tr>
+          <tr style="height: 10px"></tr>
+          <tr id="bigbox">
+            <td>
+              <table class="fatitem" border="0">
+                <tbody>
+                  <tr class="athing submission" id="40001">
+                    <td class="title">
+                      <span class="titleline"><a href="https://sqlite.org/internals">Crypto &amp; SQLite Thread</a></span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td class="subtext">
+                      <span class="subline">
+                        <span class="score">215 points</span> by
+                        <a href="user?id=op_alice">op_alice</a>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <form action="comment" method="post">
+                        <textarea name="text" rows="6" cols="60"></textarea>
+                        <br />
+                        <input id="hn-submit-comment" type="submit" value="add comment" />
+                      </form>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <table border="0" class="comment-tree">
+                <tbody>
+                  <tr class="athing comtr" id="c1">
+                    <td>
+                      <table border="0">
+                        <tbody>
+                          <tr>
+                            <td class="ind" indent="0"></td>
+                            <td class="default">
+                              <div>
+                                <span class="comhead">
+                                  <a href="user?id=op_alice">op_alice</a>
+                                  <a class="togg clicky" href="javascript:void(0)" n="2">[–]</a>
+                                </span>
+                              </div>
+                              <div class="comment">
+                                <div class="commtext c00">Thanks everyone for reading the post!</div>
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr class="athing comtr" id="c2">
+                    <td>
+                      <table border="0">
+                        <tbody>
+                          <tr>
+                            <td class="ind" indent="1"></td>
+                            <td class="default">
+                              <div>
+                                <span class="comhead"><a href="user?id=bob">bob</a></span>
+                              </div>
+                              <div class="comment">
+                                <div class="commtext c00">Deep reply hidden at depth 0 until expanded.</div>
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr class="athing comtr" id="c3">
+                    <td>
+                      <table border="0">
+                        <tbody>
+                          <tr>
+                            <td class="ind" indent="0"></td>
+                            <td class="default">
+                              <div>
+                                <span class="comhead"><a href="user?id=troll">troll</a></span>
+                              </div>
+                              <div class="comment">
+                                <div class="commtext c5A">Mixed-case c5A downvoted comment.</div>
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr class="athing comtr" id="c4">
+                    <td>
+                      <table border="0">
+                        <tbody>
+                          <tr>
+                            <td class="ind" indent="1"></td>
+                            <td class="default">
+                              <div>
+                                <span class="comhead"><a href="user?id=carol">carol</a></span>
+                              </div>
+                              <div class="comment">
+                                <div class="commtext c00">Subtree reply under downvoted comment.</div>
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr class="athing comtr" id="c5">
+                    <td>
+                      <table border="0">
+                        <tbody>
+                          <tr>
+                            <td class="ind" indent="0"></td>
+                            <td class="default">
+                              <div>
+                                <span class="comhead"><a href="user?id=dave">dave</a></span>
+                              </div>
+                              <div class="comment">
+                                <div class="commtext c00">Innocent top-level comment after hidden subtree.</div>
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </center>
+    <script>
+      globalThis.__hnClickyHandled = 0;
+      document.addEventListener('click', (ev) => {
+        const el = ev.target && ev.target.closest ? ev.target.closest('.clicky') : null;
+        if (el) {
+          globalThis.__hnClickyHandled++;
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          ev.preventDefault();
+        }
+      });
+    </script>
+  </body>
+</html>

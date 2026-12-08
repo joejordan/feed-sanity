@@ -90,6 +90,8 @@ export function validateCondition(condition: Condition, schema?: FilterSchema): 
       return Number.isFinite(condition.amount) && condition.amount >= 0
         ? null
         : 'The age must be zero or more.';
+    case 'number':
+      return Number.isFinite(condition.value) ? null : 'Enter a valid number.';
     default:
       return null;
   }

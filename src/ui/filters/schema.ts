@@ -8,6 +8,7 @@ import type {
   Condition,
   Filter,
   FilterJoin,
+  NumberTest,
   TextTest,
 } from '../../core/filter-types';
 import type { FilterIconName } from './icons';
@@ -24,10 +25,10 @@ export interface SimpleActionMeta {
 }
 
 /** What kind of condition a target builds. */
-export type TargetKind = 'text' | 'weekday' | 'age';
+export type TargetKind = 'text' | 'number' | 'weekday' | 'age';
 
 export interface FilterTargetOption {
-  /** The part name for text targets; `'weekday'` or `'age'` for those targets. */
+  /** The part name for text and number targets; `'weekday'` or `'age'` for schedule targets. */
   readonly value: string;
   readonly label: string;
   /** Optional `<optgroup>` heading in the part dropdown. */
@@ -226,6 +227,28 @@ export const ELEMENT_TEST_OPTION: TestOption = {
   negatedLabel: 'has no element matching',
 };
 
+export interface NumberTestOption {
+  readonly value: NumberTest;
+  readonly label: string;
+}
+
+/** Operators for numeric conditions (`points`, `comments`, `rank`, ...). */
+export const NUMBER_TEST_OPTIONS: readonly NumberTestOption[] = [
+  { value: 'lt', label: 'is less than' },
+  { value: 'lte', label: 'is at most' },
+  { value: 'gt', label: 'is greater than' },
+  { value: 'gte', label: 'is at least' },
+  { value: 'eq', label: 'equals' },
+  { value: 'neq', label: 'does not equal' },
+];
+
+export function findNumberTestOption(test: NumberTest): NumberTestOption {
+  return (
+    NUMBER_TEST_OPTIONS.find((option) => option.value === test) ??
+    (NUMBER_TEST_OPTIONS[0] as NumberTestOption)
+  );
+}
+
 export interface AgeDirectionOption {
   readonly value: 'older' | 'newer';
   readonly label: string;
@@ -289,12 +312,13 @@ export function defaultTextPart(schema: FilterSchema): string {
 }
 
 /**
- * The part select's value for `condition`: its part for text conditions, the
- * element-test target for element conditions, and the kind otherwise.
+ * The part select's value for `condition`: its part for text and numeric
+ * conditions, the element-test target for element conditions, and the kind otherwise.
  */
 export function targetValueOf(condition: Condition, schema: FilterSchema): string {
   switch (condition.kind) {
     case 'text':
+    case 'number':
       return condition.part;
     case 'element':
       return elementTarget(schema)?.value ?? 'text';

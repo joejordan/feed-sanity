@@ -418,16 +418,25 @@ function assertManifest() {
       manifest.permissions.includes('storage') &&
       manifest.permissions.includes('scripting') &&
       manifest.permissions.includes('https://*.facebook.com/*') &&
-      manifest.permissions.includes('https://x.com/*'),
+      manifest.permissions.includes('https://x.com/*') &&
+      manifest.permissions.includes('https://www.youtube.com/*'),
     'Firefox MV2 permissions must include storage, scripting, and the required site host patterns',
   );
   // Optional sites ask for their hosts at runtime, so installing asks for neither.
-  for (const host of ['https://www.reddit.com/*', 'https://mail.google.com/*']) {
+  for (const host of [
+    'https://www.reddit.com/*',
+    'https://mail.google.com/*',
+    'https://news.ycombinator.com/*',
+    'https://truthsocial.com/*',
+    'https://www.truthsocial.com/*',
+  ]) {
     assert.equal(manifest.permissions.includes(host), false, `${host} must not be install-time`);
     assert.ok(manifest.optional_permissions?.includes(host), `${host} must be optional`);
   }
   assert.equal(
-    manifest.content_scripts.some((script) => script.js.some((file) => /reddit|gmail/.test(file))),
+    manifest.content_scripts.some((script) =>
+      script.js.some((file) => /reddit|gmail|hackernews|truthsocial/.test(file)),
+    ),
     false,
     'Optional sites must not declare manifest content scripts',
   );

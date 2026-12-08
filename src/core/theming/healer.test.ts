@@ -840,4 +840,135 @@ describe('core/theming/healer', () => {
     scope.dispose();
     env.dispose();
   });
+
+  it('heals full-width unrounded page wash containers to canvas instead of white surface, while keeping cards and headers as surface', async () => {
+    const royalCobalt = findThemePreset('royal-cobalt')!.palette;
+    document.body.style.backgroundColor = 'rgb(242, 244, 247)';
+
+    const themedStyle = document.createElement('style');
+    themedStyle.textContent = `.themed-surface-panel { background-color: ${royalCobalt.surface}; }`;
+    document.head.append(themedStyle);
+
+    const main = document.createElement('div');
+    main.setAttribute('role', 'main');
+    main.getBoundingClientRect = () => new DOMRect(0, 56, 1200, 1600);
+
+    // Full-width group wash wrapper (e.g. Facebook GroupsCometColorExpandedWrapper `--x-backgroundColor: #EEE9F2`)
+    const groupWash = document.createElement('div');
+    groupWash.setAttribute('style', 'background-color: rgb(238, 233, 242);');
+    groupWash.getBoundingClientRect = () => new DOMRect(0, 400, 1200, 1200);
+
+    // Deeper wash color landing in `surfaceAlt` band (`L < 0.93`) still heals to `canvas`.
+    const deeperWash = document.createElement('div');
+    deeperWash.setAttribute('style', 'background-color: rgb(228, 223, 236);');
+    deeperWash.getBoundingClientRect = () => new DOMRect(0, 400, 1200, 600);
+    deeperWash.append(document.createElement('div'));
+
+    // Full-width tall rounded panel and shadowed panel must stay `surface`, not `canvas`.
+    const roundedPanel = document.createElement('div');
+    roundedPanel.setAttribute('style', 'background-color: rgb(238, 233, 242); border-radius: 8px;');
+    roundedPanel.getBoundingClientRect = () => new DOMRect(0, 420, 1200, 400);
+    roundedPanel.append(document.createElement('div'));
+
+    const shadowedPanel = document.createElement('div');
+    shadowedPanel.setAttribute(
+      'style',
+      'background-color: rgb(238, 233, 242); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);',
+    );
+    shadowedPanel.getBoundingClientRect = () => new DOMRect(0, 420, 1200, 400);
+    shadowedPanel.append(document.createElement('div'));
+
+    // Narrow card inside the wash wrapper must stay `surface`, not `canvas`.
+    const feedCard = document.createElement('div');
+    feedCard.setAttribute(
+      'style',
+      'background-color: rgb(238, 233, 242); border-radius: 8px; box-shadow: none; border: 1px solid rgb(20, 20, 20);',
+    );
+    feedCard.getBoundingClientRect = () => new DOMRect(200, 420, 500, 400);
+    const cardBody = document.createElement('p');
+    cardBody.textContent = 'Group post';
+    feedCard.append(cardBody);
+
+    // Already-themed opaque surface panel with an unrelated inline layout style must NOT turn transparent under a backdrop.
+    const themedLayoutPanel = document.createElement('div');
+    themedLayoutPanel.className = 'themed-surface-panel';
+    themedLayoutPanel.setAttribute('style', 'min-height: 400px;');
+    themedLayoutPanel.getBoundingClientRect = () => new DOMRect(0, 420, 1200, 400);
+    themedLayoutPanel.append(document.createElement('div'));
+
+    // Full-width but short (< 200px) banner/header bar must stay `surface`.
+    const headerBar = document.createElement('div');
+    headerBar.setAttribute('style', 'background-color: rgb(238, 233, 242);');
+    headerBar.getBoundingClientRect = () => new DOMRect(0, 56, 1200, 80);
+    headerBar.append(document.createElement('span'));
+
+    // Full-width wash inside a dialog must stay `surface`.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const dialogBody = document.createElement('div');
+    dialogBody.setAttribute('style', 'background-color: rgb(238, 233, 242);');
+    dialogBody.getBoundingClientRect = () => new DOMRect(0, 100, 1200, 500);
+    dialogBody.append(document.createElement('div'));
+    dialog.append(dialogBody);
+
+    // Full-width fixed overlay curtain must stay `surface`, not `canvas`.
+    const fixedCurtain = document.createElement('div');
+    fixedCurtain.setAttribute('style', 'position: fixed; background-color: rgb(238, 233, 242);');
+    fixedCurtain.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 800);
+    fixedCurtain.append(document.createElement('div'));
+
+    groupWash.append(feedCard);
+    main.append(headerBar, groupWash, deeperWash, roundedPanel, shadowedPanel, themedLayoutPanel);
+    document.body.append(main, dialog, fixedCurtain);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope);
+
+    // Same-polarity light host -> light theme (`royal-cobalt`: tinted canvas `#ebf0fa`, white surface `#ffffff`).
+    healer.setPalette(royalCobalt, 'light');
+    healer.healNow();
+
+    expect(groupWash.getAttribute(HEAL_BG_ATTR)).toBe('canvas');
+    expect(deeperWash.getAttribute(HEAL_BG_ATTR)).toBe('canvas');
+    expect(roundedPanel.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(shadowedPanel.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(feedCard.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(feedCard.getAttribute(HEAL_BORDER_ATTR)).toBe('1');
+    expect(themedLayoutPanel.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(headerBar.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(dialogBody.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(fixedCurtain.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    // `clearBgHeals` strips only `HEAL_BG_ATTR`, retaining non-bg heal attributes so teardown clears them.
+    healer.clearBgHeals([groupWash, feedCard]);
+    expect(groupWash.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(feedCard.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(feedCard.getAttribute(HEAL_BORDER_ATTR)).toBe('1');
+
+    // Toggling `setBackdropActive(true)` automatically re-enqueues and heals an opaque inline wash
+    // whose RGB matches `palette.background` (without manual `healNow()`), while leaving themed
+    // panels with unrelated inline layout styles untouched.
+    groupWash.setAttribute('style', `background-color: ${royalCobalt.background};`);
+    healer.setBackdropActive(true);
+    await vi.waitFor(() => expect(groupWash.getAttribute(HEAL_BG_ATTR)).toBe('canvas'));
+    expect(themedLayoutPanel.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(feedCard.getAttribute(HEAL_BORDER_ATTR)).toBe('1');
+    healer.setPalette(null);
+    expect(feedCard.hasAttribute(HEAL_BORDER_ATTR)).toBe(false);
+    healer.setBackdropActive(false);
+    groupWash.setAttribute('style', 'background-color: rgb(238, 233, 242);');
+
+    // Opposite-polarity light host -> dark theme also maps full-width page wash to `canvas`.
+    const mocha = findThemePreset('catppuccin-mocha')!.palette;
+    healer.setPalette(mocha, 'light');
+    healer.healNow();
+    expect(groupWash.getAttribute(HEAL_BG_ATTR)).toBe('canvas');
+    expect(feedCard.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    healer.setPalette(null);
+    themedStyle.remove();
+    scope.dispose();
+    env.dispose();
+  });
 });

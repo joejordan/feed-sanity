@@ -1,0 +1,31 @@
+/*
+ * Default Hacker News palette mapping onto Feed Sanity's shadow-DOM `--fs-*` tokens
+ * (matches Hacker News's classic warm cream `#f6f6ef` and orange `#ff6600` UI when
+ * Site Default is active).
+ */
+:host {
+  --fs-background: #ffffff;
+  --fs-surface: #f6f6ef;
+  --fs-hover: rgb(0 0 0 / 5%);
+  --fs-press: rgb(0 0 0 / 10%);
+  --fs-icon: #222222;
+  --fs-icon-secondary: #828282;
+  --fs-text: #000000;
+  --fs-text-secondary: #666666;
+  --fs-divider: #e4e4dc;
+  --fs-accent: #ff6600;
+  --fs-accent-surface: rgb(255 102 0 / 14%);
+  --fs-accent-text: #ffffff;
+  --fs-button-secondary: #ecece3;
+  --fs-comment: #f0f0e6;
+  --fs-shadow-2: rgb(0 0 0 / 20%);
+  --fs-input: #ffffff;
+  --fs-error: #c62828;
+  /* Pin Daybreak light brand tokens so HN's always-light UI overrides theme.css dark media query. */
+  --fs-brand-tittle: #b7791f;
+  --fs-brand-moon-start: #f2c15a;
+  --fs-brand-wake-start: #1ea6d6;
+  --fs-brand-wake-mid: #1488b2;
+  --fs-brand-wake-end: #0b6b8f;
+  --fs-font: Verdana, Geneva, sans-serif;
+}

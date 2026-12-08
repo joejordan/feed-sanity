@@ -38,9 +38,12 @@ export type {
   InteractionSpec,
   LayoutDensity,
   LayoutTokens,
+  MaterialCardStyle,
+  MaterialConicGradient,
   MaterialGlassSpec,
   MaterialGradientSpec,
   MaterialGradientStopSpec,
+  MaterialGradientTile,
   MaterialLinearGradient,
   MaterialRadialGradient,
   MaterialRef,
@@ -79,6 +82,7 @@ export type {
   ThemeParamSpec,
   ThemeSpec,
   ThemeSpecMeta,
+  TileRepeat,
   TypographySpec,
   VectorAtlasResource,
   VectorBranchOp,
@@ -169,5 +173,6 @@ export {
   SITE_IDS,
   THEME_SPEC_FORMAT,
   THEME_SPEC_VERSION,
+  TILE_REPEATS,
 } from './types';
 export { createMultiPassWebglFactory } from './webgl2';

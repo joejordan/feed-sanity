@@ -1,0 +1,42 @@
+/*
+ * YouTube palette mapping onto Feed Sanity's shadow-DOM `--fs-*` tokens.
+ * Tracks light and dark schemes automatically while matching YouTube's red accent.
+ */
+:host {
+  --fs-background: #ffffff;
+  --fs-surface: #f9f9f9;
+  --fs-hover: rgb(15 15 15 / 6%);
+  --fs-press: rgb(15 15 15 / 12%);
+  --fs-icon: #0f0f0f;
+  --fs-icon-secondary: #606060;
+  --fs-text: #0f0f0f;
+  --fs-text-secondary: #606060;
+  --fs-divider: rgb(0 0 0 / 10%);
+  --fs-accent: #ff0033;
+  --fs-accent-surface: rgb(255 0 51 / 14%);
+  --fs-accent-text: #ffffff;
+  --fs-button-secondary: rgb(0 0 0 / 6%);
+  --fs-comment: #f2f2f2;
+  --fs-shadow-2: rgb(0 0 0 / 18%);
+  --fs-input: #ffffff;
+  --fs-error: #cc0000;
+  --fs-font: Roboto, Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :host {
+    --fs-background: #0f0f0f;
+    --fs-surface: #212121;
+    --fs-hover: rgb(255 255 255 / 10%);
+    --fs-press: rgb(255 255 255 / 16%);
+    --fs-icon: #f1f1f1;
+    --fs-icon-secondary: #aaaaaa;
+    --fs-text: #f1f1f1;
+    --fs-text-secondary: #aaaaaa;
+    --fs-divider: rgb(255 255 255 / 20%);
+    --fs-button-secondary: rgb(255 255 255 / 10%);
+    --fs-comment: #272727;
+    --fs-shadow-2: rgb(0 0 0 / 50%);
+    --fs-input: #121212;
+  }
+}

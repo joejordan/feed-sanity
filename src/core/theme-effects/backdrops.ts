@@ -1,6 +1,6 @@
 // Pluggable live backdrop registry: Digital Rain, Sunset Horizon,
 // Aurora, Silk, Nebula, Cyber Grid, Prism Beams, Dot Spotlight,
-// Jungle Canopy, and Coral Shoreline.
+// Jungle Canopy, Coral Shoreline, Penny Candy, and Snowy Lane.
 //
 // Every renderer is Trusted Types safe (canvas drawing and CSSOM styling only,
 // zero innerHTML), loads zero external assets, caps its resolution and frame
@@ -23,10 +23,12 @@ import { CYBER_GRID_SCENE } from './renderers/cyber-grid';
 import { DOT_SPOTLIGHT_SCENE } from './renderers/dot-spotlight';
 import { NEBULA_SCENE } from './renderers/nebula';
 import { FALLBACK_COLORS } from './renderers/palette';
+import { PENNY_CANDY_SCENE } from './renderers/penny-candy';
 import { PRISM_BEAMS_SCENE } from './renderers/prism-beams';
 import { createSceneCanvas, mountScene } from './renderers/scene-host';
 import { SHORELINE_SCENE } from './renderers/shoreline';
 import { SILK_SCENE } from './renderers/silk';
+import { SNOWY_LANE_SCENE } from './renderers/snowy-lane';
 import { SUNSET_HORIZON_SCENE } from './renderers/sunset-horizon';
 
 export type { BackdropContext, BackdropInstance } from './renderers/types';
@@ -135,6 +137,16 @@ export const BACKDROP_REGISTRY: Readonly<
   'coral-shoreline': {
     id: 'coral-shoreline',
     mount: (ctx) => mountScene(ctx, SHORELINE_SCENE),
+    reactsToClicks: true,
+  },
+  'penny-candy': {
+    id: 'penny-candy',
+    mount: (ctx) => mountScene(ctx, PENNY_CANDY_SCENE),
+    reactsToClicks: true,
+  },
+  'snowy-lane': {
+    id: 'snowy-lane',
+    mount: (ctx) => mountScene(ctx, SNOWY_LANE_SCENE),
     reactsToClicks: true,
   },
   'custom-scene': { id: 'custom-scene', mount: mountCustomSceneBackdrop, reactsToClicks: true },

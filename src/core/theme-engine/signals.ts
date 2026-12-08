@@ -9,6 +9,7 @@ import type { ThemeColorScheme, ThemePalette } from '../theming/types';
 import type { SignalSpec } from './types';
 import { dayPhaseAt, moonPhaseAt } from '../theme-effects/celestial';
 import { clamp } from '../theme-effects/digital-rain/math';
+import { isFullscreenSuspended, watchFullscreenSuspension } from '../theme-effects/fullscreen';
 import { evaluateAllSignals } from './expr';
 
 export const SKY_CLOCK_REFRESH_MS = 30_000;
@@ -217,7 +218,7 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
 
   const flush = (): void => {
     rafId = 0;
-    if (!active || !config || doc.hidden) {
+    if (!active || !config || doc.hidden || isFullscreenSuspended(doc)) {
       return;
     }
     const nowPerf = performance.now();
@@ -258,7 +259,7 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
   };
 
   const scheduleFlush = (): void => {
-    if (!active || rafId !== 0 || doc.hidden) {
+    if (!active || rafId !== 0 || doc.hidden || isFullscreenSuspended(doc)) {
       return;
     }
     if (typeof win.requestAnimationFrame === 'function') {
@@ -271,7 +272,7 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
   };
 
   const onPointerMove = (event: PointerEvent): void => {
-    if (event.pointerType === 'touch' || doc.hidden) {
+    if (event.pointerType === 'touch' || doc.hidden || isFullscreenSuspended(doc)) {
       return;
     }
     if (win.innerWidth <= 0 || win.innerHeight <= 0) {
@@ -284,6 +285,9 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
   };
 
   const onScroll = (): void => {
+    if (doc.hidden || isFullscreenSuspended(doc)) {
+      return;
+    }
     const nowPerf = performance.now();
     scrollPausedUntil = nowPerf + CSS_BRIDGE_SCROLL_PAUSE_MS;
     if (needsScroll) {
@@ -301,18 +305,28 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (doc.hidden || event.metaKey || event.ctrlKey || event.altKey) {
+    if (
+      doc.hidden ||
+      isFullscreenSuspended(doc) ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    ) {
       return;
     }
     lastTypingAt = Date.now();
     scheduleFlush();
   };
 
+  let stopFullscreenWatch: (() => void) | undefined;
+
   const detachAll = (): void => {
     if (!active) {
       return;
     }
     active = false;
+    stopFullscreenWatch?.();
+    stopFullscreenWatch = undefined;
     doc.removeEventListener('pointermove', onPointerMove);
     win.removeEventListener('scroll', onScroll);
     doc.removeEventListener('keydown', onKeyDown);
@@ -409,6 +423,13 @@ export function createSignalCssBridge(doc: Document): SignalCssBridge {
     if (needsClock) {
       clockTimer = win.setInterval(scheduleFlush, SKY_CLOCK_REFRESH_MS);
     }
+    stopFullscreenWatch = watchFullscreenSuspension(doc, (suspended) => {
+      if (suspended) {
+        cancelPendingFlush();
+      } else if (active && (!needsPointer || needsClock || needsScroll)) {
+        scheduleFlush();
+      }
+    });
     if (!needsPointer || needsClock || needsScroll) {
       flush();
     }

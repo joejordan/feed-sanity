@@ -1,4 +1,5 @@
 import { OWN_ATTR } from '../surface';
+import { isFullscreenSuspended } from '../theme-effects/fullscreen';
 import { THEME_LAYER_ORDER, wrapThemeLayer } from './types';
 
 /** Style ID for the short-lived theme transition sheet (auto-removed after completion). */
@@ -54,9 +55,9 @@ export const UI_THEME_TRANSITION_CSS = `.dialog, .sidebar, .pane, .pane-header, 
   transition-timing-function: ${THEME_TRANSITION_EASING};
 }`;
 
-/** True when smooth theme animations are allowed on `doc` (visible tab, motion not reduced). */
+/** True when smooth theme animations are allowed on `doc` (visible tab, non-fullscreen, motion not reduced). */
 export function canAnimateThemeTransition(doc: Document | undefined): boolean {
-  if (!doc || doc.hidden) {
+  if (!doc || doc.hidden || isFullscreenSuspended(doc)) {
     return false;
   }
   const view = doc.defaultView ?? globalThis;

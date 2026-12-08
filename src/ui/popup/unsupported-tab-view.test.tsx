@@ -55,7 +55,7 @@ function renderView(sites: SiteStatus[], siteAccess: SiteAccessClient | null) {
       experimentalUnlocked
       savedThemes={[]}
       globalTheme={undefined}
-      closeButton={null}
+      headerActions={null}
       toastEl={null}
       onSetSiteEnabled={onSetSiteEnabled}
       onApplyAllSites={() => undefined}

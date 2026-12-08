@@ -23,6 +23,11 @@ export interface OptionGroupBucket {
   readonly advanced: Array<[string, OptionSpec]>;
 }
 
+/** Key of the "More options" disclosure for `group` inside `section`. */
+export function disclosureKey(section: string, group: string | undefined): string {
+  return `${section}:${group ?? ''}`;
+}
+
 export function groupSectionOptions(entries: readonly [string, OptionSpec][]): OptionGroupBucket[] {
   const buckets = new Map<string, OptionGroupBucket>();
   for (const entry of entries) {

@@ -57,6 +57,18 @@ export interface AgeCondition {
 export const AGE_UNITS = ['hours', 'days'] as const;
 export type AgeUnit = (typeof AGE_UNITS)[number];
 
+/** How a numeric condition compares an item's part with `value`. */
+export const NUMBER_TESTS = ['gt', 'gte', 'lt', 'lte', 'eq', 'neq'] as const;
+export type NumberTest = (typeof NUMBER_TESTS)[number];
+
+/** Holds when the item's numeric `part` (`points`, `comments`, `rank`, ...) passes `test` against `value`. */
+export interface NumberCondition {
+  readonly kind: 'number';
+  readonly part: string;
+  readonly test: NumberTest;
+  readonly value: number;
+}
+
 /**
  * A saved condition this version does not understand (an unknown kind, or a
  * known kind with an unusable test). It never holds, and `original` keeps the
@@ -69,6 +81,7 @@ export interface UnknownCondition {
 
 export type Condition =
   | TextCondition
+  | NumberCondition
   | ElementCondition
   | WeekdayCondition
   | AgeCondition
@@ -197,6 +210,9 @@ export function conditionOfKind<K extends ConditionKind>(
     case 'age':
       condition = { kind: 'age', olderThan: true, amount: 1, unit: 'days' };
       break;
+    case 'number':
+      condition = { kind: 'number', part, test: 'lt', value: 0 };
+      break;
     default:
       condition = newCondition(part);
   }
@@ -323,6 +339,14 @@ function readCondition(raw: Raw): Condition {
         amount,
         unit: oneOf(raw.unit, AGE_UNITS) ?? 'days',
       };
+    }
+    case 'number': {
+      const test = oneOf(raw.test ?? 'lt', NUMBER_TESTS);
+      if (!test) {
+        return unknownOf(raw);
+      }
+      const value = typeof raw.value === 'number' && Number.isFinite(raw.value) ? raw.value : 0;
+      return { kind: 'number', part: str(raw.part) || 'points', test, value };
     }
     default:
       return unknownOf(raw);

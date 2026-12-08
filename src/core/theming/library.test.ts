@@ -215,4 +215,71 @@ describe('core/theming/library', () => {
       slugLib.dispose();
     }
   });
+
+  it('persists and cross-tab syncs the Live FX effectsMode preference (full/calm)', async () => {
+    expect(readThemeLibraryState({ schemaVersion: 1, themes: [] }).effectsMode).toBeUndefined();
+    expect(
+      readThemeLibraryState({ schemaVersion: 1, themes: [], effectsMode: 'calm' }).effectsMode,
+    ).toBe('calm');
+    expect(
+      readThemeLibraryState({ schemaVersion: 1, themes: [], effectsMode: 'invalid' }).effectsMode,
+    ).toBeUndefined();
+
+    const store = inMemoryStore();
+    const libA = createThemeLibrary(store);
+    const libB = createThemeLibrary(store);
+    try {
+      await Promise.all([libA.ready, libB.ready]);
+      expect(libA.getEffectsMode()).toBe('full');
+      expect(libB.getEffectsMode()).toBe('full');
+
+      await libA.setEffectsMode('calm');
+      expect(libA.getEffectsMode()).toBe('calm');
+      expect(libB.getEffectsMode()).toBe('calm');
+      expect(readThemeLibraryState(await store.get(THEME_LIBRARY_KEY)).effectsMode).toBe('calm');
+
+      await libB.setEffectsMode('full');
+      expect(libA.getEffectsMode()).toBe('full');
+      expect(libB.getEffectsMode()).toBe('full');
+      expect(readThemeLibraryState(await store.get(THEME_LIBRARY_KEY)).effectsMode).toBeUndefined();
+    } finally {
+      libA.dispose();
+      libB.dispose();
+    }
+  });
+
+  it('preserves persisted themes when disposed before initial load resolves with an in-flight setEffectsMode', async () => {
+    const midnight = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'midnight-slate');
+    const backing = inMemoryStore({
+      [THEME_LIBRARY_KEY]: {
+        schemaVersion: 1,
+        themes: [{ id: 'saved-one', document: midnight, savedAt: 100, updatedAt: 100 }],
+        hoverPreview: true,
+      },
+    });
+    const releaseRead: { current: (() => void) | null } = { current: null };
+    const delayedStore: Store = {
+      get: async (key) => {
+        if (key === THEME_LIBRARY_KEY) {
+          await new Promise<void>((resolve) => {
+            releaseRead.current = resolve;
+          });
+        }
+        return backing.get(key);
+      },
+      set: (key, value) => backing.set(key, value),
+      onChange: (key, listener) => backing.onChange(key, listener),
+    };
+
+    const lib = createThemeLibrary(delayedStore);
+    const write = lib.setEffectsMode('calm');
+    lib.dispose();
+    releaseRead.current?.();
+    await write;
+
+    const saved = readThemeLibraryState(await backing.get(THEME_LIBRARY_KEY));
+    expect(saved.effectsMode).toBe('calm');
+    expect(saved.hoverPreview).toBe(true);
+    expect(saved.themes.map((entry) => entry.id)).toEqual(['saved-one']);
+  });
 });

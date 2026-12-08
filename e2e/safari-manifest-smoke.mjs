@@ -1,5 +1,5 @@
 // Cross-platform Safari MV3 manifest and bundle smoke check (zero extra deps).
-// Verifies `.output/safari-mv3` has valid Safari MV3 structure, all 4 unlisted
+// Verifies `.output/safari-mv3` has valid Safari MV3 structure, all 5 unlisted
 // MAIN-world bundles, zero unsupported manifest keys, and zero Safari bleed into
 // `.output/chrome-mv3` or `.output/firefox-mv2`.
 
@@ -16,6 +16,7 @@ const FIREFOX_DIR = path.join(ROOT_DIR, '.output', 'firefox-mv2');
 const EXPECTED_SAFARI_PAGE_WORLD_FILES = [
   'safari-facebook-page-world.js',
   'safari-x-page-world.js',
+  'safari-youtube-page-world.js',
   'safari-instagram-page-world.js',
   'safari-reddit-page-world.js',
 ];
@@ -47,8 +48,20 @@ function verifySafariBuild() {
     'Safari host_permissions must cover Reddit',
   );
   assert.ok(
+    manifest.host_permissions.includes('https://www.youtube.com/*'),
+    'Safari host_permissions must cover YouTube',
+  );
+  assert.ok(
     manifest.host_permissions.includes('https://mail.google.com/*'),
     'Safari host_permissions must cover Gmail for automatic open-tab attachment',
+  );
+  assert.ok(
+    manifest.host_permissions.includes('https://news.ycombinator.com/*'),
+    'Safari host_permissions must cover Hacker News',
+  );
+  assert.ok(
+    manifest.host_permissions.includes('https://truthsocial.com/*'),
+    'Safari host_permissions must cover Truth Social',
   );
 
   assert.deepEqual(manifest.browser_specific_settings, {
@@ -61,8 +74,8 @@ function verifySafariBuild() {
   assert.ok(Array.isArray(manifest.content_scripts), 'Safari manifest must have content_scripts');
   assert.equal(
     manifest.content_scripts.length,
-    5,
-    'Safari manifest should only declare the 5 isolated-world site content scripts',
+    8,
+    'Safari manifest should only declare the 8 isolated-world site content scripts',
   );
   for (const script of manifest.content_scripts) {
     assert.equal('world' in script, false, 'Safari manifest must not emit unsupported `world` key');

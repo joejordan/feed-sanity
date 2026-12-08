@@ -5,6 +5,7 @@ export type UiIconName =
   | 'sliders'
   | 'play'
   | 'pause'
+  | 'stop'
   | 'palette'
   | 'globe'
   | 'database'
@@ -78,6 +79,7 @@ export function UiIcon({ name, size = 15, className }: UiIconProps) {
           <rect x="14" y="4" width="4" height="16" rx="1" />
         </>
       )}
+      {name === 'stop' && <rect x="5" y="5" width="14" height="14" rx="2" />}
       {name === 'palette' && (
         <>
           <circle cx="13.5" cy="6.5" r="1" />

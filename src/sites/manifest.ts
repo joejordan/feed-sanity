@@ -9,12 +9,23 @@ import {
   MATCHES as FACEBOOK_MATCHES,
 } from '../facebook/urls.ts';
 import { GMAIL_EXCLUDE_MATCHES, GMAIL_MATCHES } from './gmail/urls.ts';
+import { HACKERNEWS_EXCLUDE_MATCHES, HACKERNEWS_MATCHES } from './hackernews/urls.ts';
 import { INSTAGRAM_EXCLUDE_MATCHES, INSTAGRAM_MATCHES } from './instagram/urls.ts';
 import { REDDIT_EXCLUDE_MATCHES, REDDIT_MATCHES } from './reddit/urls.ts';
+import { TRUTHSOCIAL_EXCLUDE_MATCHES, TRUTHSOCIAL_MATCHES } from './truthsocial/urls.ts';
 import { X_EXCLUDE_MATCHES, X_MATCHES } from './x/urls.ts';
+import { YOUTUBE_EXCLUDE_MATCHES, YOUTUBE_MATCHES } from './youtube/urls.ts';
 
-export type SiteId = 'facebook' | 'instagram' | 'x' | 'gmail' | 'reddit';
-export type PageWorldSiteId = Exclude<SiteId, 'gmail'>;
+export type SiteId =
+  | 'facebook'
+  | 'instagram'
+  | 'x'
+  | 'youtube'
+  | 'gmail'
+  | 'reddit'
+  | 'hackernews'
+  | 'truthsocial';
+export type PageWorldSiteId = Exclude<SiteId, 'gmail' | 'hackernews' | 'truthsocial'>;
 
 /**
  * How a site's hosts are granted.
@@ -79,6 +90,16 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
     excludeGlobs: [],
   },
   {
+    id: 'youtube',
+    displayName: 'YouTube',
+    description:
+      'Filters feed ads, Mixes, and watched videos, hides Shorts and AI clutter, adds Watch player & Live Chat controls, and themes YouTube.',
+    hasPageWorld: true,
+    matches: YOUTUBE_MATCHES,
+    excludeMatches: YOUTUBE_EXCLUDE_MATCHES,
+    excludeGlobs: [],
+  },
+  {
     id: 'instagram',
     displayName: 'Instagram',
     description:
@@ -111,6 +132,28 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
     experimental: true,
     matches: GMAIL_MATCHES,
     excludeMatches: GMAIL_EXCLUDE_MATCHES,
+    excludeGlobs: [],
+  },
+  {
+    id: 'hackernews',
+    displayName: 'Hacker News',
+    description:
+      'Filters stories by keyword, domain, author, points, comments, or age, collapses deep comment trees, trims clutter, and brings dark themes to HN.',
+    access: 'optional',
+    experimental: true,
+    matches: HACKERNEWS_MATCHES,
+    excludeMatches: HACKERNEWS_EXCLUDE_MATCHES,
+    excludeGlobs: [],
+  },
+  {
+    id: 'truthsocial',
+    displayName: 'Truth Social',
+    description:
+      'Blocks ads, Truth+ promos, and distractions, filters image-only and emoji-spam posts and replies, adds video controls & saves, and themes Truth Social.',
+    access: 'optional',
+    experimental: true,
+    matches: TRUTHSOCIAL_MATCHES,
+    excludeMatches: TRUTHSOCIAL_EXCLUDE_MATCHES,
     excludeGlobs: [],
   },
 ];

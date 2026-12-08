@@ -311,9 +311,12 @@
           "properties": {
             "facebook": { "type": "string" },
             "x": { "type": "string" },
+            "youtube": { "type": "string" },
             "instagram": { "type": "string" },
             "reddit": { "type": "string" },
-            "gmail": { "type": "string" }
+            "gmail": { "type": "string" },
+            "hackernews": { "type": "string" },
+            "truthsocial": { "type": "string" }
           }
         }
       }

@@ -21,6 +21,10 @@ export interface SiteVideosConfig {
   readonly controlSpec: LocatorSpec;
   readonly resolveContainer?: (element: HTMLVideoElement) => HTMLElement;
   readonly resolveSurface: (element: HTMLVideoElement) => string;
+  /** Optional predicate to skip decoy, hidden preview, or decorative `<video>` nodes. */
+  readonly ignoreVideo?: (element: HTMLVideoElement) => boolean;
+  /** Optional live-stream detector (handles finite-duration DVR streams like YouTube Live). */
+  readonly isLive?: (element: HTMLVideoElement) => boolean;
 }
 
 class TrackedSiteVideo implements SiteVideo {
@@ -67,6 +71,13 @@ class TrackedSiteVideo implements SiteVideo {
 
   get surface(): string {
     return this.#config.resolveSurface(this.element);
+  }
+
+  isLive(): boolean {
+    if (this.#config.isLive) {
+      return this.#config.isLive(this.element);
+    }
+    return this.element.duration === Number.POSITIVE_INFINITY;
   }
 
   onControls(listener: () => void): () => void {
@@ -183,7 +194,11 @@ export class SiteVideos implements MediaCapability {
     }
     this.#stop = this.#env.watch(this.#locate(this.#config.videoSpec), {
       added: (el) => {
-        if (!(el instanceof HTMLVideoElement) || this.#videos.has(el)) {
+        if (
+          !(el instanceof HTMLVideoElement) ||
+          this.#videos.has(el) ||
+          this.#config.ignoreVideo?.(el)
+        ) {
           return;
         }
         const video = new TrackedSiteVideo(el, this.#locate, this.#config, (listener) =>

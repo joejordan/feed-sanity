@@ -46,6 +46,7 @@ export {
   getClickParamSpecs,
   getSurfaceParamSpecs,
   NEBULA_PARAM_SPECS,
+  PENNY_CANDY_PARAM_SPECS,
   PRISM_BEAMS_PARAM_SPECS,
   RAIN_CHARSET_NAMES,
   RAIN_INTRO_NAMES,
@@ -53,6 +54,7 @@ export {
   resolveEffectParams,
   SHORELINE_PARAM_SPECS,
   SILK_PARAM_SPECS,
+  SNOWY_LANE_PARAM_SPECS,
   SUNSET_HORIZON_PARAM_SPECS,
   SURFACE_FINISH_IDS,
   SURFACE_PARAM_SPECS,
@@ -169,6 +171,66 @@ export interface ThemeEffectsConfig {
   readonly click: ClickEffectId;
   /** Validated plugin-specific parameters for the active `click` effect. */
   readonly clickParams?: EffectParamValues;
+}
+
+export const EFFECTS_MODES = ['full', 'calm'] as const;
+export type EffectsMode = (typeof EFFECTS_MODES)[number];
+export const DEFAULT_EFFECTS_MODE: EffectsMode = 'full';
+/** Speed multiplier applied to live backdrop motion in Calm mode. */
+export const CALM_MOTION_SPEED_SCALE = 0.45;
+
+export interface EffectsModeOptionMeta {
+  readonly value: EffectsMode;
+  readonly label: string;
+  readonly summary: string;
+  readonly toast: string;
+}
+
+export const EFFECTS_MODE_OPTIONS: readonly EffectsModeOptionMeta[] = [
+  {
+    value: 'full',
+    label: 'Full',
+    summary: 'Full — animated scenes, pointer reactivity, and click effects.',
+    toast: 'Live FX: Full',
+  },
+  {
+    value: 'calm',
+    label: 'Calm',
+    summary: 'Calm — click effects off, lower background motion, and no pointer reactivity.',
+    toast: 'Live FX: Calm (clicks off)',
+  },
+];
+
+/** Returns the metadata descriptor for `mode`. */
+export function getEffectsModeMeta(mode: EffectsMode): EffectsModeOptionMeta {
+  return EFFECTS_MODE_OPTIONS[mode === 'calm' ? 1 : 0]!;
+}
+
+/** Scales a backdrop motion speed for Calm mode while staying inside valid speed bounds. */
+export function scaleCalmSpeed(speed: number): number {
+  return clampNumber(
+    speed * CALM_MOTION_SPEED_SCALE,
+    THEME_EFFECT_BOUNDS.speed.min,
+    THEME_EFFECT_BOUNDS.speed.max,
+    THEME_EFFECT_BOUNDS.speed.min,
+  );
+}
+
+/** Applies runtime `mode` (`'full'` or `'calm'`) to a `ThemeEffectsConfig`. */
+export function applyEffectsMode(
+  effects: ThemeEffectsConfig,
+  mode: EffectsMode,
+): ThemeEffectsConfig {
+  if (mode !== 'calm') {
+    return effects;
+  }
+  const { clickParams: _droppedClickParams, ...rest } = effects;
+  return {
+    ...rest,
+    speed: scaleCalmSpeed(effects.speed),
+    interactive: false,
+    click: 'none',
+  };
 }
 
 export const DEFAULT_THEME_EFFECTS: ThemeEffectsConfig = {
@@ -341,6 +403,20 @@ export const BACKDROP_OPTIONS: readonly BackdropOptionMeta[] = [
     preview:
       'radial-gradient(ellipse 42% 48% at 72% 38%, rgb(255 250 225 / 55%) 0%, transparent 70%), linear-gradient(104deg, #f3e6cf 0%, #dcc5a0 24%, #ffffff 28%, #8be8df 36%, #24b9be 68%, #0a6f87 100%)',
   },
+  {
+    id: 'penny-candy',
+    name: 'Penny Candy',
+    tagline: 'Drifting sweets & a gumball pile you can shove',
+    preview:
+      'radial-gradient(circle at 22% 78%, #3fb8ff 0 9%, transparent 10%), radial-gradient(circle at 42% 84%, #ffd23f 0 8%, transparent 9%), radial-gradient(circle at 78% 80%, #3ddbb4 0 10%, transparent 11%), radial-gradient(circle at 66% 30%, #ff5c97 0 13%, #ffffff 14% 17%, transparent 18%), repeating-linear-gradient(115deg, #fff1f6 0 12px, #ffdbe8 12px 24px)',
+  },
+  {
+    id: 'snowy-lane',
+    name: 'Snowy Lane',
+    tagline: 'A lit neighborhood under falling snow, with a train, cars & a sleigh',
+    preview:
+      'radial-gradient(circle at 24% 26%, #fdf6dd 0 9%, transparent 10%), radial-gradient(circle at 18% 66%, #ff4136 0 4%, transparent 5%), radial-gradient(circle at 39% 58%, #ffb02e 0 4%, transparent 5%), radial-gradient(circle at 61% 58%, #2ecc71 0 4%, transparent 5%), radial-gradient(circle at 82% 66%, #3d8bff 0 4%, transparent 5%), radial-gradient(circle at 38% 80%, #ffd27a 0 5%, transparent 6%), radial-gradient(circle at 62% 80%, #ffd27a 0 5%, transparent 6%), radial-gradient(1.5px 1.5px at 60% 24%, #fff, transparent), radial-gradient(2px 2px at 82% 38%, #fff, transparent), radial-gradient(ellipse 80% 30% at 50% 108%, #e8f0ff 0 60%, transparent 62%), linear-gradient(180deg, #0a1230 0%, #1f2f5e 70%, #3a4a7c 100%)',
+  },
 ];
 
 const BACKDROP_OPTION_BY_ID: ReadonlyMap<BackdropEffectId, BackdropOptionMeta> = new Map(
@@ -376,6 +452,16 @@ export const SURFACE_FINISH_OPTIONS: ReadonlyArray<{
   { value: 'moonlit', label: 'Moonlit', summary: 'Top-lit sheen & luminous underglow' },
   { value: 'dappled', label: 'Dappled', summary: 'Sunlight through leaves & canopy glow' },
   { value: 'caustic', label: 'Sea Glass', summary: 'Refracted caustic light & sea-glass rims' },
+  {
+    value: 'glaze',
+    label: 'Candy Glaze',
+    summary: 'Dripping icing, a sugar shine & gummy buttons',
+  },
+  {
+    value: 'snowcap',
+    label: 'Snowcap',
+    summary: 'Snow & icicles along the top, candlelight below',
+  },
 ];
 
 export const CLICK_EFFECT_OPTIONS: ReadonlyArray<{
@@ -392,6 +478,8 @@ export const CLICK_EFFECT_OPTIONS: ReadonlyArray<{
   { value: 'petals', label: 'Petals' },
   { value: 'seafoam', label: 'Seafoam' },
   { value: 'stardust', label: 'Stardust' },
+  { value: 'sprinkles', label: 'Sprinkles' },
+  { value: 'snowflakes', label: 'Snowflakes' },
 ];
 
 const SURFACE_FINISH_LABEL_BY_ID: ReadonlyMap<SurfaceFinishId, string> = new Map(
@@ -459,6 +547,44 @@ const RAW_LIVE_THEME_METAS: readonly LiveThemeMetaData[] = [
       glassStrength: 0.3,
       surface: 'moonlit',
       click: 'tide',
+      paused: false,
+      interactive: true,
+    },
+  },
+  {
+    id: 'christmas-eve',
+    name: 'Christmas Eve',
+    tagline: 'A snowy neighborhood at night: lit houses, a sleigh across the moon & snowcaps',
+    preset: 'christmas-eve',
+    font: 'serif',
+    swatch:
+      'radial-gradient(circle at 24% 26%, #fdf6dd 0 6px, rgb(253 246 221 / 0%) 7px), radial-gradient(circle at 18% 66%, #ff4136 0 3px, rgb(255 65 54 / 0%) 5px), radial-gradient(circle at 39% 58%, #ffb02e 0 3px, rgb(255 176 46 / 0%) 5px), radial-gradient(circle at 61% 58%, #2ecc71 0 3px, rgb(46 204 113 / 0%) 5px), radial-gradient(circle at 82% 66%, #3d8bff 0 3px, rgb(61 139 255 / 0%) 5px), radial-gradient(circle at 38% 80%, #ffd27a 0 3px, rgb(255 210 122 / 0%) 5px), radial-gradient(circle at 62% 80%, #ffd27a 0 3px, rgb(255 210 122 / 0%) 5px), radial-gradient(ellipse 90% 34% at 50% 112%, #e8f0ff 0%, #e8f0ff 60%, rgb(232 240 255 / 0%) 63%), linear-gradient(180deg, #0a1230 0%, #1f2f5e 72%, #3a4a7c 100%)',
+    effects: {
+      backdrop: 'snowy-lane',
+      intensity: 0.96,
+      speed: 1,
+      glassStrength: 0.3,
+      surface: 'snowcap',
+      click: 'snowflakes',
+      paused: false,
+      interactive: true,
+    },
+  },
+  {
+    id: 'sweet-shop',
+    name: 'Sweet Shop',
+    tagline: 'Drifting sweets, a gumball pile to shove around, icing-dripped cards & sprinkles',
+    preset: 'sweet-shop',
+    font: 'rounded',
+    swatch:
+      'radial-gradient(circle at 20% 80%, #3fb8ff 0 5px, rgb(63 184 255 / 0%) 6px), radial-gradient(circle at 42% 86%, #ffd23f 0 5px, rgb(255 210 63 / 0%) 6px), radial-gradient(circle at 80% 82%, #3ddbb4 0 6px, rgb(61 219 180 / 0%) 7px), repeating-linear-gradient(115deg, #fff1f6 0 9px, #ffd3e3 9px 18px)',
+    effects: {
+      backdrop: 'penny-candy',
+      intensity: 0.95,
+      speed: 1,
+      glassStrength: 0.2,
+      surface: 'glaze',
+      click: 'sprinkles',
       paused: false,
       interactive: true,
     },

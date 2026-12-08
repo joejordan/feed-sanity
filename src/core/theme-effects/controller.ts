@@ -4,8 +4,8 @@
 import type { CompiledTheme } from '../theme-engine/types';
 import type { CompiledGlslError } from '../theme-engine/webgl2';
 import type { ThemeColorScheme, ThemePalette } from '../theming';
-import type { BackdropInstance } from './backdrops';
-import type { BackdropEffectId, ThemeEffectsConfig } from './model';
+import type { BackdropContext, BackdropInstance } from './backdrops';
+import type { BackdropEffectId, EffectsMode, ThemeEffectsConfig } from './model';
 import { OWN_ATTR } from '../surface';
 import { mountBackdropGraph } from '../theme-engine/backdrop-graph';
 import { mountInteractionEmitters } from '../theme-engine/emitters';
@@ -17,11 +17,15 @@ import {
   THEME_TRANSITION_MS,
 } from '../theming/transition';
 import { BACKDROP_REGISTRY } from './backdrops';
+import { isFullscreenSuspended, watchFullscreenSuspension } from './fullscreen';
 import {
+  applyEffectsMode,
+  DEFAULT_EFFECTS_MODE,
   DEFAULT_THEME_EFFECTS,
   getSurfaceParamSpecs,
   resolveEffectParams,
   sameEffectParams,
+  scaleCalmSpeed,
 } from './model';
 import { BACKDROP_OWN_VALUE } from './surfaces';
 
@@ -36,6 +40,8 @@ export interface EffectsSyncOptions {
   readonly transition?: boolean;
   /** Optional compiled unified `ThemeSpec` v2 runtime (multi-pass shaders, resources, signals, emitters). */
   readonly engineTheme?: CompiledTheme;
+  /** Runtime intensity mode (`'full'` default, or `'calm'` for no click FX and gentler motion). */
+  readonly effectsMode?: EffectsMode;
 }
 
 export interface EffectsLayerController {
@@ -66,7 +72,9 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
 
   const signalBridge = createSignalCssBridge(doc);
   const emitters = mountInteractionEmitters(doc, (normX, normY) => {
-    activeBackdrop?.burst?.(normX, normY);
+    if (!isFullscreenSuspended(doc)) {
+      activeBackdrop?.burst?.(normX, normY);
+    }
   });
 
   const cancelFadeRaf = (): void => {
@@ -101,6 +109,20 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     exitingHost = null;
   };
 
+  const stopFullscreenWatch = watchFullscreenSuspension(doc, (suspended) => {
+    if (disposed) {
+      return;
+    }
+    if (suspended) {
+      flushExiting();
+      if (backdropHost) {
+        backdropHost.style.display = 'none';
+      }
+    } else if (backdropHost) {
+      backdropHost.style.display = '';
+    }
+  });
+
   const stripRendererAttrs = (el: HTMLElement): void => {
     el.removeAttribute('data-fs-backdrop');
     el.removeAttribute('data-fs-renderer');
@@ -124,7 +146,7 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     const host = doc.createElement('div');
     host.setAttribute(OWN_ATTR, BACKDROP_OWN_VALUE);
     host.setAttribute('aria-hidden', 'true');
-    host.style.cssText = `position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;contain:strict;opacity:${opacity};`;
+    host.style.cssText = `position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;contain:strict;opacity:${opacity};${isFullscreenSuspended(doc) ? 'display:none;' : ''}`;
     if (insertAfter?.isConnected) {
       insertAfter.after(host);
     } else {
@@ -148,13 +170,13 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     stripRendererAttrs(host);
     exitingHost = host;
     exitingBackdrop = instance;
+    instance.retire?.();
     return host;
   };
 
   const teardownBackdrop = (animate = false): void => {
-    cancelFadeRaf();
     flushExiting();
-    if (animate) {
+    if (animate && !isFullscreenSuspended(doc)) {
       const outgoing = promoteActiveToExiting();
       if (outgoing) {
         if (typeof win.requestAnimationFrame === 'function') {
@@ -209,12 +231,17 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     effects: ThemeEffectsConfig,
     palette: ThemePalette | null,
     hostScheme: ThemeColorScheme,
-    animate: boolean,
-    engineTheme: CompiledTheme | undefined,
-    presetBackdropId: BackdropEffectId,
-    presetFromEngine: boolean,
-    hasEngineLayers: boolean,
+    ctxOpts: {
+      readonly animate: boolean;
+      readonly engineTheme: CompiledTheme | undefined;
+      readonly presetBackdropId: BackdropEffectId;
+      readonly presetFromEngine: boolean;
+      readonly hasEngineLayers: boolean;
+      readonly calm: boolean;
+    },
   ): void => {
+    const { animate, engineTheme, presetBackdropId, presetFromEngine, hasEngineLayers, calm } =
+      ctxOpts;
     const engineBackdrop =
       hasEngineLayers && engineTheme?.backdrop
         ? { spec: engineTheme.backdrop, theme: engineTheme }
@@ -231,6 +258,13 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     const engineSpecBackdrop =
       engineBackdrop?.spec ?? (presetFromEngine ? engineTheme?.backdrop : null);
     const effectiveOpacity = engineSpecBackdrop?.intensity ?? effects.intensity;
+    let effectiveSpeed = effects.speed;
+    if (engineSpecBackdrop?.speed !== undefined) {
+      effectiveSpeed = calm ? scaleCalmSpeed(engineSpecBackdrop.speed) : engineSpecBackdrop.speed;
+    }
+    const effectiveInteractive = calm
+      ? false
+      : (engineSpecBackdrop?.interactive ?? effects.interactive);
     const enginePresetParams =
       presetFromEngine && engineTheme && Object.keys(engineTheme.resolvedParams).length > 0
         ? { ...engineTheme.resolvedParams, ...(effects.backdropParams ?? {}) }
@@ -242,13 +276,22 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
             ...effects,
             ...(engineBackdrop ? {} : { backdrop: presetBackdropId }),
             intensity: effectiveOpacity,
-            speed: engineSpecBackdrop?.speed ?? effects.speed,
+            speed: effectiveSpeed,
             paused: engineSpecBackdrop?.paused ?? effects.paused,
-            interactive: engineSpecBackdrop?.interactive ?? effects.interactive,
+            interactive: effectiveInteractive,
             ...(!engineBackdrop && enginePresetParams
               ? { backdropParams: enginePresetParams }
               : {}),
           };
+
+    const buildContext = (container: HTMLDivElement): BackdropContext => ({
+      doc,
+      container,
+      palette,
+      hostScheme,
+      effects: effectiveEffects,
+      ...(calm ? { calm: true } : {}),
+    });
 
     // The page detached our host: the live backdrop went with it, so remount fresh.
     if (backdropHost && !backdropHost.isConnected) {
@@ -263,20 +306,14 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       if (fadeRafId === 0) {
         backdropHost.style.opacity = String(effectiveOpacity);
       }
-      activeBackdrop.update({
-        doc,
-        container: backdropHost,
-        palette,
-        hostScheme,
-        effects: effectiveEffects,
-      });
+      activeBackdrop.update(buildContext(backdropHost));
       return;
     }
 
-    cancelFadeRaf();
     flushExiting();
 
-    const shouldCrossfade = animate && typeof win.requestAnimationFrame === 'function';
+    const shouldCrossfade =
+      animate && !isFullscreenSuspended(doc) && typeof win.requestAnimationFrame === 'function';
     let outgoing: HTMLDivElement | null = null;
     if (shouldCrossfade) {
       outgoing = promoteActiveToExiting();
@@ -295,13 +332,7 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
     }
     incomingHost.dataset.fsBackdrop = engineBackdrop ? 'theme-engine' : presetBackdropId;
     backdropHost = incomingHost;
-    const mountCtx = {
-      doc,
-      container: incomingHost,
-      palette,
-      hostScheme,
-      effects: effectiveEffects,
-    };
+    const mountCtx = buildContext(incomingHost);
     if (engineBackdrop) {
       const mountParamsBox = { current: engineBackdrop.theme.resolvedParams };
       activeEngineParamsBox = mountParamsBox;
@@ -348,23 +379,23 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
         return;
       }
       const animate = Boolean(options?.transition) && canAnimateThemeTransition(doc);
-      const effects = rawEffects ?? DEFAULT_THEME_EFFECTS;
+      const effectsMode = options?.effectsMode ?? DEFAULT_EFFECTS_MODE;
+      const calm = effectsMode === 'calm';
+      const effects = applyEffectsMode(rawEffects ?? DEFAULT_THEME_EFFECTS, effectsMode);
       const engineTheme = options?.engineTheme;
       const engineFp = engineTheme?.capabilities.fingerprint ?? '';
       const scheme = palette?.colorScheme ?? hostScheme;
       const hasEngineLayers = Boolean((engineTheme?.backdrop?.layers?.length ?? 0) > 0);
       const { id: activePresetBackdropId, fromEngine: presetFromEngine } =
         resolveActivePresetBackdrop(effects, engineTheme);
-      syncBackdrop(
-        effects,
-        palette,
-        hostScheme,
+      syncBackdrop(effects, palette, hostScheme, {
         animate,
         engineTheme,
-        activePresetBackdropId,
+        presetBackdropId: activePresetBackdropId,
         presetFromEngine,
         hasEngineLayers,
-      );
+        calm,
+      });
 
       const hasEngineReactive = Boolean(engineTheme?.capabilities.usesReactiveCss);
       const prismReactive = effects.surface === 'prism' && effects.interactive && !effects.paused;
@@ -420,7 +451,9 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       }
 
       const canCascade = effects.interactive && Boolean(activeBackdrop?.burst);
-      const useEngineEmitters = Boolean(engineTheme?.interactions && effects.click === 'none');
+      const useEngineEmitters = Boolean(
+        !calm && engineTheme?.interactions && effects.click === 'none',
+      );
       const engineAcceptsBursts = Boolean(
         hasEngineLayers &&
           engineTheme?.backdrop?.layers?.some(
@@ -481,6 +514,7 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       lastEmitterPalette = null;
       lastSurfaceParams = undefined;
       lastClickParams = undefined;
+      stopFullscreenWatch();
       signalBridge.dispose();
       teardownBackdrop(false);
       emitters.dispose();

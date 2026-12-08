@@ -6,8 +6,15 @@ import { createDomEnvironment } from '../../core/dom-env';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { inMemoryStore } from '../../core/testing';
+import {
+  CLICK_EFFECT_OPTIONS,
+  CLICK_FX_OWN_VALUE,
+  LIVE_THEMES,
+  SURFACE_FINISH_OPTIONS,
+} from '../../core/theme-effects';
 import { WORKBENCH_TEMPLATES } from '../../core/theme-engine/workbench-templates';
 import {
+  applyLiveTheme,
   applyThemePreset,
   createThemeLibrary,
   DEFAULT_THEME_DOCUMENT,
@@ -40,16 +47,19 @@ function makeController(): ThemeController & {
   readonly applyMock: ReturnType<typeof vi.fn>;
   readonly previewMock: ReturnType<typeof vi.fn>;
   readonly clearPreviewMock: ReturnType<typeof vi.fn>;
+  readonly setEffectsModeMock: ReturnType<typeof vi.fn>;
   readonly emitGlslError: (err: CompiledGlslError) => void;
 } {
   const applyMock = vi.fn();
   const previewMock = vi.fn();
   const clearPreviewMock = vi.fn();
+  const setEffectsModeMock = vi.fn();
   const glslListeners = new Set<(err: CompiledGlslError) => void>();
   return {
     apply: applyMock,
     preview: previewMock,
     clearPreview: clearPreviewMock,
+    setEffectsMode: setEffectsModeMock,
     onGlslError: (listener) => {
       glslListeners.add(listener);
       return () => glslListeners.delete(listener);
@@ -59,6 +69,7 @@ function makeController(): ThemeController & {
     applyMock,
     previewMock,
     clearPreviewMock,
+    setEffectsModeMock,
     emitGlslError: (err) => {
       for (const listener of glslListeners) {
         listener(err);
@@ -1671,12 +1682,12 @@ describe('appearancePanel & initSiteTheme', () => {
     await userEvent.selectOptions(scatterStyle, 'dew');
     await vi.waitFor(() => expect(saved.get().effects?.click?.params?.style).toBe('dew'));
 
-    // Nine click effects and eight finishes each split into two balanced rows.
+    // The click effects and the finishes are each too many for one row, so both split into two.
     expect(screen.getByRole('group', { name: 'Click effects' }).getAttribute('style')).toContain(
-      'repeat(5, minmax(0',
+      `repeat(${Math.ceil(CLICK_EFFECT_OPTIONS.length / 2)}, minmax(0`,
     );
     expect(screen.getByRole('group', { name: 'Surface finish' }).getAttribute('style')).toContain(
-      'repeat(4, minmax(0',
+      `repeat(${Math.ceil(SURFACE_FINISH_OPTIONS.length / 2)}, minmax(0`,
     );
 
     // Resetting the engine's tuners keeps the Live Theme; resetting effects keeps the palette.
@@ -1777,6 +1788,127 @@ describe('appearancePanel & initSiteTheme', () => {
     expect(
       within(presetsGroup)
         .getByRole('button', { name: /Coral Lagoon/i })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+
+  it('applies the Christmas Eve and Sweet Shop Live Themes and tunes their scenes, finishes, and click FX', async () => {
+    const store = inMemoryStore();
+    const options = new Options(store, 'test/options');
+    await options.load();
+    const data = new SavedData(store, 'test');
+    const saved = data.value(THEME_DATA_KEY, readThemeDocument);
+    await saved.ready;
+    const controller = makeController();
+    const panel = appearancePanel(saved, controller);
+
+    render(<OptionsDialog options={options} panels={[panel]} onClose={vi.fn()} />);
+
+    const liveThemesGroup = screen.getByRole('group', { name: 'Live themes' });
+    const eveCard = within(liveThemesGroup).getByRole('button', { name: /Christmas Eve/i });
+    const shopCard = within(liveThemesGroup).getByRole('button', { name: /Sweet Shop/i });
+
+    await userEvent.click(eveCard);
+    await vi.waitFor(() => {
+      expect(saved.get().id).toBe('christmas-eve');
+      expect(saved.get().palette?.colorScheme).toBe('dark');
+      expect(saved.get().palette?.accent).toBe('#d92b3a');
+      expect(saved.get().typography?.preset).toBe('serif');
+      expect(saved.get().effects?.backdrop?.id).toBe('snowy-lane');
+      expect(saved.get().effects?.surface?.finish).toBe('snowcap');
+      expect(saved.get().effects?.click?.id).toBe('snowflakes');
+    });
+    expect(eveCard.getAttribute('aria-pressed')).toBe('true');
+    const backdropGroup = screen.getByRole('group', { name: 'Live background effect' });
+    expect(
+      within(backdropGroup)
+        .getByRole('button', { name: /Snowy Lane/i })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    // The blink pattern is a menu; street life and the foreground decorations are switches.
+    const pattern = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Light pattern' });
+    expect(pattern.value).toBe('twinkle');
+    await userEvent.selectOptions(pattern, 'chase');
+    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.lights).toBe('chase'));
+    for (const name of ['Snowfall', 'Wind']) {
+      expect(screen.getByRole('slider', { name })).toBeTruthy();
+    }
+    for (const name of [
+      'Life on the street',
+      'Sleigh sightings',
+      'Snow in front of the page',
+      'Frost on the glass',
+    ]) {
+      expect(screen.getByRole<HTMLInputElement>('checkbox', { name }).checked).toBe(true);
+    }
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Frost on the glass' }));
+    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.frost).toBe(false));
+
+    expect(screen.getByRole('button', { name: 'Snowcap' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('slider', { name: 'Snow cover' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: 'Candle glow' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Snowflakes' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await userEvent.selectOptions(
+      screen.getByRole<HTMLSelectElement>('combobox', { name: 'Flurry style' }),
+      'flakes',
+    );
+    await vi.waitFor(() => expect(saved.get().effects?.click?.params?.style).toBe('flakes'));
+
+    // Sweet Shop replaces all of it: a daylight palette, a rounded face, and its own tuners.
+    await userEvent.click(shopCard);
+    await vi.waitFor(() => {
+      expect(saved.get().id).toBe('sweet-shop');
+      expect(saved.get().palette?.colorScheme).toBe('light');
+      expect(saved.get().palette?.background).toBe('#fff1f6');
+      expect(saved.get().typography?.preset).toBe('rounded');
+      expect(saved.get().effects?.backdrop?.id).toBe('penny-candy');
+      expect(saved.get().effects?.backdrop?.params).toBeUndefined();
+      expect(saved.get().effects?.surface?.finish).toBe('glaze');
+      expect(saved.get().effects?.click?.id).toBe('sprinkles');
+    });
+    expect(shopCard.getAttribute('aria-pressed')).toBe('true');
+    expect(eveCard.getAttribute('aria-pressed')).toBe('false');
+    for (const name of ['Floating sweets', 'Sprinkle drizzle', 'Wallpaper stripes']) {
+      expect(screen.getByRole('slider', { name })).toBeTruthy();
+    }
+    const pile = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Gumball pile' });
+    expect(pile.checked).toBe(true);
+    expect(
+      screen.getByRole<HTMLInputElement>('checkbox', { name: 'Spin sweets on scroll' }).checked,
+    ).toBe(true);
+    await userEvent.click(pile);
+    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.gumballs).toBe(false));
+
+    expect(screen.getByRole('button', { name: 'Candy Glaze' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('slider', { name: 'Icing drips' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: 'Glaze shine' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sprinkles' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await userEvent.selectOptions(
+      screen.getByRole<HTMLSelectElement>('combobox', { name: 'Burst style' }),
+      'swirl',
+    );
+    await vi.waitFor(() => expect(saved.get().effects?.click?.params?.style).toBe('swirl'));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reset Penny Candy tuners' }));
+    await vi.waitFor(() => expect(saved.get().effects?.backdrop?.params?.gumballs).toBe(true));
+    await userEvent.click(screen.getByRole('button', { name: 'Reset effects' }));
+    await vi.waitFor(() => {
+      expect(saved.get().id).toBe('sweet-shop');
+      expect(saved.get().effects).toBeUndefined();
+      expect(saved.get().palette?.accent).toBe('#d6246e');
+    });
+    expect(
+      within(screen.getByRole('group', { name: 'Theme presets' }))
+        .getByRole('button', { name: /Sweet Shop/i })
         .getAttribute('aria-pressed'),
     ).toBe('true');
   });
@@ -1952,5 +2084,102 @@ describe('appearancePanel & initSiteTheme', () => {
         expect((bd.layers ?? []).some((l) => l.kind === 'shader')).toBe(false);
       }
     });
+  });
+
+  it('switches Live effects between Full and Calm in Appearance, updates Customize Effects hints, and syncs through initSiteTheme', async () => {
+    const store = inMemoryStore();
+    const options = new Options(store, 'test/options');
+    await options.load();
+    const data = new SavedData(store, 'test');
+    const saved = data.value(THEME_DATA_KEY, readThemeDocument);
+    await saved.ready;
+    const library = createThemeLibrary(store);
+    await library.ready;
+    const controller = makeController();
+    const panel = appearancePanel(saved, controller, undefined, library);
+
+    try {
+      render(<OptionsDialog options={options} panels={[panel]} onClose={vi.fn()} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+      await userEvent.click(screen.getByRole('button', { name: /Miami Coast/i }));
+      await vi.waitFor(() => expect(saved.get().id).toBe('miami-coast'));
+
+      const fxIntensityGroup = screen.getByRole('group', { name: 'Live effects intensity' });
+      const fullBtn = within(fxIntensityGroup).getByRole('button', { name: 'Full' });
+      const calmBtn = within(fxIntensityGroup).getByRole('button', { name: 'Calm' });
+      expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(calmBtn.getAttribute('aria-pressed')).toBe('false');
+
+      await userEvent.click(calmBtn);
+      await vi.waitFor(() => {
+        expect(calmBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(library.getEffectsMode()).toBe('calm');
+      });
+      expect(controller.setEffectsModeMock).toHaveBeenCalledWith('calm');
+      expect(screen.getByText(/Calm FX is on/)).toBeTruthy();
+      expect(screen.getByText('Off in Calm FX')).toBeTruthy();
+      expect(screen.getByText(/0\.41× calm/)).toBeTruthy();
+
+      // Quick "Switch to Full" button in the Customize Effects banner restores Full FX.
+      await userEvent.click(screen.getByRole('button', { name: 'Switch to Full' }));
+      await vi.waitFor(() => {
+        expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(library.getEffectsMode()).toBe('full');
+      });
+      expect(controller.setEffectsModeMock).toHaveBeenCalledWith('full');
+      expect(screen.queryByText(/Calm FX is on/)).toBeNull();
+
+      // Live Themes header "FX off" clears effects while keeping the color palette.
+      await userEvent.click(screen.getByRole('button', { name: 'FX off' }));
+      await vi.waitFor(() => {
+        expect(saved.get().id).toBe('miami-sunset');
+        expect(saved.get().effects).toBeUndefined();
+      });
+
+      // Verify initSiteTheme boots cleanly into pre-persisted Calm mode on a fresh site prefix
+      // and reacts live when another tab switches back to Full and Calm.
+      await library.setEffectsMode('calm');
+      const env = createDomEnvironment({ doc: document });
+      const miamiDoc = applyLiveTheme(
+        DEFAULT_THEME_DOCUMENT,
+        LIVE_THEMES.find((v) => v.id === 'miami-coast')!,
+      );
+      await store.set(`site-calm/${THEME_DATA_KEY}`, miamiDoc);
+      const siteData = new SavedData(store, 'site-calm');
+      const siteLibrary = createThemeLibrary(store);
+      const runtime = initSiteTheme(env, siteData, facebookThemeMapping, { library: siteLibrary });
+      const button = document.createElement('button');
+      document.body.append(button);
+      try {
+        await siteLibrary.ready;
+        await vi.waitFor(() =>
+          expect(document.querySelector('[data-fs-backdrop="sunset-horizon"]')).not.toBeNull(),
+        );
+        expect(siteLibrary.getEffectsMode()).toBe('calm');
+        button.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 50, clientY: 50 }),
+        );
+        expect(document.querySelector(`[data-feed-sanity="${CLICK_FX_OWN_VALUE}"]`)).toBeNull();
+
+        await library.setEffectsMode('full');
+        await vi.waitFor(() => expect(siteLibrary.getEffectsMode()).toBe('full'));
+        button.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 50, clientY: 50 }),
+        );
+        expect(document.querySelector(`[data-feed-sanity="${CLICK_FX_OWN_VALUE}"]`)).not.toBeNull();
+
+        await library.setEffectsMode('calm');
+        await vi.waitFor(() => expect(siteLibrary.getEffectsMode()).toBe('calm'));
+        expect(document.querySelector(`[data-feed-sanity="${CLICK_FX_OWN_VALUE}"]`)).toBeNull();
+      } finally {
+        button.remove();
+        runtime.dispose();
+        siteLibrary.dispose();
+        env.dispose();
+      }
+    } finally {
+      library.dispose();
+    }
   });
 });

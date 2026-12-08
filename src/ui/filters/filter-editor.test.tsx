@@ -6,6 +6,7 @@ import type { Filter } from '../../core/filter-types';
 import type { FilterSchema } from './schema';
 import { newCondition, newFilter } from '../../core/filter-types';
 import { FACEBOOK_FILTER_SCHEMA } from '../../features/post-filters/schema';
+import { HACKERNEWS_FILTER_SCHEMA } from '../../sites/hackernews/filter-schema';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { FilterEditor } from './filter-editor';
 
@@ -306,5 +307,42 @@ describe('mode switch', () => {
     expect(simple().disabled).toBe(false);
     await user.click(simple());
     expect(screen.getByRole('textbox', { name: 'Text to look for' })).toBeTruthy();
+  });
+
+  it('edits numeric conditions, preserves comparison across numeric parts, and locks Simple mode', async () => {
+    const user = userEvent.setup();
+    const editor = renderEditor(
+      newFilter({ conditions: [{ ...newCondition('title'), values: ['rust'] }] }),
+      HACKERNEWS_FILTER_SCHEMA,
+    );
+    const partSelect = () => screen.getByRole('combobox', { name: 'Part of the story' });
+    const simple = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Simple' });
+
+    await user.selectOptions(partSelect(), 'points');
+    expect(simple().disabled).toBe(true);
+    expect(card('number')).toBeTruthy();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Comparison' }), 'gte');
+    fireEvent.input(screen.getByRole('spinbutton', { name: 'Number value' }), {
+      target: { value: '100' },
+    });
+    expect(editor.filter().conditions[0]).toEqual({
+      kind: 'number',
+      part: 'points',
+      test: 'gte',
+      value: 100,
+    });
+
+    // Switching to another numeric part keeps comparison & value.
+    await user.selectOptions(partSelect(), 'comments');
+    expect(editor.filter().conditions[0]).toEqual({
+      kind: 'number',
+      part: 'comments',
+      test: 'gte',
+      value: 100,
+    });
+
+    // Switching back to a text part unlocks Simple mode.
+    await user.selectOptions(partSelect(), 'title');
+    expect(simple().disabled).toBe(false);
   });
 });

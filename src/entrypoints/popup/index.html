@@ -15,6 +15,18 @@
         overflow: hidden;
         background: #f8fafc;
       }
+      /* A popped-out menu window fills its window and scrolls inside. */
+      html[data-popped-out],
+      html[data-popped-out] body,
+      html[data-popped-out] #root {
+        width: auto;
+        height: 100%;
+      }
+      html[data-popped-out] .qp-root {
+        width: 100%;
+        height: 100%;
+        max-height: none;
+      }
       @media (prefers-color-scheme: dark) {
         html,
         body {

@@ -121,6 +121,8 @@ test.describe('optional sites', () => {
       'https://*.facebook.com/*',
       'https://x.com/*',
       'https://twitter.com/*',
+      'https://www.youtube.com/*',
+      'https://youtube.com/*',
     ]);
     expect(manifest.optional_host_permissions).toEqual([
       'https://www.instagram.com/*',
@@ -128,9 +130,14 @@ test.describe('optional sites', () => {
       'https://reddit.com/*',
       'https://sh.reddit.com/*',
       'https://mail.google.com/*',
+      'https://news.ycombinator.com/*',
+      'https://truthsocial.com/*',
+      'https://www.truthsocial.com/*',
     ]);
     const scripts = manifest.content_scripts?.flatMap((script) => script.js) ?? [];
-    expect(scripts.filter((file) => /instagram|reddit|gmail/.test(file))).toEqual([]);
+    expect(
+      scripts.filter((file) => /instagram|reddit|gmail|hackernews|truthsocial/.test(file)),
+    ).toEqual([]);
 
     const { context, worker, extensionId } = await launch(EXTENSION);
     try {

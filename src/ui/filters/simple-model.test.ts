@@ -3,6 +3,7 @@ import type { Filter, TextCondition } from '../../core/filter-types';
 import { newAction, newCondition, newFilter } from '../../core/filter-types';
 import { FACEBOOK_FILTER_SCHEMA } from '../../features/post-filters/schema';
 import { GMAIL_FILTER_SCHEMA } from '../../sites/gmail/filter-schema';
+import { HACKERNEWS_FILTER_SCHEMA as HN } from '../../sites/hackernews/filter-schema';
 import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
@@ -199,5 +200,14 @@ describe('summaries', () => {
     );
     const days = newFilter({ conditions: [{ kind: 'weekday', days: [6, 0] }] });
     expect(summarizeFilter(days, FB).line).toBe('Hide the post when the day is Sun, Sat');
+    const points = newFilter({
+      conditions: [{ kind: 'number', part: 'points', test: 'lt', value: 50 }],
+    });
+    expect(summarizeFilter(points, HN).line).toBe('Hide the story when Points is less than 50');
+    expect(isSimpleCompatible(points, HN).ok).toBe(false);
+    expect(normalizeChipForTarget('@dang', 'author', HN)).toBe('dang');
+    expect(normalizeChipForTarget('https://www.github.com/org/repo', 'domain', HN)).toBe(
+      'github.com',
+    );
   });
 });

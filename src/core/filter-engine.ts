@@ -6,10 +6,12 @@
 
 import type {
   Action,
+  AgeCondition,
   Condition,
   ElementCondition,
   Filter,
   HideAction,
+  NumberCondition,
   TextCondition,
 } from './filter-types';
 import { queryDeepFirst } from './dom';
@@ -378,6 +380,65 @@ function compiledText(condition: TextCondition, context: FilterContext): RegExp 
 const NO_MATCH: ConditionResult = Object.freeze({ matched: false });
 const MATCH: ConditionResult = Object.freeze({ matched: true });
 
+const HOUR_MS = 60 * 60 * 1000;
+const AGE_UNIT_MS = { hours: HOUR_MS, days: 24 * HOUR_MS } as const;
+
+/** Compares an item's timestamp against an `AgeCondition`. Returns `NO_MATCH` when `time` is missing. */
+export function testAgeCondition(
+  condition: AgeCondition,
+  time: Date | null | undefined,
+  now?: () => Date,
+): ConditionResult {
+  if (!time || !Number.isFinite(time.getTime()) || !Number.isFinite(condition.amount)) {
+    return NO_MATCH;
+  }
+  const nowMs = now ? now().getTime() : Date.now();
+  const age = nowMs - time.getTime();
+  const limit = condition.amount * AGE_UNIT_MS[condition.unit];
+  const matched = condition.olderThan ? age > limit : age < limit;
+  return matched ? MATCH : NO_MATCH;
+}
+
+function testNumber(condition: NumberCondition, context: FilterContext): ConditionResult {
+  if (!Number.isFinite(condition.value)) {
+    return NO_MATCH;
+  }
+  const raw = context.fields.get(condition.part);
+  if (typeof raw !== 'string') {
+    return NO_MATCH;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return NO_MATCH;
+  }
+  const actual = Number(trimmed);
+  if (!Number.isFinite(actual)) {
+    return NO_MATCH;
+  }
+  let matched = false;
+  switch (condition.test) {
+    case 'gt':
+      matched = actual > condition.value;
+      break;
+    case 'gte':
+      matched = actual >= condition.value;
+      break;
+    case 'lt':
+      matched = actual < condition.value;
+      break;
+    case 'lte':
+      matched = actual <= condition.value;
+      break;
+    case 'eq':
+      matched = actual === condition.value;
+      break;
+    case 'neq':
+      matched = actual !== condition.value;
+      break;
+  }
+  return matched ? { matched: true, caught: String(actual) } : NO_MATCH;
+}
+
 function testText(condition: TextCondition, context: FilterContext): ConditionResult {
   const pattern = compiledText(condition, context);
   if (!pattern) {
@@ -433,6 +494,8 @@ function testCoreCondition(condition: Condition, context: FilterContext): Condit
   switch (condition.kind) {
     case 'text':
       return testText(condition, context);
+    case 'number':
+      return testNumber(condition, context);
     case 'element':
       return testElement(condition, context);
     case 'weekday': {

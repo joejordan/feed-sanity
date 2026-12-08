@@ -1,0 +1,1014 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Filter } from '../../core/filter-types';
+import type { Badge, Platform } from '../../core/platform';
+import { CUSTOM_FILTERS_KEY, newAction, newCondition, newFilter } from '../../core/filter-types';
+import { startSite } from '../../core/site';
+import { HIDDEN_ATTR } from '../../core/surface';
+import { enforceStrictTrustedTypes, inMemoryStore } from '../../core/testing';
+import { applyThemePreset, DEFAULT_THEME_DOCUMENT } from '../../core/theming';
+import { setUserThemeCss } from '../../ui/mount';
+import { youtubeSite } from '.';
+import {
+  countChatMessageEmojis,
+  countUnicodeEmojis,
+  isEmojiOnlyChatMessage,
+  isEmojiOnlyText,
+  normalizeEmojiSpamMax,
+} from './features/live-chat';
+import { startYouTubePageWorld } from './page-world';
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 40));
+}
+
+function mountChatFrame(): Document {
+  const chatHost = document.createElement('ytd-live-chat-frame');
+  chatHost.id = 'chat';
+  const iframe = document.createElement('iframe');
+  iframe.id = 'chatframe';
+  const chatDoc = document.implementation.createHTMLDocument('chat');
+  Object.defineProperty(iframe, 'contentDocument', { value: chatDoc, configurable: true });
+  chatHost.append(iframe);
+  document.body.append(chatHost);
+  return chatDoc;
+}
+
+function makeChatRow(
+  chatDoc: Document,
+  author: string,
+  buildMessage?: (msg: HTMLSpanElement) => void,
+): HTMLElement {
+  const row = chatDoc.createElement('yt-live-chat-text-message-renderer');
+  const authorEl = chatDoc.createElement('span');
+  authorEl.id = 'author-name';
+  authorEl.textContent = author;
+  row.append(authorEl);
+  if (buildMessage) {
+    const msg = chatDoc.createElement('span');
+    msg.id = 'message';
+    buildMessage(msg);
+    row.append(msg);
+  }
+  return row;
+}
+
+function makeChatEmote(chatDoc: Document, alt: string): HTMLImageElement {
+  const img = chatDoc.createElement('img');
+  img.className = 'emoji';
+  img.setAttribute('alt', alt);
+  return img;
+}
+
+async function setYouTubeOptions(
+  platform: Platform,
+  value: Record<string, unknown>,
+): Promise<void> {
+  await platform.store.set('v2/youtube/anonymous/options', value);
+  await flush();
+}
+
+function makeRichCard(opts: {
+  id: string;
+  title: string;
+  channel: string;
+  isAd?: boolean;
+  isMix?: boolean;
+  isWatched?: boolean;
+}): HTMLElement {
+  const item = document.createElement('ytd-rich-item-renderer');
+  if (opts.isAd) {
+    const adSlot = document.createElement('ytd-ad-slot-renderer');
+    const badge = document.createElement('ad-badge-view-model');
+    badge.textContent = 'Sponsored';
+    adSlot.append(badge);
+    item.append(adSlot);
+    return item;
+  }
+  const lockup = document.createElement('yt-lockup-view-model');
+  const link = document.createElement('a');
+  link.href = opts.isMix
+    ? `https://www.youtube.com/watch?v=${opts.id}&list=RD${opts.id}`
+    : `https://www.youtube.com/watch?v=${opts.id}`;
+  const heading = document.createElement('h3');
+  heading.textContent = opts.title;
+  const meta = document.createElement('yt-content-metadata-view-model');
+  const row = document.createElement('div');
+  row.className = 'yt-content-metadata-view-model__metadata-row';
+  row.textContent = opts.channel;
+  meta.append(row);
+  if (opts.isWatched) {
+    const bar = document.createElement('yt-thumbnail-overlay-progress-bar-view-model');
+    lockup.append(bar);
+  }
+  lockup.append(link, heading, meta);
+  item.append(lockup);
+  return item;
+}
+
+describe('youtubeSite adapter (Polymer/ViewModel, strict Trusted Types, Watch QoL, iframe Live Chat)', () => {
+  const cleanups: Array<() => void> = [];
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    document.head.replaceChildren();
+    setUserThemeCss('');
+    globalThis.history.replaceState({}, '', '/');
+  });
+
+  afterEach(() => {
+    for (const stop of cleanups.splice(0).reverse()) {
+      stop();
+    }
+    setUserThemeCss('');
+    document.body.replaceChildren();
+    document.head.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  const makePlatform = (
+    initialStore: Record<string, unknown>,
+  ): { readonly platform: Platform; readonly badges: Badge[] } => {
+    const store = inMemoryStore(initialStore);
+    const badges: Badge[] = [];
+    let pwHandle: ReturnType<typeof startYouTubePageWorld> | undefined;
+    const platform: Platform = {
+      store,
+      build: 'test',
+      onOpenOptions: () => undefined,
+      setBadge: (badge) => badges.push(badge),
+      installPageWorld: async () => {
+        if (!pwHandle) {
+          pwHandle = startYouTubePageWorld(globalThis, document, { startActive: true });
+          cleanups.push(() => pwHandle?.dispose());
+        }
+      },
+    };
+    return { platform, badges };
+  };
+
+  it('filters ads, Mixes, watched videos, and custom rules under strict Trusted Types and refreshes across [hidden] SPA swaps', async () => {
+    const browse = document.createElement('ytd-browse');
+    browse.setAttribute('page-subtype', 'home');
+    const adCard = makeRichCard({ id: 'ad1', title: 'Buy Stuff', channel: 'Brand', isAd: true });
+    const mixCard = makeRichCard({
+      id: 'mix1',
+      title: 'Mix - Beats',
+      channel: 'Auto',
+      isMix: true,
+    });
+    const watchedCard = makeRichCard({
+      id: 'w1',
+      title: 'Already Seen Video',
+      channel: 'Creator A',
+      isWatched: true,
+    });
+    const keptCard = makeRichCard({
+      id: 'k1',
+      title: 'Spoiler Talk',
+      channel: 'Favorite Creator',
+    });
+    const mutedCard = makeRichCard({
+      id: 'm1',
+      title: 'Spoiler Talk',
+      channel: 'Random Creator',
+    });
+    browse.append(adCard, mixCard, watchedCard, keptCard, mutedCard);
+
+    // Second cached container initially hidden (simulating cached YouTube SPA view)
+    const search = document.createElement('ytd-search');
+    search.setAttribute('hidden', '');
+    const cachedSearchAd = document.createElement('ytd-ad-slot-renderer');
+    search.append(cachedSearchAd);
+
+    document.body.append(browse, search);
+
+    cleanups.push(enforceStrictTrustedTypes());
+
+    const keepRule: Filter = newFilter({
+      name: 'Keep Favorite',
+      conditions: [{ ...newCondition('channel'), values: ['Favorite Creator'] }],
+      actions: [newAction('keep')],
+      stopAfter: true,
+    });
+
+    const { platform, badges } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_hide_sponsored: true,
+        yt_hide_suggested: true,
+        yt_hide_watched: true,
+        yt_keywords: 'spoiler',
+      },
+      [`v2/youtube/anonymous/${CUSTOM_FILTERS_KEY}`]: [keepRule],
+    });
+
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+
+    expect(failed).toEqual([]);
+    expect(adCard.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(mixCard.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(watchedCard.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(mutedCard.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(keptCard.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(badges.at(-1)?.count).toBe(4);
+
+    // Simulate SPA navigation: Home gets `[hidden]` and cached Search reveals!
+    browse.setAttribute('hidden', '');
+    search.removeAttribute('hidden');
+    await flush();
+    expect(cachedSearchAd.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(badges.at(-1)?.count).toBe(1);
+  });
+
+  it('hides AI Ask without hiding Save, auto-mutes/dims ads, and handles speed/autoplay/theater/quality across reused Watch <video>', async () => {
+    globalThis.history.replaceState({}, '', '/watch?v=testVideo123');
+    const flexy = document.createElement('ytd-watch-flexy');
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    player.className = 'html5-video-player ytp-live';
+    const setQuality = vi.fn();
+    Object.assign(player, { setPlaybackQualityRange: setQuality });
+
+    // Live-edge DVR badge carries `disabled="true"`!
+    const liveBadge = document.createElement('button');
+    liveBadge.className = 'ytp-live-badge';
+    liveBadge.setAttribute('disabled', 'true');
+
+    const autonavBtn = document.createElement('button');
+    autonavBtn.className = 'ytp-autonav-toggle-button';
+    autonavBtn.setAttribute('aria-checked', 'true');
+    const autonavClick = vi.fn(() => autonavBtn.setAttribute('aria-checked', 'false'));
+    autonavBtn.addEventListener('click', autonavClick);
+
+    const sizeBtn = document.createElement('button');
+    sizeBtn.className = 'ytp-size-button';
+    const sizeClick = vi.fn(() => flexy.setAttribute('theater', ''));
+    sizeBtn.addEventListener('click', sizeClick);
+
+    const video = document.createElement('video');
+    video.className = 'video-stream html5-main-video';
+    video.muted = false;
+    video.playbackRate = 1;
+    Object.defineProperty(video, 'duration', { value: 50_390, configurable: true });
+    player.append(video, liveBadge, autonavBtn, sizeBtn);
+
+    const watchMeta = document.createElement('ytd-watch-metadata');
+    const flexBtns = document.createElement('div');
+    flexBtns.id = 'flexible-item-buttons';
+    const askWrap = document.createElement('yt-button-view-model');
+    const askBtn = document.createElement('button');
+    askBtn.setAttribute('aria-label', 'Ask');
+    askBtn.textContent = 'Ask';
+    askWrap.append(askBtn);
+    const saveWrap = document.createElement('yt-button-view-model');
+    const saveBtn = document.createElement('button');
+    saveBtn.setAttribute('aria-label', 'Save to playlist');
+    saveBtn.textContent = 'Save';
+    saveWrap.append(saveBtn);
+    flexBtns.append(askWrap, saveWrap);
+    watchMeta.append(flexBtns);
+
+    flexy.append(player, watchMeta);
+    document.body.append(flexy);
+
+    cleanups.push(enforceStrictTrustedTypes());
+
+    const { platform } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_hide_ai_ask: true,
+        yt_ad_auto_mute: true,
+        yt_disable_autoplay: true,
+        yt_default_theater: true,
+        yt_preferred_speed: '2.5',
+        yt_preferred_quality: 'hd1080',
+      },
+    });
+
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+
+    expect(failed).toEqual([]);
+    expect(askWrap.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(saveWrap.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(autonavClick).toHaveBeenCalledTimes(1);
+    expect(sizeClick).toHaveBeenCalledTimes(1);
+    expect(setQuality).toHaveBeenCalledWith('hd1080', 'hd1080');
+
+    // Live-edge DVR stream (finite duration 50390 + ytp-live + disabled live badge) must NOT be sped up!
+    expect(video.playbackRate).toBe(1);
+
+    // Reusing the SAME `<video>` on SPA transition from Live -> VOD applies custom 2.5x speed!
+    player.classList.remove('ytp-live');
+    video.dispatchEvent(new Event('loadedmetadata'));
+    await flush();
+    expect(video.playbackRate).toBe(2.5);
+
+    // Simulate pre-roll ad starting via class mutation
+    player.classList.add('ad-showing', 'ad-interrupting');
+    await flush();
+    expect(video.muted).toBe(true);
+    expect(player.hasAttribute('data-fs-yt-ad-active')).toBe(true);
+
+    // Simulate ad ending (`ad-created` lingers, `ad-showing` & `ad-interrupting` drop)
+    player.classList.remove('ad-showing', 'ad-interrupting');
+    player.classList.add('ad-created');
+    await flush();
+    expect(video.muted).toBe(false);
+    expect(player.hasAttribute('data-fs-yt-ad-active')).toBe(false);
+  });
+
+  it('defaults Home to Subscriptions via guide click and auto-skips Shorts ads cleanly', async () => {
+    const miniGuide = document.createElement('ytd-mini-guide-entry-renderer');
+    const subsLink = document.createElement('a');
+    subsLink.setAttribute('href', '/feed/subscriptions');
+    const subsClick = vi.fn((e: Event) => e.preventDefault());
+    subsLink.addEventListener('click', subsClick);
+    miniGuide.append(subsLink);
+    document.body.append(miniGuide);
+
+    const { platform } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_default_subscriptions: true,
+        yt_skip_shorts_ads: true,
+      },
+    });
+
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+    expect(failed).toEqual([]);
+    expect(subsClick).toHaveBeenCalledTimes(1);
+
+    // Navigate to Shorts and mount an ad inside `#ads-overlay`
+    globalThis.history.pushState({}, '', '/shorts/abc123XYZ99');
+    const shorts = document.createElement('ytd-shorts');
+    const nextWrap = document.createElement('div');
+    nextWrap.id = 'navigation-button-down';
+    const nextBtn = document.createElement('button');
+    const nextClick = vi.fn();
+    nextBtn.addEventListener('click', nextClick);
+    nextWrap.append(nextBtn);
+    const adsOverlay = document.createElement('div');
+    adsOverlay.id = 'ads-overlay';
+    shorts.append(nextWrap, adsOverlay);
+    document.body.append(shorts);
+    await flush();
+    expect(nextClick).not.toHaveBeenCalled();
+
+    const adSlot = document.createElement('ytd-ad-slot-renderer');
+    adsOverlay.append(adSlot);
+    await flush();
+    expect(nextClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters Live Chat inside same-origin iframe#chatframe (#items only) and mirrors theme CSS into it', async () => {
+    const chatDoc = mountChatFrame();
+
+    const banner = chatDoc.createElement('yt-live-chat-banner-manager');
+    const pinnedCopy = chatDoc.createElement('yt-live-chat-text-message-renderer');
+    pinnedCopy.textContent = 'Pinned spam notice';
+    banner.append(pinnedCopy);
+
+    const items = chatDoc.createElement('div');
+    items.id = 'items';
+    const spamRow = chatDoc.createElement('yt-live-chat-text-message-renderer');
+    spamRow.textContent = 'Buy spam tokens now';
+    const normalRow = chatDoc.createElement('yt-live-chat-text-message-renderer');
+    normalRow.textContent = 'Hello everyone!';
+    items.append(spamRow, normalRow);
+    chatDoc.body.append(banner, items);
+
+    cleanups.push(enforceStrictTrustedTypes());
+
+    const { platform } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_hide_chat_paid: true,
+        yt_chat_keywords: 'spam',
+      },
+      'v2/youtube/anonymous/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha'),
+    });
+
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+
+    expect(failed).toEqual([]);
+    // `#items` spam row is hidden, normal row stays visible, pinned banner copy outside `#items` is untouched!
+    expect(spamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(normalRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(pinnedCopy.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Paid chat hide stylesheet and theme stylesheet both mirrored into iframe#chatframe
+    expect(chatDoc.querySelector('#feed_sanity_yt_hide_chat_paid')).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(document.querySelector('#feed_sanity_user_theme')?.textContent).toContain(
+        '--yt-sys-color-baseline--base-background',
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(chatDoc.querySelector('#feed_sanity_user_theme')?.textContent).toContain(
+        '--yt-sys-color-baseline--base-background',
+      ),
+    );
+  });
+
+  it('keeps Watch sidebar recommendations and comments visible by default and hides each only when its toggle is enabled', async () => {
+    globalThis.history.replaceState({}, '', '/watch?v=watchDefault1');
+    const flexy = document.createElement('ytd-watch-flexy');
+    const related = document.createElement('div');
+    related.id = 'related';
+    const recLockup = document.createElement('yt-lockup-view-model');
+    const recLink = document.createElement('a');
+    recLink.href = '/watch?v=nextVid12345';
+    recLockup.append(recLink);
+    related.append(recLockup);
+
+    const comments = document.createElement('ytd-comments');
+    comments.id = 'comments';
+    comments.textContent = 'Viewer comments';
+
+    flexy.append(related, comments);
+    document.body.append(flexy);
+
+    const { platform } = makePlatform({});
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+
+    expect(failed).toEqual([]);
+    // With default settings, neither `#related` nor `ytd-comments#comments` is hidden.
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_related')).toBeNull();
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_comments')).toBeNull();
+    expect(recLockup.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Enabling each option injects only its own scoped hide rule; turning it back off removes it.
+    await platform.store.set('v2/youtube/anonymous/options', { yt_hide_related: true });
+    await flush();
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_related')?.textContent).toContain(
+      'ytd-watch-flexy #related',
+    );
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_comments')).toBeNull();
+
+    await platform.store.set('v2/youtube/anonymous/options', {
+      yt_hide_related: true,
+      yt_hide_comments: true,
+    });
+    await flush();
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_comments')?.textContent).toContain(
+      'ytd-watch-flexy ytd-comments#comments',
+    );
+
+    await platform.store.set('v2/youtube/anonymous/options', {
+      yt_hide_related: false,
+      yt_hide_comments: false,
+    });
+    await flush();
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_related')).toBeNull();
+    expect(document.querySelector('#feed_sanity_clutter_yt_hide_comments')).toBeNull();
+  });
+
+  it('classifies Unicode and YouTube <img> emoji-only Live Chat messages accurately and toggles live in iframe#chatframe', async () => {
+    // Pure Unicode emoji sequences (modifiers, ZWJ, minimally-qualified ZWJ, flags, keycaps, tags, VS16)
+    expect(isEmojiOnlyText('🔥')).toBe(true);
+    expect(isEmojiOnlyText('😂😂  👍🏽  ❤️‍🔥')).toBe(true);
+    expect(isEmojiOnlyText('👨‍👩‍👧‍👦 🇺🇸 1️⃣ #️⃣ 🏴󠁧󠁢󠁥󠁮󠁧󠁿')).toBe(true);
+    expect(isEmojiOnlyText('©️ ®️ ™️ ⁉️')).toBe(true);
+    expect(
+      isEmojiOnlyText('\u{1F937}\u200D\u2642 \u2764\u200D\u{1F525} \u{1F3F4}\u200D\u2620'),
+    ).toBe(true);
+
+    // Text-default symbols without VS16, explicit VS15 text selector, unpaired regional indicators,
+    // ASCII digits/symbols, punctuation, non-Latin scripts, and empty strings must NOT be hidden.
+    expect(isEmojiOnlyText('')).toBe(false);
+    expect(isEmojiOnlyText('   \u200B  ')).toBe(false);
+    expect(isEmojiOnlyText('©')).toBe(false);
+    expect(isEmojiOnlyText('®')).toBe(false);
+    expect(isEmojiOnlyText('™')).toBe(false);
+    expect(isEmojiOnlyText('⁉')).toBe(false);
+    expect(isEmojiOnlyText('♂')).toBe(false);
+    expect(isEmojiOnlyText('♀')).toBe(false);
+    expect(isEmojiOnlyText('🔥\uFE0E')).toBe(false);
+    expect(isEmojiOnlyText('©\uFE0E')).toBe(false);
+    expect(isEmojiOnlyText('🇺')).toBe(false);
+    expect(isEmojiOnlyText('🇺🇸🇺')).toBe(false);
+    expect(isEmojiOnlyText('!!!')).toBe(false);
+    expect(isEmojiOnlyText('???')).toBe(false);
+    expect(isEmojiOnlyText('12345')).toBe(false);
+    expect(isEmojiOnlyText('#1')).toBe(false);
+    expect(isEmojiOnlyText('***')).toBe(false);
+    expect(isEmojiOnlyText('🔥 Great stream!')).toBe(false);
+    expect(isEmojiOnlyText('🔥?')).toBe(false);
+    expect(isEmojiOnlyText('草')).toBe(false);
+    expect(isEmojiOnlyText('ㅋㅋㅋ')).toBe(false);
+
+    const chatDoc = mountChatFrame();
+    const createRow = (author: string, buildMessage?: (msg: HTMLSpanElement) => void) =>
+      makeChatRow(chatDoc, author, buildMessage);
+
+    // Exercise `isEmojiImage` fallback paths (without `.emoji` class) and mixed emoji + non-emoji images.
+    const dataIdEmoteRow = createRow('U1', (msg) => {
+      const img = chatDoc.createElement('img');
+      img.setAttribute('data-emoji-id', 'UC_custom_1');
+      msg.append(img);
+    });
+    const altShortcodeRow = createRow('U2', (msg) => {
+      const img = chatDoc.createElement('img');
+      img.setAttribute('alt', ':wave:');
+      msg.append(img);
+    });
+    const tooltipEmojiRow = createRow('U3', (msg) => {
+      const img = chatDoc.createElement('img');
+      img.setAttribute('shared-tooltip-text', '🔥');
+      msg.append(img);
+    });
+    const mixedEmojiAndNonEmojiImgRow = createRow('U4', (msg) => {
+      const emote = makeChatEmote(chatDoc, '🔥');
+      const photo = chatDoc.createElement('img');
+      photo.setAttribute('alt', 'Thumbnail');
+      msg.append(emote, photo);
+    });
+    expect(isEmojiOnlyChatMessage(dataIdEmoteRow)).toBe(true);
+    expect(isEmojiOnlyChatMessage(altShortcodeRow)).toBe(true);
+    expect(isEmojiOnlyChatMessage(tooltipEmojiRow)).toBe(true);
+    expect(isEmojiOnlyChatMessage(mixedEmojiAndNonEmojiImgRow)).toBe(false);
+
+    const banner = chatDoc.createElement('yt-live-chat-banner-manager');
+    const pinnedEmoji = createRow('Streamer', (msg) => {
+      msg.textContent = '🎉🎉🎉';
+    });
+    banner.append(pinnedEmoji);
+
+    const items = chatDoc.createElement('div');
+    items.id = 'items';
+
+    const unicodeEmojiRow = createRow('Alice', (msg) => {
+      msg.textContent = '🔥🔥 😂👍🏽';
+    });
+    const imgEmoteRow = createRow('Bob', (msg) => {
+      const img = chatDoc.createElement('img');
+      img.className = 'emoji yt-formatted-string';
+      img.setAttribute('alt', ':pog:');
+      img.setAttribute('shared-tooltip-text', ':pog:');
+      msg.append(img);
+    });
+    const mixedImgTextRow = createRow('Carol', (msg) => {
+      msg.append(makeChatEmote(chatDoc, '🔥'), chatDoc.createTextNode(' Let us go!'));
+    });
+    const numbersRow = createRow('Dave', (msg) => {
+      msg.textContent = '12345';
+    });
+    const emptyMessageRow = createRow('Eve', (msg) => {
+      msg.textContent = '   ';
+    });
+    const nonEmojiImgRow = createRow('Frank', (msg) => {
+      const img = chatDoc.createElement('img');
+      img.setAttribute('alt', 'Screenshot');
+      img.setAttribute('shared-tooltip-text', 'Member (1 year)');
+      msg.append(img);
+    });
+    const keywordRow = createRow('Spammer', (msg) => {
+      msg.textContent = 'Free spam coins';
+    });
+    // Polymer row inserted before `#message` is stamped.
+    const lateHydratedRow = createRow('Grace');
+    // Polymer row with an empty `#message` that later hydrates via Text node and recycles to plain text.
+    const recycledRow = createRow('Heidi', () => {
+      // Starts empty.
+    });
+
+    expect(isEmojiOnlyChatMessage(unicodeEmojiRow)).toBe(true);
+    expect(isEmojiOnlyChatMessage(imgEmoteRow)).toBe(true);
+    expect(isEmojiOnlyChatMessage(mixedImgTextRow)).toBe(false);
+    expect(isEmojiOnlyChatMessage(numbersRow)).toBe(false);
+    expect(isEmojiOnlyChatMessage(emptyMessageRow)).toBe(false);
+    expect(isEmojiOnlyChatMessage(nonEmojiImgRow)).toBe(false);
+    expect(isEmojiOnlyChatMessage(lateHydratedRow)).toBe(false);
+    expect(isEmojiOnlyChatMessage(recycledRow)).toBe(false);
+
+    items.append(
+      unicodeEmojiRow,
+      imgEmoteRow,
+      mixedImgTextRow,
+      numbersRow,
+      emptyMessageRow,
+      nonEmojiImgRow,
+      keywordRow,
+      lateHydratedRow,
+      recycledRow,
+    );
+    chatDoc.body.append(banner, items);
+
+    // Start with both message filters OFF: nothing is hidden until enabled live.
+    const { platform } = makePlatform({});
+
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+
+    expect(failed).toEqual([]);
+    expect(unicodeEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(imgEmoteRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(keywordRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Enabling `yt_hide_chat_emoji_only` + `yt_chat_keywords` live hides matching rows immediately.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: true,
+      yt_chat_keywords: 'spam',
+    });
+
+    expect(unicodeEmojiRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(imgEmoteRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(keywordRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(mixedImgTextRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(numbersRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(emptyMessageRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(nonEmojiImgRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(lateHydratedRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(recycledRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(pinnedEmoji.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Dynamically appended emoji-only row hides automatically, and removing it cleans up cleanly.
+    const dynamicRow = createRow('Ivan', (msg) => {
+      msg.textContent = '💯';
+    });
+    items.append(dynamicRow);
+    await flush();
+    expect(dynamicRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    dynamicRow.remove();
+    await flush();
+
+    // Late Polymer hydration of `#message` with an emoji `<img>` automatically hides the row.
+    const lateMsg = chatDoc.createElement('span');
+    lateMsg.id = 'message';
+    lateMsg.append(makeChatEmote(chatDoc, '💀'));
+    lateHydratedRow.append(lateMsg);
+    await flush();
+    expect(lateHydratedRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // Late Text-node hydration of an empty `#message` hides the row, and Polymer row recycling
+    // back to plain text automatically reveals it again.
+    const recycledMsg = recycledRow.querySelector('#message')!;
+    recycledMsg.append(chatDoc.createTextNode('🔥🔥'));
+    await flush();
+    expect(recycledRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    recycledMsg.textContent = 'Hello everyone!';
+    await flush();
+    expect(recycledRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Mount-before-unmount `#items` swap (e.g. "Top chat" <-> "Live chat"): hydrating a row
+    // inside the newly mounted `#items` after the old `#items` unmounts still hides it cleanly.
+    const swappedItems = chatDoc.createElement('div');
+    swappedItems.id = 'items';
+    const swappedRow = createRow('Judy', () => {
+      // Starts empty.
+    });
+    swappedItems.append(swappedRow);
+    chatDoc.body.append(swappedItems);
+    items.remove();
+    await flush();
+    swappedRow.querySelector('#message')!.append(chatDoc.createTextNode('🎉'));
+    await flush();
+    expect(swappedRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // Disabling `yt_hide_chat_emoji_only` reveals emoji-only rows while keeping keyword-muted rows hidden.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: false,
+      yt_chat_keywords: 'spam',
+    });
+    expect(swappedRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Clearing keywords too disposes the chat filter scope cleanly.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: false,
+      yt_chat_keywords: '',
+    });
+    expect(swappedRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+  });
+
+  it('filters YouTube Live Chat comments exceeding the emoji spam threshold (default 3)', async () => {
+    expect(normalizeEmojiSpamMax(3)).toBe(3);
+    expect(normalizeEmojiSpamMax(0)).toBe(0);
+    expect(normalizeEmojiSpamMax(-4)).toBe(0);
+    expect(normalizeEmojiSpamMax(3.9)).toBe(3);
+    expect(normalizeEmojiSpamMax(Number.NaN)).toBe(3);
+    expect(normalizeEmojiSpamMax(Number.POSITIVE_INFINITY)).toBe(3);
+
+    expect(countUnicodeEmojis('')).toBe(0);
+    expect(countUnicodeEmojis('hello 123 #1 ***')).toBe(0);
+    expect(countUnicodeEmojis('©®™⁉♂♀ \u2764\uFE0E \u26A1\uFE0E')).toBe(0);
+    expect(countUnicodeEmojis('👨‍👩‍👧‍👦')).toBe(1);
+    expect(countUnicodeEmojis('🤷‍♂')).toBe(1);
+    expect(countUnicodeEmojis('❤‍🔥')).toBe(1);
+    expect(countUnicodeEmojis('👍🏽')).toBe(1);
+    expect(countUnicodeEmojis('🏴󠁧󠁢󠁥󠁮󠁧󠁿')).toBe(1);
+    expect(countUnicodeEmojis('🇺🇸🇯🇵🇺')).toBe(2);
+    expect(countUnicodeEmojis('W stream 🔥🔥 😂👍🏽')).toBe(4);
+    expect(countUnicodeEmojis('1️⃣2️⃣3️⃣4️⃣')).toBe(4);
+
+    const chatDoc = mountChatFrame();
+    const createRow = (author: string, buildMessage?: (msg: HTMLSpanElement) => void) =>
+      makeChatRow(chatDoc, author, buildMessage);
+    const makeEmote = (alt: string) => makeChatEmote(chatDoc, alt);
+
+    const banner = chatDoc.createElement('yt-live-chat-banner-manager');
+    const pinnedSpam = createRow('Streamer', (msg) => {
+      msg.textContent = 'Pinned hype 🔥🔥🔥🔥🔥';
+    });
+    banner.append(pinnedSpam);
+
+    const items = chatDoc.createElement('div');
+    items.id = 'items';
+
+    const unicodeSpamRow = createRow('Spammer1', (msg) => {
+      msg.textContent = 'W stream 🔥🔥🔥🔥';
+    });
+    const combinedSpamRow = createRow('Spammer2', (msg) => {
+      msg.append(
+        chatDoc.createTextNode('Let us go 🔥🔥 '),
+        makeEmote(':pog:'),
+        makeEmote(':hype:'),
+      );
+    });
+    const emoteWallRow = createRow('Spammer3', (msg) => {
+      msg.append(
+        makeEmote(':a:'),
+        makeEmote(':b:'),
+        makeEmote(':c:'),
+        makeEmote(':d:'),
+        chatDoc.createTextNode(' wow'),
+      );
+    });
+    const atLimitRow = createRow('Viewer1', (msg) => {
+      msg.textContent = 'Nice 🔥🔥🔥';
+    });
+    const zwjAtLimitRow = createRow('Viewer2', (msg) => {
+      msg.textContent = 'Family 👨‍👩‍👧‍👦🔥🔥';
+    });
+    const authorEmojiRow = createRow('🔥😂💯🎉👍', (msg) => {
+      const photo = chatDoc.createElement('img');
+      photo.setAttribute('alt', 'Thumbnail');
+      msg.append(photo, chatDoc.createTextNode(' Only two 🔥🔥'));
+    });
+    const oneEmojiRow = createRow('Viewer3', (msg) => {
+      msg.textContent = 'GG 🔥';
+    });
+    const plainTextRow = createRow('Viewer4', (msg) => {
+      msg.textContent = 'Great commentary today';
+    });
+    const unhydratedRow = createRow('Viewer5');
+    const lateSpamRow = createRow('Viewer6', (msg) => {
+      msg.textContent = 'Wait for it 🔥🔥';
+    });
+
+    expect(countChatMessageEmojis(unicodeSpamRow)).toBe(4);
+    expect(countChatMessageEmojis(combinedSpamRow)).toBe(4);
+    expect(countChatMessageEmojis(emoteWallRow)).toBe(4);
+    expect(countChatMessageEmojis(atLimitRow)).toBe(3);
+    expect(countChatMessageEmojis(zwjAtLimitRow)).toBe(3);
+    expect(countChatMessageEmojis(authorEmojiRow)).toBe(2);
+    expect(countChatMessageEmojis(unhydratedRow)).toBe(0);
+
+    items.append(
+      unicodeSpamRow,
+      combinedSpamRow,
+      emoteWallRow,
+      atLimitRow,
+      zwjAtLimitRow,
+      authorEmojiRow,
+      oneEmojiRow,
+      plainTextRow,
+      unhydratedRow,
+      lateSpamRow,
+    );
+    chatDoc.body.append(banner, items);
+
+    // Off by default: nothing is hidden.
+    const { platform } = makePlatform({});
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+    expect(failed).toEqual([]);
+    expect(unicodeSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(combinedSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Enabling `yt_hide_chat_emoji_spam` with default max (3) hides 4+ emoji comments only.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_spam: true,
+    });
+
+    expect(unicodeSpamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(combinedSpamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(emoteWallRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(atLimitRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(zwjAtLimitRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(authorEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(oneEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(plainTextRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(lateSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(pinnedSpam.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Late hydration pushing a comment from 2 to 4 emojis hides it immediately.
+    lateSpamRow.querySelector('#message')!.append(makeEmote(':a:'), makeEmote(':b:'));
+    await flush();
+    expect(lateSpamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // Lowering max to 2 hides the 3-emoji comments live.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_spam: true,
+      yt_chat_emoji_spam_max: 2,
+    });
+    expect(atLimitRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(zwjAtLimitRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(authorEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Setting max to 0 hides any comment with >= 1 emoji while keeping plain text visible.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_spam: true,
+      yt_chat_emoji_spam_max: 0,
+    });
+    expect(oneEmojiRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(plainTextRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Raising max to 5 reveals the 4-emoji comments live.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_spam: true,
+      yt_chat_emoji_spam_max: 5,
+    });
+    expect(unicodeSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(combinedSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(emoteWallRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(atLimitRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Enabling BOTH emoji-only and emoji-spam together hides emoji-only (<= max) and spam (> max)
+    // while keeping mixed text+emoji (<= max) visible.
+    const emojiOnlyShortRow = createRow('Viewer7', (msg) => {
+      msg.textContent = '🔥🔥';
+    });
+    const cjkMixedShortRow = createRow('Viewer8', (msg) => {
+      msg.textContent = '草 🔥🔥';
+    });
+    const cjkMixedSpamRow = createRow('Viewer9', (msg) => {
+      msg.textContent = '草 🔥🔥🔥🔥';
+    });
+    items.append(emojiOnlyShortRow, cjkMixedShortRow, cjkMixedSpamRow);
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: true,
+      yt_hide_chat_emoji_spam: true,
+      yt_chat_emoji_spam_max: 3,
+    });
+    expect(emojiOnlyShortRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(cjkMixedShortRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(cjkMixedSpamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(unicodeSpamRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(atLimitRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(authorEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Disabling both emoji filters disposes cleanly and keeps everything visible.
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: false,
+      yt_hide_chat_emoji_spam: false,
+      yt_chat_emoji_spam_max: 1,
+    });
+    expect(unicodeSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(atLimitRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(emojiOnlyShortRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(cjkMixedSpamRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+  });
+
+  it('pre-hides unchecked Live Chat rows to prevent smooth-scroll jitter and syncs #item-offset height', async () => {
+    const chatDoc = mountChatFrame();
+    const scroller = chatDoc.createElement('div');
+    scroller.id = 'item-scroller';
+    const offset = chatDoc.createElement('div');
+    offset.id = 'item-offset';
+    const items = chatDoc.createElement('div');
+    items.id = 'items';
+    offset.append(items);
+    scroller.append(offset);
+    chatDoc.body.append(scroller);
+
+    // Simulate YouTube's layout geometry (`clientHeight` / `scrollHeight` / `scrollTop`).
+    let itemsHeight = 400;
+    let offsetHeight = 400;
+    offset.style.height = '400px';
+    Object.defineProperty(items, 'clientHeight', { get: () => itemsHeight, configurable: true });
+    Object.defineProperty(offset, 'clientHeight', { get: () => offsetHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 300, configurable: true });
+    Object.defineProperty(scroller, 'scrollHeight', {
+      get: () => offsetHeight,
+      configurable: true,
+    });
+    let scrollTop = 100; // At bottom (`scrollHeight - scrollTop - clientHeight = 0`).
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+      configurable: true,
+    });
+
+    const initialSpam = makeChatRow(chatDoc, 'Spammer', (msg) => {
+      msg.textContent = '🔥🔥🔥🔥';
+    });
+    items.append(initialSpam);
+
+    const { platform } = makePlatform({});
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+    expect(failed).toEqual([]);
+    expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).toBeNull();
+
+    // Enabling a filter mounts the pre-hide stylesheet and syncs `#item-offset` even when every
+    // pre-existing row is hidden (`itemsHeight` drops to 0).
+    itemsHeight = 0;
+    await setYouTubeOptions(platform, { yt_hide_chat_emoji_only: true });
+    const prehideStyle = chatDoc.querySelector('#feed_sanity_yt_chat_prehide');
+    expect(prehideStyle?.textContent).toContain(
+      '#items yt-live-chat-text-message-renderer:not([data-feed-sanity-chat-checked])',
+    );
+    expect(prehideStyle?.textContent).toContain('display: none !important');
+    expect(initialSpam.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(true);
+    expect(offset.style.height).toBe('0px');
+    offsetHeight = 0;
+
+    // Newly inserted visible row marks checked, updates `#item-offset`, and pins scrollTop at bottom.
+    itemsHeight = 520;
+    offsetHeight = 520;
+    scrollTop = 220;
+    offset.style.height = '468px';
+    const visibleRow = makeChatRow(chatDoc, 'Viewer', (msg) => {
+      msg.textContent = 'Great stream!';
+    });
+    items.append(visibleRow);
+    await flush();
+    expect(visibleRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(visibleRow.hasAttribute('data-feed-sanity-chat-checked')).toBe(true);
+    expect(offset.style.height).toBe('520px');
+    expect(scrollTop).toBe(520);
+
+    // When scrolled up reading older chat, revealing a new row updates `#item-offset` height
+    // without hijacking `scrollTop`.
+    scrollTop = 40;
+    itemsHeight = 572;
+    offsetHeight = 520;
+    const secondVisibleRow = makeChatRow(chatDoc, 'Viewer2', (msg) => {
+      msg.textContent = 'Nice play!';
+    });
+    items.append(secondVisibleRow);
+    await flush();
+    expect(offset.style.height).toBe('572px');
+    expect(scrollTop).toBe(40);
+
+    // Late Polymer hydration flipping a visible row to hidden re-syncs `#item-offset`.
+    itemsHeight = 532;
+    offsetHeight = 572;
+    secondVisibleRow.querySelector('#message')!.textContent = '🔥🔥';
+    await flush();
+    expect(secondVisibleRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(offset.style.height).toBe('532px');
+
+    // Changing filter options while `filterScope` stays active (`reevaluateAll`) re-syncs `#item-offset`.
+    itemsHeight = 492;
+    offsetHeight = 532;
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: true,
+      yt_chat_keywords: 'great stream',
+    });
+    expect(visibleRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(offset.style.height).toBe('492px');
+
+    // Collapsed/hidden chat panel (`itemsHeight === 0 && offsetHeight === 0`) preserves `offset.style.height`.
+    offset.style.height = '492px';
+    itemsHeight = 0;
+    offsetHeight = 0;
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: true,
+      yt_chat_keywords: '',
+    });
+    expect(visibleRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(offset.style.height).toBe('492px');
+
+    // Newly inserted spam row stays hidden from birth (`0px -> 0px`) and does not touch `#item-offset`.
+    offset.style.height = '600px';
+    offsetHeight = 600;
+    itemsHeight = 572;
+    const incomingSpam = makeChatRow(chatDoc, 'Spammer2', (msg) => {
+      msg.textContent = '🔥🔥';
+    });
+    items.append(incomingSpam);
+    await flush();
+    expect(incomingSpam.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(incomingSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(true);
+    expect(offset.style.height).toBe('600px');
+
+    // Removing a row strips `data-feed-sanity-chat-checked` so re-inserted nodes start pre-hidden.
+    incomingSpam.remove();
+    await flush();
+    expect(incomingSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
+
+    // Disabling all filters removes the pre-hide stylesheet, strips checked attrs, and re-syncs height.
+    itemsHeight = 640;
+    await setYouTubeOptions(platform, { yt_hide_chat_emoji_only: false });
+    expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).toBeNull();
+    expect(visibleRow.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
+    expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
+    expect(offset.style.height).toBe('640px');
+  });
+});

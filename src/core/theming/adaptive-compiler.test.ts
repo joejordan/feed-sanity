@@ -6,6 +6,7 @@ import {
   sameCssomSnapshot,
   splitSelectorList,
 } from './adaptive-compiler';
+import { hexWithAlpha } from './color';
 import { findThemePreset } from './presets';
 
 const warmPaper = findThemePreset('warm-paper')!.palette;
@@ -571,5 +572,93 @@ describe('core/theming/adaptive-compiler', () => {
     );
     expect(backdropOnly).not.toContain('.card-surface');
     expect(backdropOnly).not.toContain('.hairline');
+  });
+
+  it('infers roles for opaque hashed polarity-sensitive CSS custom properties and preserves static/chromatic tokens', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      :root {
+        --tffc2fd3a644f6275: #f1f1f1;
+        --t7f9b7e1603e20b94: #ffffff;
+        --t3e41d7b17b187f69: #0f0f0f;
+        --t7f4f2c6d54836ce0: rgba(255, 255, 255, 0.1);
+        --t285d1cbb17921f77: #ffffff;
+        --td176b92ada598f8f: #1d1f71;
+      }
+      :root:root {
+        --tf3fc855af2285f5f: rgba(255, 255, 255, 0.2);
+        --t6216186c28b3834b: #0f0f0f;
+      }
+      [dark] {
+        --tffc2fd3a644f6275: #f1f1f1;
+        --t7f9b7e1603e20b94: #ffffff;
+        --t3e41d7b17b187f69: #0f0f0f;
+        --t7f4f2c6d54836ce0: rgba(255, 255, 255, 0.1);
+        --tf3fc855af2285f5f: rgba(255, 255, 255, 0.2);
+        --t6216186c28b3834b: #0f0f0f;
+        --td176b92ada598f8f: #1d1f71;
+      }
+      [light] {
+        --tffc2fd3a644f6275: #0f0f0f;
+        --t7f9b7e1603e20b94: #000000;
+        --t3e41d7b17b187f69: #ffffff;
+        --t7f4f2c6d54836ce0: rgba(0, 0, 0, 0.05);
+        --tf3fc855af2285f5f: rgba(0, 0, 0, 0.1);
+        --t6216186c28b3834b: #ffffff;
+        --t285d1cbb17921f77: #ffffff;
+        --td176b92ada598f8f: #7d81fc;
+      }
+      .caption { color: var(--tffc2fd3a644f6275); }
+      .logo-wordmark { color: var(--t7f9b7e1603e20b94); }
+      .sticky-tabs { background-color: var(--t3e41d7b17b187f69); }
+      .tonal-btn { background: var(--t7f4f2c6d54836ce0); }
+      .outline-btn { border: 1px solid var(--tf3fc855af2285f5f); }
+      .mono-filled-btn { background: var(--tffc2fd3a644f6275); color: var(--t6216186c28b3834b); }
+      .overlay-badge { color: var(--t285d1cbb17921f77); }
+      .promo-chip { background-color: var(--td176b92ada598f8f); }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'dark',
+      rootSelectors: [':root', '[dark]', '[light]'],
+    });
+
+    // Primary text, wordmark, sticky bar background, tonal fill, outlined border, and inverted
+    // mono button label all remap synchronously in Layer 1 on Dark host -> Light theme.
+    expect(compiled).toContain(`--tffc2fd3a644f6275: ${warmPaper.text} !important;`);
+    expect(compiled).toContain(`--t7f9b7e1603e20b94: ${warmPaper.text} !important;`);
+    expect(compiled).toContain(`--t3e41d7b17b187f69: ${warmPaper.background} !important;`);
+    expect(compiled).toContain(
+      `--t7f4f2c6d54836ce0: ${hexWithAlpha(warmPaper.text, 0.1)} !important;`,
+    );
+    expect(compiled).toContain(
+      `--tf3fc855af2285f5f: ${hexWithAlpha(warmPaper.text, 0.2)} !important;`,
+    );
+    expect(compiled).toContain(`--t6216186c28b3834b: ${warmPaper.background} !important;`);
+    // Static always-white overlay token (no [dark] opposite) and chromatic token stay untouched.
+    expect(compiled).not.toContain('--t285d1cbb17921f77');
+    expect(compiled).not.toContain('--td176b92ada598f8f');
+  });
+
+  it('scans monolithic stylesheets past 12,000 rules so late [dark]/[light] token blocks and wordmark refs are not truncated', () => {
+    const filler = Array.from({ length: 13_000 }, (_, i) => `.f${i} { opacity: 1; }`).join('\n');
+    const style = document.createElement('style');
+    style.textContent = `
+      :root { --t7f9b7e1603e20b94: #ffffff; --tffc2fd3a644f6275: #f1f1f1; }
+      ${filler}
+      [dark] { --t7f9b7e1603e20b94: #ffffff; --tffc2fd3a644f6275: #f1f1f1; }
+      [light] { --t7f9b7e1603e20b94: #000000; --tffc2fd3a644f6275: #0f0f0f; }
+      yt-icon.ytd-logo { color: var(--t7f9b7e1603e20b94); }
+      .ytLockupMetadataViewModelTitle { color: var(--tffc2fd3a644f6275); }
+    `;
+    document.head.append(style);
+
+    const compiled = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'dark',
+      rootSelectors: [':root', '[dark]', '[light]'],
+    });
+    expect(compiled).toContain(`--t7f9b7e1603e20b94: ${warmPaper.text} !important;`);
+    expect(compiled).toContain(`--tffc2fd3a644f6275: ${warmPaper.text} !important;`);
   });
 });

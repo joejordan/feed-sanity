@@ -579,6 +579,89 @@ export const BUILTIN_THEMES: readonly ThemePreset[] = [
       },
     },
   },
+  {
+    id: 'sweet-shop',
+    name: 'Sweet Shop',
+    description:
+      'Strawberry-milk daylight with plum type, raspberry buttons, and peppermint green.',
+    palette: {
+      colorScheme: 'light',
+      background: '#fff1f6',
+      surface: '#ffffff',
+      surfaceAlt: '#ffe1ec',
+      text: '#3a0f2c',
+      textMuted: '#7b4467',
+      border: '#f7bfd6',
+      accent: '#d6246e',
+      accentSecondary: '#16b89a',
+      accentText: '#ffffff',
+      danger: '#b3261e',
+    },
+    swatches: ['#ff5c97', '#ff9140', '#ffd23f', '#3ddbb4', '#3fb8ff', '#a56bff'],
+    swatchGradient:
+      'conic-gradient(from 0deg, #ff5c97 0 45deg, #ffffff 45deg 90deg, #ff5c97 90deg 135deg, #ffffff 135deg 180deg, #ff5c97 180deg 225deg, #ffffff 225deg 270deg, #ff5c97 270deg 315deg, #ffffff 315deg 360deg)',
+    chrome: {
+      // A row of sweets on the counter: one of every flavour.
+      ribbon: {
+        enabled: true,
+        stops: ['#ff5c97', '#ff9140', '#ffd23f', '#3ddbb4', '#3fb8ff', '#a56bff', '#ff5c97'],
+        height: 4,
+      },
+      ambientGlow: {
+        enabled: true,
+        spots: [
+          { color: '#ff5c97', alpha: 0.16, x: 10, y: 0, radiusX: 60, radiusY: 46 },
+          { color: '#3ddbb4', alpha: 0.14, x: 92, y: 6, radiusX: 54, radiusY: 42 },
+          { color: '#ffd23f', alpha: 0.14, x: 50, y: 100, radiusX: 62, radiusY: 40 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'christmas-eve',
+    name: 'Christmas Eve',
+    description: 'Evergreen night with warm cream type, holly red, and candlelight gold.',
+    palette: {
+      colorScheme: 'dark',
+      background: '#08130f',
+      surface: '#0f2019',
+      surfaceAlt: '#183226',
+      text: '#fbf3e3',
+      textMuted: '#b5c6b3',
+      border: '#2a4a39',
+      accent: '#d92b3a',
+      accentSecondary: '#f4c152',
+      accentText: '#ffffff',
+      danger: '#ff9a8b',
+    },
+    swatches: ['#08130f', '#183226', '#2f9e62', '#d92b3a', '#f4c152', '#fbf3e3'],
+    swatchGradient:
+      'radial-gradient(circle at 30% 30%, #ffe9a8 0 9%, transparent 24%), radial-gradient(circle at 72% 64%, #d92b3a 0 11%, transparent 28%), linear-gradient(160deg, #1f5a3c 0%, #0f2019 60%, #08130f 100%)',
+    chrome: {
+      // A garland along the mantel: pine at the ends, holly berries, a candle in the middle.
+      ribbon: {
+        enabled: true,
+        stops: [
+          'transparent',
+          '#2f9e62',
+          '#d92b3a',
+          '#f4c152',
+          '#d92b3a',
+          '#2f9e62',
+          'transparent',
+        ],
+        height: 2,
+      },
+      ambientGlow: {
+        enabled: true,
+        spots: [
+          { color: '#f4c152', alpha: 0.12, x: 16, y: 4, radiusX: 56, radiusY: 44 },
+          { color: '#d92b3a', alpha: 0.1, x: 90, y: 92, radiusX: 54, radiusY: 40 },
+          { color: '#2f9e62', alpha: 0.09, x: 86, y: 4, radiusX: 46, radiusY: 36 },
+        ],
+      },
+    },
+  },
 ];
 
 const BUILTIN_THEME_BY_ID: ReadonlyMap<string, ThemePreset> = new Map(

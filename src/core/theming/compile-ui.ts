@@ -3,7 +3,7 @@
 
 import type { ThemeEffectsConfig } from '../theme-effects/model';
 import type { ResolvedTheme, ThemeChromeConfig, ThemePalette, ThemeRibbonSpec } from './types';
-import { hexWithAlpha, mixHex, SEA_GLASS_TINT, SUNLIGHT } from './color';
+import { hexWithAlpha, mixHex, SEA_GLASS_TINT, SNOW_TINT, SUNLIGHT } from './color';
 
 /** Clamps `value` to `[min, max]` and rounds to `decimals` decimal places. */
 export function clampNumber(value: number, min: number, max: number, decimals = 0): number {
@@ -21,6 +21,11 @@ export function compileRibbonBackground(ribbon: ThemeRibbonSpec | undefined): st
   return `linear-gradient(${angle}deg, ${stops.join(', ')})`;
 }
 
+/** Resolves the clamped pixel thickness (`1..6px`, default `3px`) for a ribbon spec. */
+export function resolveRibbonHeight(ribbon: ThemeRibbonSpec): number {
+  return clampNumber(ribbon.height ?? 3, 1, 6, 0);
+}
+
 /** Compiles a declarative `ThemeRibbonSpec` into a safe fixed/absolute edge ribbon rule. */
 export function compileRibbonRule(
   ribbon: ThemeRibbonSpec | undefined,
@@ -32,7 +37,7 @@ export function compileRibbonRule(
   if (!ribbon || !bg) {
     return '';
   }
-  const height = clampNumber(ribbon.height ?? 3, 1, 6, 0);
+  const height = resolveRibbonHeight(ribbon);
   const inset = ribbon.position === 'bottom' ? 'auto 0 0 0' : '0 0 auto 0';
   const layerHint = position === 'fixed' ? ' contain: strict; transform: translateZ(0);' : '';
   return `${selector} { content: ""; position: ${position}; inset: ${inset}; height: ${height}px; pointer-events: none; z-index: ${zIndex};${layerHint} background: ${bg}; }`;
@@ -92,6 +97,26 @@ export function compileUiSurfaceCss(
         `inset 0 1px 0 0 ${hexWithAlpha('#ffffff', isLight ? 0.7 : 0.16)}, inset 0 -1px 0 0 ${hexWithAlpha(aqua, 0.34)}, 0 24px 56px -18px ${hexWithAlpha(accent, isLight ? 0.24 : 0.38)}`,
       ),
       `.pane, .qp-body { background-image: radial-gradient(ellipse 46% 50% at 14% 0%, ${hexWithAlpha(aqua, 0.1)} 0%, transparent 72%), radial-gradient(ellipse 36% 40% at 72% 4%, ${hexWithAlpha(sun, 0.07)} 0%, transparent 72%), radial-gradient(ellipse 48% 52% at 96% 100%, ${hexWithAlpha(accent, 0.06)} 0%, transparent 74%); }`,
+    ].join('\n');
+  }
+  if (effects.surface === 'glaze') {
+    const isLight = palette?.colorScheme === 'light';
+    const icing = mixHex(accent, '#ffffff', isLight ? 0.42 : 0.5);
+    return [
+      surfaceShadowRule(
+        `inset 0 3px 0 0 ${hexWithAlpha(icing, 0.92)}, 0 22px 50px -18px ${hexWithAlpha(accent, isLight ? 0.3 : 0.4)}`,
+      ),
+      `.pane, .qp-body { background-image: linear-gradient(180deg, ${hexWithAlpha('#ffffff', isLight ? 0.4 : 0.05)} 0%, transparent 30%), radial-gradient(ellipse 50% 54% at 100% 100%, ${hexWithAlpha(secondary, 0.07)} 0%, transparent 72%); }`,
+    ].join('\n');
+  }
+  if (effects.surface === 'snowcap') {
+    const scheme = palette?.colorScheme ?? 'dark';
+    const sun = palette?.accentSecondary ?? SUNLIGHT[scheme];
+    return [
+      surfaceShadowRule(
+        `inset 0 3px 0 0 ${hexWithAlpha(SNOW_TINT[scheme], 0.94)}, inset 0 -1px 0 0 ${hexWithAlpha(sun, 0.36)}, 0 24px 56px -18px ${hexWithAlpha(sun, 0.3)}`,
+      ),
+      `.pane, .qp-body { background-image: radial-gradient(ellipse 70% 50% at 50% 100%, ${hexWithAlpha(sun, 0.08)} 0%, transparent 74%); }`,
     ].join('\n');
   }
   return '';

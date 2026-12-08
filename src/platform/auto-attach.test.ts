@@ -66,31 +66,50 @@ function makeApi(
 }
 
 describe('matchAttachableSite', () => {
-  it('matches all five supported sites and rejects unsupported or excluded URLs', () => {
+  it('matches all six supported sites and rejects unsupported or excluded URLs', () => {
     expect(matchAttachableSite('https://www.facebook.com/')?.siteId).toBe('facebook');
     expect(matchAttachableSite('https://x.com/home')?.siteId).toBe('x');
     expect(matchAttachableSite('https://twitter.com/home')?.siteId).toBe('x');
+    expect(matchAttachableSite('https://www.youtube.com/watch?v=abc123')?.siteId).toBe('youtube');
+    expect(matchAttachableSite('https://youtube.com/')?.siteId).toBe('youtube');
     expect(matchAttachableSite('https://www.instagram.com/')?.siteId).toBe('instagram');
     expect(matchAttachableSite('https://www.reddit.com/r/typescript')?.siteId).toBe('reddit');
     expect(matchAttachableSite('https://mail.google.com/mail/u/0/#inbox')?.siteId).toBe('gmail');
+    expect(matchAttachableSite('https://news.ycombinator.com/news')?.siteId).toBe('hackernews');
+    expect(matchAttachableSite('https://truthsocial.com/')?.siteId).toBe('truthsocial');
+    expect(matchAttachableSite('https://www.truthsocial.com/@user/posts/123')?.siteId).toBe(
+      'truthsocial',
+    );
 
     expect(matchAttachableSite('https://example.com/')).toBeUndefined();
     expect(matchAttachableSite(undefined)).toBeUndefined();
     expect(matchAttachableSite('https://static.xx.facebook.com/rsrc.php')).toBeUndefined();
     expect(matchAttachableSite('https://www.facebook.com/saved/')).toBeUndefined();
     expect(matchAttachableSite('https://x.com/i/flow/login')).toBeUndefined();
+    expect(matchAttachableSite('https://www.youtube.com/embed/abc123')).toBeUndefined();
+    expect(matchAttachableSite('https://www.youtube.com/youtubei/v1/browse')).toBeUndefined();
+    expect(matchAttachableSite('https://www.youtube.com/api/stats/qoe')).toBeUndefined();
+    expect(matchAttachableSite('https://www.youtube.com/signin')).toBeUndefined();
     expect(matchAttachableSite('https://www.instagram.com/accounts/login/')).toBeUndefined();
     expect(matchAttachableSite('https://www.reddit.com/login')).toBeUndefined();
     expect(matchAttachableSite('https://mail.google.com/sync/u/0/i/s')).toBeUndefined();
+    expect(matchAttachableSite('https://truthsocial.com/oauth/authorize')).toBeUndefined();
+    expect(matchAttachableSite('https://truthsocial.com/api/v1/instance')).toBeUndefined();
   });
 
   it('uses content-scripts page-world paths on Chrome/Firefox and omits pageWorldScript on Gmail', () => {
     const fb = ATTACHABLE_SITES.find((site) => site.siteId === 'facebook');
     const gmail = ATTACHABLE_SITES.find((site) => site.siteId === 'gmail');
+    const hn = ATTACHABLE_SITES.find((site) => site.siteId === 'hackernews');
+    const ts = ATTACHABLE_SITES.find((site) => site.siteId === 'truthsocial');
     expect(fb?.contentScript).toBe('/content-scripts/facebook.js');
     expect(fb?.pageWorldScript).toBe('/content-scripts/facebook-page-world.js');
     expect(gmail?.contentScript).toBe('/content-scripts/gmail.js');
     expect(gmail?.pageWorldScript).toBeUndefined();
+    expect(hn?.contentScript).toBe('/content-scripts/hackernews.js');
+    expect(hn?.pageWorldScript).toBeUndefined();
+    expect(ts?.contentScript).toBe('/content-scripts/truthsocial.js');
+    expect(ts?.pageWorldScript).toBeUndefined();
   });
 });
 

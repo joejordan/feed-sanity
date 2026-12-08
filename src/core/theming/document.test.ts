@@ -245,8 +245,16 @@ describe('ThemeDocumentV1 (.fstheme.json) codec & standardization', () => {
 
     const withoutBackdrop = compileChromeHostCss(chrome, false);
     expect(withoutBackdrop).toContain('body::before');
+    expect(withoutBackdrop).toContain(':root { --fs-ribbon-top: 3px; }');
     expect(withoutBackdrop).toContain('body::after');
     expect(withoutBackdrop).toContain('linear-gradient(90deg, #22d3ee, #c084fc)');
+
+    const bottomRibbon = compileChromeHostCss(
+      { ribbon: { enabled: true, stops: ['#22d3ee', '#c084fc'], height: 4, position: 'bottom' } },
+      false,
+    );
+    expect(bottomRibbon).toContain('body::before');
+    expect(bottomRibbon).not.toContain('--fs-ribbon-top');
 
     const withBackdrop = compileChromeHostCss(chrome, true);
     expect(withBackdrop).toContain('body::before');

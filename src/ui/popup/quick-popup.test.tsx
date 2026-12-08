@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/preact';
+import { act, cleanup, render, screen, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SUPPORT_URL, WEBSITE_URL } from '../../../project';
@@ -23,12 +23,16 @@ import {
   THEME_FILE_FORMAT,
   THEME_LIBRARY_KEY,
 } from '../../core/theming';
+import { RECENT_THEMES_KEY } from '../../core/theming/recent-themes';
 import { facebookSite } from '../../sites/facebook';
 import { gmailSite } from '../../sites/gmail';
+import { hackernewsSite } from '../../sites/hackernews';
 import { instagramSite } from '../../sites/instagram';
 import { redditSite } from '../../sites/reddit';
+import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
 import { X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
+import { youtubeSite } from '../../sites/youtube';
 import { QuickPopup } from './quick-popup';
 import { detectActiveMode, SITE_QUICK_CONFIGS } from './starter-modes';
 
@@ -141,7 +145,7 @@ describe('QuickPopup', () => {
     expect(onOpenSettings).toHaveBeenCalledWith('Filtering');
   });
 
-  it('shows active Studio Vibe strip with Pause/FX off, clears Studio FX + vibe font on Quick Theme pick with full Undo', async () => {
+  it('shows active Studio Vibe strip with Full/Calm and Pause/Stop controls, clears Studio FX + vibe font on Quick Theme pick with full Undo', async () => {
     const phosphorTheme = LIVE_THEMES.find((v) => v.id === 'phosphor-rain')!;
     const phosphorDoc = applyLiveTheme(DEFAULT_THEME_DOCUMENT, phosphorTheme);
     const store = inMemoryStore({
@@ -151,10 +155,58 @@ describe('QuickPopup', () => {
 
     renderXPopup(store);
 
-    await vi.waitFor(() => expect(screen.getByText('Phosphor Rain')).toBeTruthy());
+    // The running Live Theme leads the rail, marked as the one in use.
+    const phosphorTile = await screen.findByRole('button', { name: 'Phosphor Rain, Live Theme' });
+    await vi.waitFor(() => expect(phosphorTile.getAttribute('aria-pressed')).toBe('true'));
+    const liveTiles = within(screen.getByRole('group', { name: 'Live Themes' })).getAllByRole(
+      'button',
+    );
+    expect(liveTiles[0]).toBe(phosphorTile);
+
+    // Theme badge sits to the left of the fixed effect controls so hover labels never shift them.
+    const themeBadge = screen.getByText('Phosphor Rain', {
+      selector: '.qp-theme-badge .fs-badge',
+    });
+    const fxGroup = screen.getByRole('group', { name: 'Live effects' });
+    expect(within(fxGroup).queryByText('FX')).toBeNull();
+    expect(
+      within(fxGroup)
+        .getAllByRole('button')
+        .map((btn) => btn.textContent),
+    ).toEqual(['Full', 'Calm']);
+    const fullBtn = within(fxGroup).getByRole('button', { name: 'Full' });
+    const calmBtn = within(fxGroup).getByRole('button', { name: 'Calm' });
+    const pauseBtn = screen.getByRole('button', { name: 'Pause' });
+    const stopBtn = screen.getByRole('button', { name: 'Stop' });
+    expect(
+      Boolean(themeBadge.compareDocumentPosition(fxGroup) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(fxGroup.compareDocumentPosition(pauseBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(pauseBtn.compareDocumentPosition(stopBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(calmBtn.getAttribute('aria-pressed')).toBe('false');
+
+    await userEvent.click(calmBtn);
+    await vi.waitFor(async () => {
+      expect(calmBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(readThemeLibraryState(await store.get(THEME_LIBRARY_KEY)).effectsMode).toBe('calm');
+    });
+    // Live Theme stays active while Calm FX is selected.
+    expect(phosphorTile.getAttribute('aria-pressed')).toBe('true');
+
+    // Undo restores Full FX cleanly.
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await vi.waitFor(async () => {
+      expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(readThemeLibraryState(await store.get(THEME_LIBRARY_KEY)).effectsMode).toBeUndefined();
+    });
 
     // Pausing background motion flips effects.backdrop.paused without losing the vibe.
-    await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    await userEvent.click(pauseBtn);
     await vi.waitFor(async () => {
       expect((await readSavedXTheme(store)).effects?.backdrop?.paused).toBe(true);
     });
@@ -177,14 +229,17 @@ describe('QuickPopup', () => {
       expect(saved.typography?.preset).toBe('mono');
     });
 
-    // Clicking "FX off" keeps the color palette while clearing effects and vibe-owned font.
-    await userEvent.click(screen.getByRole('button', { name: 'FX off' }));
+    // Clicking the Stop button keeps the color palette while clearing effects and vibe-owned font.
+    const activeStopBtn = screen.getByRole('button', { name: 'Stop' });
+    await userEvent.click(activeStopBtn);
     await vi.waitFor(async () => {
       const saved = await readSavedXTheme(store);
       expect(saved.id).toBe('hacker-terminal');
       expect(saved.effects).toBeUndefined();
       expect(saved.typography).toBeUndefined();
     });
+    expect(activeStopBtn.isConnected).toBe(false);
+    expect(screen.queryByRole('group', { name: 'Live effects' })).toBeNull();
   });
 
   it('collapses Starter Modes for customized setups and requires inline confirmation before overwriting custom settings', async () => {
@@ -222,6 +277,25 @@ describe('QuickPopup', () => {
     });
   });
 
+  it('offers Pop out next to Keep Alive only when the host can pop the menu out', async () => {
+    const onPopOut = vi.fn();
+    const props = {
+      store: inMemoryStore(),
+      activeTab: null,
+      onOpenSettings: vi.fn(),
+      onOpenSiteUrl: vi.fn(),
+    };
+    const { rerender } = render(<QuickPopup {...props} onPopOut={onPopOut} />);
+    const popOut = screen.getByRole('button', { name: 'Pop out' });
+    const support = screen.getByRole('button', { name: 'Keep Feed Sanity Alive' });
+    expect(popOut.parentElement).toBe(support.parentElement);
+    await userEvent.click(popOut);
+    expect(onPopOut).toHaveBeenCalledOnce();
+
+    rerender(<QuickPopup {...props} />);
+    expect(screen.queryByRole('button', { name: 'Pop out' })).toBeNull();
+  });
+
   it('renders Supported Sites on unsupported tabs, hides disabled experimental sites, shows enabled ones, and persists toggles', async () => {
     const store = inMemoryStore();
     const onOpenSiteUrl = vi.fn();
@@ -244,12 +318,14 @@ describe('QuickPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep Feed Sanity Alive' }));
     expect(onOpenSiteUrl).toHaveBeenCalledWith(SUPPORT_URL);
     expect(screen.getByText('Not active on this page')).toBeTruthy();
-    // Production sites (Facebook, X) appear by default; disabled experimental sites stay hidden.
+    // Production sites (Facebook, X, YouTube) appear by default; disabled experimental sites stay hidden.
     expect(screen.getByText('Facebook')).toBeTruthy();
     expect(screen.getByText('X (Twitter)')).toBeTruthy();
+    expect(screen.getByText('YouTube')).toBeTruthy();
     expect(screen.queryByText('Instagram')).toBeNull();
     expect(screen.queryByText('Reddit')).toBeNull();
     expect(screen.queryByText('Gmail')).toBeNull();
+    expect(screen.queryByText('Hacker News')).toBeNull();
 
     // Enabling an experimental site via storage makes it appear live in the unsupported tab view,
     // and toggling it off keeps the row mounted in-session (preserving focus / 1-click undo) until reopen.
@@ -281,7 +357,16 @@ describe('QuickPopup', () => {
   });
 
   it('matches every site adapter OptionSpec contract and round-trips Clean -> Focus -> Minimal -> Focus -> Clean', () => {
-    const adapters = [facebookSite, xSite, instagramSite, redditSite, gmailSite];
+    const adapters = [
+      facebookSite,
+      xSite,
+      youtubeSite,
+      instagramSite,
+      redditSite,
+      gmailSite,
+      hackernewsSite,
+      truthSocialSite,
+    ];
     for (const adapter of adapters) {
       const cfg = SITE_QUICK_CONFIGS[adapter.id];
       expect(cfg, `Missing quick config for ${adapter.id}`).toBeDefined();
@@ -405,9 +490,10 @@ describe('QuickPopup', () => {
     await toggleLib.setHoverPreview(true);
     toggleLib.dispose();
 
-    // Hovering a My Themes chip previews it; leaving clears the preview.
+    // Resting on a My Themes chip previews it and names it; leaving clears the preview.
     await userEvent.hover(savedChip);
-    expect(onPreviewTheme).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Previewing · Midnight Rain')).toBeTruthy();
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(1));
     expect(onPreviewTheme.mock.calls[0]?.[0]?.meta.name).toBe('Midnight Rain');
 
     await userEvent.unhover(savedChip);
@@ -416,7 +502,7 @@ describe('QuickPopup', () => {
     // Clicking applies the saved theme without sending a trailing clear on mouseleave.
     onPreviewTheme.mockClear();
     await userEvent.hover(savedChip);
-    expect(onPreviewTheme).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(1));
     await userEvent.click(savedChip);
     await userEvent.unhover(savedChip);
     expect(onPreviewTheme).toHaveBeenCalledTimes(1);
@@ -430,7 +516,9 @@ describe('QuickPopup', () => {
 
     // Pausing motion keeps the backdrop name visible alongside Paused status.
     await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
-    await vi.waitFor(() => expect(screen.getByText('Digital Rain · Paused')).toBeTruthy());
+    await vi.waitFor(() =>
+      expect(screen.getByText('Midnight Rain · Digital Rain · Paused')).toBeTruthy(),
+    );
 
     // Polarity flip toggles dark -> light with full Undo support.
     await userEvent.click(screen.getByRole('button', { name: 'Switch to light palette' }));
@@ -448,7 +536,7 @@ describe('QuickPopup', () => {
     // Unmounting while hovering a quick swatch clears the live preview cleanly.
     onPreviewTheme.mockClear();
     await userEvent.hover(screen.getByRole('button', { name: 'Warm Paper theme' }));
-    expect(onPreviewTheme).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(1));
     act(() => unmount());
     expect(onPreviewTheme).toHaveBeenLastCalledWith(null);
   });
@@ -763,7 +851,7 @@ describe('QuickPopup', () => {
     expect(screen.queryByText('Instagram')).toBeNull();
   });
 
-  it('shows Studio bar and clears v2 engineSpec effects cleanly when clicking FX off', async () => {
+  it('shows Studio bar and clears v2 engineSpec effects cleanly when clicking Stop', async () => {
     const starlightSpec = WORKBENCH_TEMPLATES.find((t) => t.id === 'starlight-rain')!.spec;
     const starlightDoc = parseThemeDocument(serializeThemeSpec(starlightSpec)).document!;
     const store = inMemoryStore({
@@ -774,7 +862,7 @@ describe('QuickPopup', () => {
     renderXPopup(store);
 
     await vi.waitFor(() => expect(screen.getByText('Starlight Rain · Live')).toBeTruthy());
-    await userEvent.click(screen.getByRole('button', { name: 'FX off' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
 
     await vi.waitFor(async () => {
       const updated = await readSavedXTheme(store);
@@ -782,5 +870,206 @@ describe('QuickPopup', () => {
       expect(updated.engineSpec).toBeUndefined();
       expect(updated.palette).toEqual(starlightDoc.palette);
     });
+  });
+
+  it('applies a Live Theme from the rail with its shader, remembers it, and leads with it next time', async () => {
+    // Pin an off-season date so seasonal promotion (Dec 1-25) does not reorder the rail.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 15));
+    try {
+      const store = inMemoryStore({ 'x/123/options': { x_hide_sponsored: true } });
+      const onOpenSettings = vi.fn();
+      const { unmount } = renderXPopup(store, { onOpenSettings });
+
+      const rail = await screen.findByRole('group', { name: 'Live Themes' });
+      const tileNames = (): (string | null)[] =>
+        within(rail)
+          .getAllByRole('button')
+          .map((button) => button.getAttribute('aria-label') ?? button.textContent);
+      expect(tileNames()).toEqual([
+        ...LIVE_THEMES.slice(0, 6).map((liveTheme) => `${liveTheme.name}, Live Theme`),
+        `All ${LIVE_THEMES.length}Live Themes`,
+      ]);
+
+      // Event Horizon is a shader scene: the menu loads the shader source before applying.
+      const eventHorizon = within(rail).getByRole('button', { name: 'Event Horizon, Live Theme' });
+      expect(eventHorizon.getAttribute('aria-pressed')).toBe('false');
+      await userEvent.click(eventHorizon);
+      await vi.waitFor(async () => {
+        const saved = await readSavedXTheme(store);
+        expect(saved.id).toBe('event-horizon');
+        expect(saved.effects?.backdrop?.id).toBe('custom-shader');
+        expect(saved.effects?.backdrop?.shader).toBeTruthy();
+      });
+      expect(eventHorizon.getAttribute('aria-pressed')).toBe('true');
+      // The order holds still while the menu is in use, and catches up once it loses focus.
+      expect(tileNames()[0]).toBe('Luminous Tide, Live Theme');
+      act(() => {
+        globalThis.dispatchEvent(new Event('blur'));
+      });
+      expect(tileNames()[0]).toBe('Event Horizon, Live Theme');
+      await vi.waitFor(async () => {
+        expect(await store.get(RECENT_THEMES_KEY)).toEqual(['live:event-horizon']);
+      });
+
+      // A plain color clears the scene; Undo brings the whole Live Theme back.
+      await userEvent.click(screen.getByRole('button', { name: 'Warm Paper theme' }));
+      await vi.waitFor(async () => expect((await readSavedXTheme(store)).id).toBe('warm-paper'));
+      expect(screen.queryByRole('group', { name: 'Live effects' })).toBeNull();
+
+      // The end caps of both rows lead to Theme Studio.
+      await userEvent.click(within(rail).getByRole('button', { name: /All \d+\s*Live Themes/ }));
+      await userEvent.click(screen.getByRole('button', { name: 'All color themes' }));
+      expect(onOpenSettings.mock.calls).toEqual([['Appearance'], ['Appearance']]);
+
+      // Next time the menu opens, what was applied last leads each row.
+      await vi.waitFor(async () => {
+        expect(await store.get(RECENT_THEMES_KEY)).toEqual([
+          'preset:warm-paper',
+          'live:event-horizon',
+        ]);
+      });
+      act(() => unmount());
+      renderXPopup(store);
+      const reopenedRail = await screen.findByRole('group', { name: 'Live Themes' });
+      await vi.waitFor(() =>
+        expect(within(reopenedRail).getAllByRole('button')[0]?.getAttribute('aria-label')).toBe(
+          'Event Horizon, Live Theme',
+        ),
+      );
+      const colors = within(screen.getByRole('group', { name: 'Color themes' })).getAllByRole(
+        'button',
+      );
+      expect(colors.slice(0, 2).map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Site Default theme',
+        'Warm Paper theme',
+      ]);
+      expect(colors[1]?.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('previews a Live Theme by its colors first and starts the scene only when the pointer rests', async () => {
+    const store = inMemoryStore({ 'x/123/options': { x_hide_sponsored: true } });
+    const lib = createThemeLibrary(store);
+    await lib.setHoverPreview(true);
+    lib.dispose();
+    const onPreviewTheme = vi.fn();
+    renderXPopup(store, { onPreviewTheme });
+
+    const sweetShop = await screen.findByRole('button', { name: 'Sweet Shop, Live Theme' });
+    const coralLagoon = screen.getByRole('button', { name: 'Coral Lagoon, Live Theme' });
+    await vi.waitFor(() => expect(screen.getByText('Site Default')).toBeTruthy());
+
+    // Crossing a tile on the way elsewhere previews nothing.
+    await userEvent.hover(coralLagoon);
+    await userEvent.hover(sweetShop);
+    expect(screen.getByText('Previewing · Sweet Shop')).toBeTruthy();
+    expect(onPreviewTheme).not.toHaveBeenCalled();
+
+    // Resting shows the colors, then the animated scene.
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(1));
+    expect(onPreviewTheme.mock.calls[0]?.[0]?.id).toBe('sweet-shop');
+    expect(onPreviewTheme.mock.calls[0]?.[0]?.effects).toBeUndefined();
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(2));
+    expect(onPreviewTheme.mock.calls[1]?.[0]?.effects?.backdrop?.id).toBe('penny-candy');
+
+    await userEvent.unhover(sweetShop);
+    expect(onPreviewTheme).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByText('Previewing · Sweet Shop')).toBeNull();
+
+    // Keyboard focus shows the colors and never starts the scene.
+    onPreviewTheme.mockClear();
+    act(() => coralLagoon.focus());
+    await vi.waitFor(() => expect(onPreviewTheme).toHaveBeenCalledTimes(1));
+    expect(onPreviewTheme.mock.calls[0]?.[0]?.effects).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(onPreviewTheme).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards optimistic Live effects mode against stale in-flight echoes and rolls back on write failure', async () => {
+    const luminous = LIVE_THEMES.find((vibe) => vibe.id === 'luminous-tide')!;
+    const backing = inMemoryStore({
+      'x/123/options': { x_hide_sponsored: true },
+      [`x/123/${THEME_DATA_KEY}`]: applyLiveTheme(DEFAULT_THEME_DOCUMENT, luminous),
+    });
+    const listeners = new Map<string, Set<(oldValue: unknown, newValue: unknown) => void>>();
+    let pendingWrite: { resolve: () => void; reject: (err: Error) => void } | null = null;
+    let shouldDefer = false;
+    const controlledStore: typeof backing = {
+      get: (key) => backing.get(key),
+      getMany: async (keys) =>
+        Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await backing.get(k)]))),
+      set: async (key, value) => {
+        if (key === THEME_LIBRARY_KEY && shouldDefer) {
+          await new Promise<void>((resolve, reject) => {
+            pendingWrite = { resolve, reject };
+          });
+        }
+        await backing.set(key, value);
+      },
+      onChange: (key, listener) => {
+        let set = listeners.get(key);
+        if (!set) {
+          set = new Set();
+          listeners.set(key, set);
+        }
+        set.add(listener);
+        const unsubBacking = backing.onChange(key, listener);
+        return () => {
+          set.delete(listener);
+          unsubBacking?.();
+        };
+      },
+    };
+    const emitExternal = (key: string, value: unknown): void => {
+      for (const listener of listeners.get(key) ?? []) {
+        listener(undefined, value);
+      }
+    };
+
+    renderXPopup(controlledStore);
+    const effectsGroup = await screen.findByRole('group', { name: 'Live effects' });
+    const fullBtn = within(effectsGroup).getByRole('button', { name: 'Full' });
+    const calmBtn = within(effectsGroup).getByRole('button', { name: 'Calm' });
+    expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Start a deferred Calm write and emit a stale 'full' change before it resolves.
+    shouldDefer = true;
+    await userEvent.click(calmBtn);
+    expect(calmBtn.getAttribute('aria-pressed')).toBe('true');
+    await vi.waitFor(() => expect(pendingWrite).not.toBeNull());
+
+    act(() => {
+      emitExternal(THEME_LIBRARY_KEY, { version: 1, themes: [], effectsMode: 'full' });
+    });
+    expect(calmBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Finish the Calm write and confirm it settles cleanly in Calm.
+    act(() => {
+      pendingWrite?.resolve();
+      pendingWrite = null;
+    });
+    await vi.waitFor(async () => {
+      expect(readThemeLibraryState(await backing.get(THEME_LIBRARY_KEY)).effectsMode).toBe('calm');
+    });
+    expect(calmBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // A rejected Full write rolls aria-pressed back to the persisted Calm state.
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await userEvent.click(fullBtn);
+      expect(fullBtn.getAttribute('aria-pressed')).toBe('true');
+      await vi.waitFor(() => expect(pendingWrite).not.toBeNull());
+      act(() => {
+        pendingWrite?.reject(new Error('quota exceeded'));
+        pendingWrite = null;
+      });
+      await vi.waitFor(() => expect(calmBtn.getAttribute('aria-pressed')).toBe('true'));
+      expect(fullBtn.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

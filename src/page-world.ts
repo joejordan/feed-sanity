@@ -11,6 +11,8 @@ import { startRedditPageWorld } from './sites/reddit/page-world';
 import { isRedditHost } from './sites/reddit/urls';
 import { startXPageWorld } from './sites/x/page-world';
 import { isXHost } from './sites/x/urls';
+import { startYouTubePageWorld } from './sites/youtube/page-world';
+import { isYouTubeHost } from './sites/youtube/urls';
 
 export function startPageWorld(): void {
   if (typeof location === 'undefined') {
@@ -23,6 +25,8 @@ export function startPageWorld(): void {
     startInstagramPageWorld();
   } else if (isXHost(hostname)) {
     startXPageWorld();
+  } else if (isYouTubeHost(hostname)) {
+    startYouTubePageWorld();
   } else if (isRedditHost(hostname)) {
     startRedditPageWorld();
   }

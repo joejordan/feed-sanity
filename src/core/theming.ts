@@ -6,7 +6,13 @@
 // Shadow Roots (`:host`), same-origin iframes, and Feed Sanity's own Shadow DOM
 // UI. Strictly Trusted Types safe (`style.textContent`) and 100% reversible.
 
-export type { LiveTheme, LiveThemeMeta, ThemeEffectsConfig } from './theme-effects/model';
+export type {
+  EffectsMode,
+  EffectsModeOptionMeta,
+  LiveTheme,
+  LiveThemeMeta,
+  ThemeEffectsConfig,
+} from './theme-effects/model';
 export type {
   CustomSceneSpec,
   CustomShaderParamSpec,
@@ -39,10 +45,17 @@ export type {
   ThemeUrlValidationResult,
 } from './theming/url-import';
 export {
+  applyEffectsMode,
+  CALM_MOTION_SPEED_SCALE,
+  DEFAULT_EFFECTS_MODE,
   DEFAULT_THEME_EFFECTS,
+  EFFECTS_MODE_OPTIONS,
+  EFFECTS_MODES,
   getActiveBackdropParamSpecs,
+  getEffectsModeMeta,
   hasActiveEffects,
   readThemeEffectsConfig,
+  scaleCalmSpeed,
 } from './theme-effects/model';
 export {
   MAX_CUSTOM_SHADER_BYTES,

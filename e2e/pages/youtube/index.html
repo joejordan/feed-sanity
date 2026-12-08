@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en" dark color-version="v2_0" style="font-size: 62.5%; font-family: Roboto, Arial, sans-serif;">
+  <head>
+    <meta charset="utf-8" />
+    <title>YouTube</title>
+    <style>
+      [color-version="v2_0"][dark],
+      html[color-version="v2_0"][dark] {
+        --yt-sys-color-baseline--base-background: #0f0f0f;
+        --yt-sys-color-baseline--raised-background: #212121;
+        --yt-sys-color-baseline--text-primary: #f1f1f1;
+        --yt-sys-color-baseline--text-secondary: #aaa;
+        --yt-sys-color-baseline--outline: rgba(255, 255, 255, 0.2);
+      }
+      :root {
+        --tffc2fd3a644f6275: #f1f1f1;
+        --t7f9b7e1603e20b94: #ffffff;
+        --t3e41d7b17b187f69: #0f0f0f;
+        --t7f4f2c6d54836ce0: rgba(255, 255, 255, 0.1);
+      }
+      :root:root {
+        --tf3fc855af2285f5f: rgba(255, 255, 255, 0.2);
+        --t1122334455667788: rgba(255, 255, 255, 0.2);
+      }
+      [dark] {
+        --tffc2fd3a644f6275: #f1f1f1;
+        --t7f9b7e1603e20b94: #ffffff;
+        --t3e41d7b17b187f69: #0f0f0f;
+        --t7f4f2c6d54836ce0: rgba(255, 255, 255, 0.1);
+        --tf3fc855af2285f5f: rgba(255, 255, 255, 0.2);
+        --t1122334455667788: rgba(255, 255, 255, 0.2);
+      }
+      [light] {
+        --tffc2fd3a644f6275: #0f0f0f;
+        --t7f9b7e1603e20b94: #000000;
+        --t3e41d7b17b187f69: #ffffff;
+        --t7f4f2c6d54836ce0: rgba(0, 0, 0, 0.05);
+        --tf3fc855af2285f5f: rgba(0, 0, 0, 0.1);
+        --t1122334455667788: rgba(0, 0, 0, 0.1);
+      }
+      html {
+        --ytd-toolbar-height: 56px;
+      }
+      html,
+      body,
+      ytd-app {
+        margin: 0;
+        background: var(--yt-sys-color-baseline--base-background);
+        color: var(--yt-sys-color-baseline--text-primary);
+      }
+      #masthead-container.ytd-app {
+        position: fixed;
+        top: 0;
+        width: 100%;
+      }
+      ytd-masthead {
+        display: block;
+      }
+      #background.ytd-masthead {
+        position: absolute;
+        top: 0;
+        height: 56px;
+        width: 100%;
+        z-index: -1;
+        background: var(--t3e41d7b17b187f69);
+      }
+      yt-icon.ytd-logo {
+        color: var(--t7f9b7e1603e20b94);
+      }
+      ytd-page-manager {
+        display: block;
+        margin-top: var(--ytd-toolbar-height);
+      }
+      tp-yt-app-toolbar.ytd-tabbed-page-header {
+        background-color: var(--t3e41d7b17b187f69);
+      }
+      .ytd-tabbed-page-header-divider {
+        border-bottom: 1px solid var(--t1122334455667788);
+      }
+      .ytLockupMetadataViewModelTitle {
+        color: var(--tffc2fd3a644f6275);
+      }
+      .ytSpecButtonShapeNextTonal {
+        background-color: var(--t7f4f2c6d54836ce0);
+        border: 1px solid var(--tf3fc855af2285f5f);
+        border-radius: 9999px;
+      }
+      yt-searchbox {
+        display: flex;
+        padding: 0 4px;
+        height: 48px;
+      }
+      .ytSearchboxComponentInputWrapper,
+      .ytSearchboxComponentInputContainer {
+        display: flex;
+        width: 100%;
+        height: 100%;
+      }
+      .ytSearchboxComponentInputBox {
+        display: flex;
+        flex: 1 1 0%;
+        align-items: center;
+        border: 1px solid var(--yt-sys-color-baseline--outline);
+        border-radius: 40px;
+        padding: 0 4px 0 16px;
+        background: transparent;
+      }
+      .ytSearchboxComponentInput {
+        width: 100%;
+        border: none;
+        outline: none;
+        box-shadow: none;
+        background: transparent;
+        resize: none;
+      }
+      ytd-rich-grid-renderer #contents {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding: 16px;
+      }
+      ytd-rich-item-renderer {
+        display: block;
+        width: 300px;
+        padding: 12px;
+        background: var(--yt-sys-color-baseline--raised-background);
+      }
+    </style>
+  </head>
+  <body>
+    <ytd-app>
+      <div id="masthead-container" class="ytd-app">
+        <ytd-masthead>
+          <div id="background" class="ytd-masthead"></div>
+          <ytd-topbar-logo-renderer>
+            <ytd-logo><yt-icon id="logo-icon" class="ytd-logo">YouTube</yt-icon></ytd-logo>
+          </ytd-topbar-logo-renderer>
+          <yt-searchbox role="search" class="ytSearchboxComponentHost ytSearchboxComponentHostUnified">
+            <div class="ytSearchboxComponentInputWrapper">
+              <div class="ytSearchboxComponentInputContainer ytSearchboxComponentInputContainerUnified">
+                <div class="ytSearchboxComponentInputBox ytSearchboxComponentInputBoxUnified">
+                  <form class="ytSearchboxComponentSearchForm">
+                    <textarea
+                      class="ytSearchboxComponentInput ytSearchboxComponentInputTextArea"
+                      aria-label="Search"
+                      placeholder="Search or ask a question"
+                    ></textarea>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </yt-searchbox>
+          <button id="yt-create-btn" class="ytSpecButtonShapeNextTonal">+ Create</button>
+        </ytd-masthead>
+      </div>
+      <ytd-mini-guide-renderer>
+        <ytd-mini-guide-entry-renderer id="nav-shorts">
+          <a href="/shorts/" title="Shorts">Shorts</a>
+        </ytd-mini-guide-entry-renderer>
+      </ytd-mini-guide-renderer>
+      <ytd-page-manager>
+        <ytd-browse page-subtype="home">
+          <ytd-tabbed-page-header remove-background-color>
+            <tp-yt-app-header class="ytd-tabbed-page-header" shadow>
+              <tp-yt-app-toolbar class="ytd-tabbed-page-header ytd-tabbed-page-header-divider">Home Videos Live</tp-yt-app-toolbar>
+            </tp-yt-app-header>
+          </ytd-tabbed-page-header>
+          <ytd-rich-grid-renderer>
+            <div id="header">
+              <ytd-feed-filter-chip-bar-renderer id="home-chips">
+                <yt-chip-cloud-chip-renderer>All</yt-chip-cloud-chip-renderer>
+              </ytd-feed-filter-chip-bar-renderer>
+            </div>
+            <div id="contents">
+              <ytd-rich-item-renderer id="card-organic">
+                <yt-lockup-view-model id="lockup-organic">
+                  <div class="ytLockupViewModelHost">
+                    <yt-touch-feedback-shape id="lockup-touch-shape" style="margin: -12px;">
+                      <div id="lockup-hover-halo" class="ytSpecTouchFeedbackShapeHoverEffect" style="background: rgba(201, 80, 69, 0.17);"></div>
+                    </yt-touch-feedback-shape>
+                    <yt-thumbnail-view-model id="thumb-organic"></yt-thumbnail-view-model>
+                    <a class="ytLockupMetadataViewModelTitle" href="/watch?v=org12345678"><h3>Clean Architecture Deep Dive</h3></a>
+                    <yt-content-metadata-view-model>
+                      <div class="yt-content-metadata-view-model__metadata-row">Engineering Channel</div>
+                    </yt-content-metadata-view-model>
+                    <button id="card-menu-btn">
+                      <yt-touch-feedback-shape>
+                        <div id="card-menu-halo" class="ytSpecTouchFeedbackShapeHoverEffect"></div>
+                      </yt-touch-feedback-shape>
+                    </button>
+                  </div>
+                </yt-lockup-view-model>
+              </ytd-rich-item-renderer>
+
+              <ytd-rich-item-renderer id="card-ad">
+                <ytd-ad-slot-renderer>
+                  <ytd-in-feed-ad-layout-renderer>
+                    <yt-lockup-view-model></yt-lockup-view-model>
+                    <ad-badge-view-model>Sponsored</ad-badge-view-model>
+                  </ytd-in-feed-ad-layout-renderer>
+                </ytd-ad-slot-renderer>
+              </ytd-rich-item-renderer>
+
+              <ytd-rich-item-renderer id="card-mix">
+                <yt-lockup-view-model id="lockup-mix">
+                  <a href="/watch?v=mix12345678&list=RDmix12345678"><h3>Mix - Focus Beats</h3></a>
+                </yt-lockup-view-model>
+              </ytd-rich-item-renderer>
+
+              <ytd-rich-item-renderer id="card-watched">
+                <yt-lockup-view-model id="lockup-watched">
+                  <a href="/watch?v=wat12345678"><h3>Already Watched Talk</h3></a>
+                  <yt-thumbnail-overlay-progress-bar-view-model></yt-thumbnail-overlay-progress-bar-view-model>
+                </yt-lockup-view-model>
+              </ytd-rich-item-renderer>
+
+              <ytd-rich-section-renderer id="shorts-shelf-section">
+                <div id="content">
+                  <ytd-rich-shelf-renderer is-shorts>
+                    <ytm-shorts-lockup-view-model-v2>Short Clip</ytm-shorts-lockup-view-model-v2>
+                  </ytd-rich-shelf-renderer>
+                </div>
+              </ytd-rich-section-renderer>
+              <ytd-rich-shelf-renderer id="featured-shelf">
+                <div id="dismissible" class="style-scope ytd-rich-shelf-renderer">
+                  <div id="shelf-show-more" class="button-container style-scope ytd-rich-shelf-renderer">
+                    <button>Show more</button>
+                  </div>
+                </div>
+              </ytd-rich-shelf-renderer>
+            </div>
+          </ytd-rich-grid-renderer>
+        </ytd-browse>
+
+        <ytd-watch-flexy video-id="org12345678" is-dark-theme>
+          <div id="cinematics" class="style-scope ytd-watch-flexy">
+            <canvas width="110" height="75"></canvas>
+          </div>
+          <div id="movie_player" class="html5-video-player">
+            <video class="video-stream html5-main-video" src="/clip.webm" width="640" height="360"></video>
+          </div>
+          <ytd-watch-metadata
+            style="--yt-saturated-base-background: rgba(2,10,29,1); --yt-saturated-raised-background: rgba(8,23,56,1); --yt-saturated-text-primary: rgba(223,232,251,1);"
+          >
+            <like-button-view-model>
+              <button class="ytSpecButtonShapeNextTonal" style="color: var(--tffc2fd3a644f6275);">
+                <lottie-component>
+                  <svg viewBox="0 0 24 24" width="24" height="24">
+                    <path id="yt-like-lottie-path" stroke="rgb(255,255,255)" fill="none" d="M2 10h20" />
+                  </svg>
+                </lottie-component>
+              </button>
+            </like-button-view-model>
+            <div id="flexible-item-buttons">
+              <yt-button-view-model id="btn-ask"><button aria-label="Ask">Ask</button></yt-button-view-model>
+              <yt-button-view-model id="btn-save"><button aria-label="Save to playlist">Save</button></yt-button-view-model>
+            </div>
+            <div id="description" class="style-scope ytd-watch-metadata">Video description</div>
+          </ytd-watch-metadata>
+          <div id="related">
+            <yt-lockup-view-model id="watch-related-organic">
+              <a class="ytLockupMetadataViewModelTitle" href="/watch?v=rel12345678"><h3>Next Recommended Video</h3></a>
+            </yt-lockup-view-model>
+          </div>
+          <ytd-comments id="comments">
+            <div id="comment-body">Helpful video comments</div>
+          </ytd-comments>
+          <ytd-live-chat-frame id="chat">
+            <iframe id="chatframe" title="Live Chat" src="/live_chat.html"></iframe>
+          </ytd-live-chat-frame>
+        </ytd-watch-flexy>
+      </ytd-page-manager>
+      <div id="video-preview">
+        <ytd-video-preview-loader>
+          <div style="position: absolute;">
+            <ytd-video-preview id="inline-preview" class="ytdVideoPreviewHost" style="position: relative; display: block; width: 300px; height: 168px;">
+              <div class="ytdVideoPreviewMediaContainer" style="transform: translateZ(0px); width: 100%; height: 100%; border-radius: 12px;"></div>
+            </ytd-video-preview>
+          </div>
+        </ytd-video-preview-loader>
+      </div>
+    </ytd-app>
+    <script>
+      // Attach modern YouTube Signal ViewModel getters (`componentProps.data()`) on organic & Mix cards.
+      const orgLockup = document.querySelector('#lockup-organic');
+      orgLockup.data = Symbol('sentinel');
+      orgLockup.componentProps = {
+        data: () => ({
+          contentId: 'org12345678',
+          contentType: 'LOCKUP_CONTENT_TYPE_VIDEO',
+          metadata: {
+            lockupMetadataViewModel: {
+              title: { content: 'Clean Architecture Deep Dive' },
+              metadata: {
+                contentMetadataViewModel: {
+                  metadataRows: [{ metadataParts: [{ text: { content: 'Engineering Channel' } }] }],
+                },
+              },
+            },
+          },
+        }),
+      };
+      const mixLockup = document.querySelector('#lockup-mix');
+      mixLockup.data = Symbol('sentinel');
+      mixLockup.componentProps = {
+        data: () => ({
+          contentId: 'RDmix12345678',
+          contentType: 'LOCKUP_CONTENT_TYPE_PLAYLIST',
+          metadata: {
+            lockupMetadataViewModel: {
+              title: { content: 'Mix - Focus Beats' },
+            },
+          },
+        }),
+      };
+    </script>
+  </body>
+</html>

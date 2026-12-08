@@ -6,6 +6,7 @@ import type {
   AgeCondition,
   Condition,
   ElementCondition,
+  NumberCondition,
   TextCondition,
   TextTest,
   WeekdayCondition,
@@ -23,6 +24,7 @@ import {
   ELEMENT_TEST_OPTION,
   findTargetOption,
   findTestOption,
+  NUMBER_TEST_OPTIONS,
   TEXT_TEST_OPTIONS,
   targetValueOf,
 } from './schema';
@@ -59,6 +61,11 @@ export function conditionForTarget(
   value: string,
 ): Condition {
   const kind = target?.kind ?? 'text';
+  if (kind === 'number') {
+    return condition.kind === 'number'
+      ? { ...condition, part: value }
+      : conditionOfKind('number', value);
+  }
   if (kind !== 'text') {
     return condition.kind === kind ? condition : conditionOfKind(kind);
   }
@@ -265,6 +272,51 @@ function WeekdayFields({
   );
 }
 
+function NumberFields({
+  condition,
+  onChange,
+}: {
+  readonly condition: NumberCondition;
+  readonly onChange: (next: Condition) => void;
+}) {
+  return (
+    <div className="fr-age-row">
+      <select
+        className="field"
+        aria-label="Comparison"
+        value={condition.test}
+        onChange={(event) => {
+          const test = NUMBER_TEST_OPTIONS.find(
+            (option) => option.value === event.target.value,
+          )?.value;
+          if (test) {
+            onChange({ ...condition, test });
+          }
+        }}
+      >
+        {NUMBER_TEST_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <input
+        className="field fr-age-num"
+        type="number"
+        step="any"
+        aria-label="Number value"
+        value={String(condition.value)}
+        onChange={(event) => {
+          const value = event.target.valueAsNumber;
+          if (Number.isFinite(value)) {
+            onChange({ ...condition, value });
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 function AgeFields({
   condition,
   onChange,
@@ -355,18 +407,22 @@ export function ConditionCard({
     />
   );
 
-  if (condition.kind === 'weekday' || condition.kind === 'age') {
+  if (condition.kind === 'weekday' || condition.kind === 'age' || condition.kind === 'number') {
+    let body;
+    if (condition.kind === 'weekday') {
+      body = <WeekdayFields condition={condition} onChange={onChange} />;
+    } else if (condition.kind === 'number') {
+      body = <NumberFields condition={condition} onChange={onChange} />;
+    } else {
+      body = <AgeFields condition={condition} onChange={onChange} />;
+    }
     return (
       <div className="fr-block-card" data-kind={condition.kind}>
         <div className="fr-cond-top fr-cond-top--single">
           {partSelect}
           <RemoveButton noun="condition" index={index} onRemove={onRemove} />
         </div>
-        {condition.kind === 'weekday' ? (
-          <WeekdayFields condition={condition} onChange={onChange} />
-        ) : (
-          <AgeFields condition={condition} onChange={onChange} />
-        )}
+        {body}
         {errorNote}
       </div>
     );

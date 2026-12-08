@@ -50,6 +50,8 @@ const isWatched = (node: Node): node is Element =>
 export interface TreeChanges {
   added?: (element: Element) => void;
   removed?: (element: Element) => void;
+  /** An element whose child list changed (including Text-node additions/removals), deduplicated per batch. */
+  mutated?: (parent: Element) => void;
 }
 
 /**
@@ -195,6 +197,15 @@ interface Subscriber {
   deliver: (batch: Batch) => void;
 }
 
+function hasNonOwnAddedNode(nodes: NodeList): boolean {
+  for (const node of nodes) {
+    if (!isElement(node) || !node.hasAttribute(OWN_ATTR)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Hands each added and removed subtree to `TreeChanges`, in the order the mutations happened. */
 class TreeSubscriber implements Subscriber {
   active = false;
@@ -207,7 +218,8 @@ class TreeSubscriber implements Subscriber {
   }
 
   deliver({ childList }: Batch): void {
-    const { added, removed } = this.#changes;
+    const { added, removed, mutated } = this.#changes;
+    let mutatedParents: Set<Element> | undefined;
     for (const record of childList) {
       if (added && record.addedNodes.length > 0) {
         for (const node of record.addedNodes) {
@@ -225,6 +237,24 @@ class TreeSubscriber implements Subscriber {
           ) {
             callSafely(this.#log, removed, node);
           }
+        }
+      }
+      if (
+        mutated &&
+        isWatched(record.target) &&
+        !mutatedParents?.has(record.target) &&
+        record.target.isConnected &&
+        !record.target.hasAttribute(OWN_ATTR) &&
+        (record.removedNodes.length > 0 || hasNonOwnAddedNode(record.addedNodes))
+      ) {
+        mutatedParents ??= new Set();
+        mutatedParents.add(record.target);
+      }
+    }
+    if (mutated && mutatedParents) {
+      for (const parent of mutatedParents) {
+        if (this.active && parent.isConnected) {
+          callSafely(this.#log, mutated, parent);
         }
       }
     }

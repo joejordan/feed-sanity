@@ -75,6 +75,13 @@ function createFeedPostSource(
           }
           return;
         }
+        if (prev && prev.element !== status.element) {
+          activePosts.delete(status.statusElement);
+          removeListener?.(prev);
+          activePosts.set(status.statusElement, status);
+          addListener?.(status);
+          return;
+        }
         activePosts.set(status.statusElement, status);
         if (prev) {
           listener(status);

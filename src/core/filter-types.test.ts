@@ -152,6 +152,23 @@ describe('readFilters', () => {
     const filter = newFilter({ name: 'Round', stopAfter: true });
     expect(readFilters([filter])).toEqual([filter]);
   });
+
+  it('reads valid numeric conditions and preserves unknown numeric operators as unknown', () => {
+    const parsed = readFilters([
+      {
+        id: 'n1',
+        conditions: [
+          { kind: 'number', part: 'points', test: 'gte', value: 100 },
+          { kind: 'number', part: 'comments', test: 'approx', value: 5 },
+        ],
+        actions: [{ kind: 'hide' }],
+      },
+    ]);
+    expect(parsed[0]?.conditions).toEqual([
+      { kind: 'number', part: 'points', test: 'gte', value: 100 },
+      { kind: 'unknown', original: { kind: 'number', part: 'comments', test: 'approx', value: 5 } },
+    ]);
+  });
 });
 
 describe('savedFilters', () => {

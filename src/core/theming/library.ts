@@ -4,11 +4,13 @@
 // contention (each site tracks its own applied global revision locally).
 
 import type { Store } from '../storage';
+import type { EffectsMode } from '../theme-effects/model';
 import type { ThemeDocumentFilterOptions } from './config';
 import type { ThemeDocumentV1 } from './document';
 import { Listeners } from '../listeners';
 import { createLogger } from '../log';
 import { isRecord, watchStoreKey } from '../storage';
+import { DEFAULT_EFFECTS_MODE } from '../theme-effects/model';
 import { applyThemeDocument } from './config';
 import { cleanDocumentText, parseThemeDocument, slugifyThemeId } from './document';
 
@@ -46,6 +48,8 @@ export interface ThemeLibraryState {
   readonly hoverPreview?: boolean;
   /** Preferred layout for the My Themes library (`'cards'` default or `'list'`). */
   readonly libraryView?: ThemeLibraryViewMode;
+  /** Preferred Live Theme effects intensity (`'full'` default, or `'calm'` for no click effects and lower motion). */
+  readonly effectsMode?: EffectsMode;
 }
 
 export interface SaveLibraryThemeOptions extends ThemeDocumentFilterOptions {
@@ -63,6 +67,8 @@ export interface ThemeLibraryClient {
   readonly setHoverPreview: (enabled: boolean) => Promise<void>;
   readonly getLibraryView: () => ThemeLibraryViewMode;
   readonly setLibraryView: (mode: ThemeLibraryViewMode) => Promise<void>;
+  readonly getEffectsMode: () => EffectsMode;
+  readonly setEffectsMode: (mode: EffectsMode) => Promise<void>;
   readonly saveTheme: (
     doc: ThemeDocumentV1,
     options?: SaveLibraryThemeOptions,
@@ -156,6 +162,7 @@ export function readThemeLibraryState(raw: unknown): ThemeLibraryState {
     ...(globalTheme ? { globalTheme } : {}),
     ...(raw.hoverPreview === true ? { hoverPreview: true } : {}),
     ...(raw.libraryView === 'list' ? { libraryView: 'list' } : {}),
+    ...(raw.effectsMode === 'calm' ? { effectsMode: 'calm' } : {}),
   };
 }
 
@@ -212,6 +219,13 @@ export function createThemeLibrary(store: Store): ThemeLibraryClient {
   const listeners = new Listeners<[ThemeLibraryState]>(log);
 
   const apply = (next: ThemeLibraryState): void => {
+    if (disposed) {
+      // Still hydrate internal state so any mutation queued before dispose()
+      // merges against persisted data rather than EMPTY_THEME_LIBRARY.
+      state = next;
+      lastJson = undefined;
+      return;
+    }
     if (state === next) {
       return;
     }
@@ -227,9 +241,7 @@ export function createThemeLibrary(store: Store): ThemeLibraryClient {
   const ready = store
     .get(THEME_LIBRARY_KEY)
     .then((raw) => {
-      if (!disposed) {
-        apply(readThemeLibraryState(raw));
-      }
+      apply(readThemeLibraryState(raw));
     })
     .catch((error: unknown) => {
       unread = true;
@@ -268,9 +280,7 @@ export function createThemeLibrary(store: Store): ThemeLibraryClient {
         } finally {
           pendingSaves--;
         }
-        if (!disposed) {
-          apply(next);
-        }
+        apply(next);
       }
       return result;
     });
@@ -281,7 +291,7 @@ export function createThemeLibrary(store: Store): ThemeLibraryClient {
     return run;
   };
 
-  const setOptionalPreference = <K extends 'hoverPreview' | 'libraryView'>(
+  const setOptionalPreference = <K extends 'hoverPreview' | 'libraryView' | 'effectsMode'>(
     key: K,
     nextValue: ThemeLibraryState[K] | undefined,
   ): Promise<void> =>
@@ -305,6 +315,9 @@ export function createThemeLibrary(store: Store): ThemeLibraryClient {
     getLibraryView: () => (state.libraryView === 'list' ? 'list' : 'cards'),
     setLibraryView: (mode) =>
       setOptionalPreference('libraryView', mode === 'list' ? 'list' : undefined),
+    getEffectsMode: () => (state.effectsMode === 'calm' ? 'calm' : DEFAULT_EFFECTS_MODE),
+    setEffectsMode: (mode) =>
+      setOptionalPreference('effectsMode', mode === 'calm' ? 'calm' : undefined),
     saveTheme(doc, options = {}) {
       return enqueueMutation((current) => {
         const normalized = prepareLibraryDocument(doc, options);

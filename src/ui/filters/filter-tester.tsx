@@ -10,10 +10,14 @@ export interface FilterTesterProps {
   schema: FilterSchema;
 }
 
-/** The parts the tester asks samples for: every part a text condition tests. */
+/** The parts the tester asks samples for: every part a text or numeric condition tests. */
 function testedParts(filter: Filter, sampleKeys: readonly string[]): string[] {
   const names = new Set<string>();
   for (const condition of filter.conditions) {
+    if (condition.kind === 'number') {
+      names.add(condition.part);
+      continue;
+    }
     if (condition.kind !== 'text') {
       continue;
     }

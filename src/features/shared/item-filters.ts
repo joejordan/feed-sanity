@@ -2,12 +2,13 @@
 // (social feed posts) and `thread-filters.ts` (email/inbox thread rows).
 
 import type { DomEnvironment } from '../../core/dom-env';
-import type { FilterFields } from '../../core/filter-engine';
+import type { FilterContext, FilterFields } from '../../core/filter-engine';
 import type { Filter } from '../../core/filter-types';
 import type { HiddenCategory } from '../../core/nerd-stats';
 import type { FeatureData } from '../../core/saved';
 import type { Scope } from '../../core/scope';
-import type { AppliedFilterState } from './apply-filter-outcome';
+import type { HideMode } from '../../core/surface';
+import type { AppliedFilterState, ApplyFilterOutcomeOptions } from './apply-filter-outcome';
 import { EMPTY_OUTCOME, runFilters } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
@@ -55,8 +56,12 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem> {
   readonly onHide?: (element: HTMLElement) => void;
   /** Optional hidden-item classifier for Stats for Nerds (`'ad' | 'suggested' | 'custom' | 'other'`). */
   readonly classifyHidden?: (item: Item) => HiddenCategory;
+  /** Optional site-specific condition hook (e.g. `age` conditions from item timestamps). */
+  readonly testCondition?: (item: Item) => FilterContext['testCondition'];
   /** Optional zero-flash pre-paint concealment config. */
   readonly conceal?: ConcealConfig;
+  /** Hiding strategy (`'collapse'` leaves a 1 px wrapper for virtualized lists). */
+  readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
 }
 
 /**
@@ -77,7 +82,9 @@ export function createItemFilterController<Item extends FilterableItem>({
   fallbackFields,
   onHide,
   classifyHidden,
+  testCondition: getTestCondition,
   conceal,
+  hideMode = 'none',
 }: ItemFilterControllerConfig<Item>): { readonly sync: () => void } {
   const customSaved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
@@ -139,6 +146,11 @@ export function createItemFilterController<Item extends FilterableItem>({
       applied.delete(element);
     };
 
+    const applyOptions: ApplyFilterOutcomeOptions = {
+      ...(onHide ? { onHide } : {}),
+      hideMode,
+    };
+
     const evaluateOne = (item: Item): void => {
       // Dispose prior DOM mutations (such as `replace` text redactions) before
       // re-evaluating rules so text-matching filters stay idempotent.
@@ -147,10 +159,12 @@ export function createItemFilterController<Item extends FilterableItem>({
       let outcome = EMPTY_OUTCOME;
       if (customFilters.length > 0) {
         const matchedFilters: Filter[] = [];
+        const itemTestCondition = getTestCondition?.(item);
         outcome = runFilters(customFilters, {
           fields: item.readFields ? item.readFields() : fallbackFields(item),
           element: item.element,
           itemNoun,
+          ...(itemTestCondition ? { testCondition: itemTestCondition } : {}),
           onFilterMatch: (filter) => matchedFilters.push(filter),
         });
         hitTracker.setItemMatches(item.element, matchedFilters);
@@ -165,7 +179,7 @@ export function createItemFilterController<Item extends FilterableItem>({
           markElement(subScope, item.element, conceal.checkedAttr, '1'),
         );
       }
-      const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, onHide);
+      const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, applyOptions);
       if (next?.hidden) {
         hiddenCount++;
         statsRecorder.recordHidden(

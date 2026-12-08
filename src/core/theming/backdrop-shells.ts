@@ -10,7 +10,7 @@ import {
   resolveOverlayScopes,
 } from '../theme-effects/surfaces';
 
-const SHELL_SYNC_DEBOUNCE_MS = 180;
+const SHELL_SYNC_DEBOUNCE_MS = 60;
 
 interface SelectorGroup {
   readonly basic: string;
@@ -87,6 +87,7 @@ export function createBackdropShellManager(
   doc: Document,
   surfaces: SurfaceSelectors | undefined,
   mediaPreserveSelectors?: readonly string[],
+  onMarked?: (added: readonly Element[]) => void,
 ): BackdropShellManager {
   // Always keep semantic overlay/dialog scopes and popup cards as hard traversal boundaries
   // so modal centering frames and floating menus are never marked `data-fs-shell`.
@@ -111,15 +112,16 @@ export function createBackdropShellManager(
     ...preservedBases,
   ]);
   const landmarkAnchorGroup = compileSelectorGroup(DEFAULT_SHELL_LANDMARKS);
-  const parentAnchorGroup = compileSelectorGroup([
+  // Declared `transparentShell` landmarks (e.g. `[role="feed"]`) also anchor ancestor
+  // traversal so opaque wrappers nested between `[role="main"]` and the feed shell (such as
+  // per-group/page wash containers) become transparent even when no feed card selectors match.
+  const parentAnchors = [
     ...contentSurfaces,
+    ...(surfaces?.transparentShell ?? []),
     ...(surfaces?.shellAnchors ?? []),
-  ]);
-  const allAnchorGroup = compileSelectorGroup([
-    ...DEFAULT_SHELL_LANDMARKS,
-    ...contentSurfaces,
-    ...(surfaces?.shellAnchors ?? []),
-  ]);
+  ];
+  const parentAnchorGroup = compileSelectorGroup(parentAnchors);
+  const allAnchorGroup = compileSelectorGroup([...DEFAULT_SHELL_LANDMARKS, ...parentAnchors]);
 
   // Popups (hard traversal boundaries), preserved media theaters, and leaf cards cannot wrap new outer shell ancestors.
   const containedSurfaceSelector = compileSelectorGroup([
@@ -205,11 +207,19 @@ export function createBackdropShellManager(
         markedShells.delete(prev);
       }
     }
+    let added: Element[] | undefined;
     for (const el of nextMarked) {
       if (!markedShells.has(el)) {
         el.setAttribute(SHELL_ATTR, '');
         markedShells.add(el);
+        if (onMarked) {
+          added ??= [];
+          added.push(el);
+        }
       }
+    }
+    if (added) {
+      onMarked?.(added);
     }
   };
 

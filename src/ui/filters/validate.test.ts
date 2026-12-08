@@ -3,6 +3,7 @@ import type { TextCondition } from '../../core/filter-types';
 import { newAction, newCondition, newFilter } from '../../core/filter-types';
 import { FACEBOOK_FILTER_SCHEMA } from '../../features/post-filters/schema';
 import { GMAIL_FILTER_SCHEMA } from '../../sites/gmail/filter-schema';
+import { HACKERNEWS_FILTER_SCHEMA } from '../../sites/hackernews/filter-schema';
 import { sampleFields, testFilterAgainstSample } from './tester';
 import {
   filtersProblem,
@@ -106,5 +107,32 @@ describe('tester', () => {
     expect(
       testFilterAgainstSample({ ...filter, join: 'any' }, { subject: 'invoice' }).matched,
     ).toBe(true);
+  });
+
+  it('validates and tests numeric conditions against sample fields', () => {
+    expect(
+      validateCondition({ kind: 'number', part: 'points', test: 'gte', value: 50 }),
+    ).toBeNull();
+    expect(
+      validateCondition({ kind: 'number', part: 'points', test: 'gte', value: Number.NaN }),
+    ).toBe('Enter a valid number.');
+
+    const numericFilter = newFilter({
+      join: 'all',
+      conditions: [
+        { kind: 'number', part: 'points', test: 'gte', value: 100 },
+        { kind: 'number', part: 'comments', test: 'lt', value: 100 },
+      ],
+    });
+    const report = testFilterAgainstSample(
+      numericFilter,
+      HACKERNEWS_FILTER_SCHEMA.sampleItem ?? {},
+      HACKERNEWS_FILTER_SCHEMA,
+    );
+    expect(report.matched).toBe(true);
+    expect(report.conditions.map((c) => [c.matched, c.caught])).toEqual([
+      [true, '184'],
+      [true, '62'],
+    ]);
   });
 });

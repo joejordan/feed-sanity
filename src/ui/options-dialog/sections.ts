@@ -51,6 +51,24 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
     icon: 'sliders',
     subtitle: 'Strip away side rails, app promos, and sidebar widgets.',
   },
+  'Navigation & Clutter': {
+    group: 'site',
+    order: 20,
+    icon: 'sliders',
+    subtitle: 'Default to Subscriptions and clear out Shorts, AI Ask, and page distractions.',
+  },
+  'Navigation & Layout': {
+    group: 'site',
+    order: 20,
+    icon: 'sliders',
+    subtitle: 'Set your default front page, keyboard shortcuts, layout width, and hidden clutter.',
+  },
+  'Comments': {
+    group: 'site',
+    order: 25,
+    icon: 'sliders',
+    subtitle: 'Filter spam, image or emoji replies, highlight OP, and tune comment reading.',
+  },
   'Workspace': {
     group: 'site',
     order: 20,
@@ -92,6 +110,12 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
     order: 34,
     icon: 'play',
     subtitle: 'Keep Stories playing smoothly while you browse.',
+  },
+  'Live Chat': {
+    group: 'site',
+    order: 35,
+    icon: 'sliders',
+    subtitle: 'Filter noisy messages, paid tickers, and reactions in Live Chat.',
   },
   'Appearance': {
     group: 'site',
@@ -141,7 +165,9 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
 const SITE_MEDIA_SUBTITLES: Readonly<Record<string, string>> = {
   facebook: 'Video scrubbers, click-to-pause, one-click saves, and Story playback.',
   x: 'Video scrubbers, click-to-pause, and custom playback speeds.',
+  youtube: 'Ad auto-mute, default playback speed & quality, Theater mode, and optional scrubber.',
   instagram: 'Video scrubbers, click-to-pause, and one-click video saves.',
+  truthsocial: 'Video scrubbers, click-to-pause, one-click MP4 saves, and stop autoplay.',
 };
 
 export function getSectionMeta(section: string, siteId?: string): SectionMeta {

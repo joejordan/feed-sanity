@@ -20,6 +20,7 @@ import {
   encodeShaderParam,
 } from '../src/core/theme-effects/renderers/custom-shader';
 import { SHORELINE_FRAGMENT } from '../src/core/theme-effects/renderers/shoreline';
+import { CLOSE_FLAKES, FROST_CORNERS } from '../src/core/theme-effects/renderers/snowy-lane';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const USERSCRIPT = path.join(ROOT, '.output', 'userscript', 'feed-sanity.user.js');
@@ -338,6 +339,69 @@ async function routeAudit(route: Route): Promise<void> {
     return;
   }
   await route.abort('blockedbyclient');
+}
+
+const FOREGROUND_SELECTOR = '[data-feed-sanity="theme-foreground"]';
+/**
+ * Runs in the page. Counts strongly coloured pixels in a canvas: every row, or only the
+ * bottom `rows` when that is above zero. `shadowHost` names the element whose shadow root
+ * holds the canvas, or is `null` for a canvas in the page itself.
+ */
+function countVividPixels(target: {
+  shadowHost: string | null;
+  canvas: string;
+  rows: number;
+  minSpread: number;
+  minAlpha: number;
+}): number {
+  const root = target.shadowHost ? document.querySelector(target.shadowHost)?.shadowRoot : document;
+  const canvas = root?.querySelector<HTMLCanvasElement>(target.canvas);
+  const g = canvas?.getContext('2d');
+  if (!canvas || !g) {
+    return 0;
+  }
+  const rows = target.rows > 0 ? Math.min(target.rows, canvas.height) : canvas.height;
+  const { data } = g.getImageData(0, canvas.height - rows, canvas.width, rows);
+  let vivid = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const spread =
+      Math.max(data[i]!, data[i + 1]!, data[i + 2]!) -
+      Math.min(data[i]!, data[i + 1]!, data[i + 2]!);
+    if (data[i + 3]! >= target.minAlpha && spread > target.minSpread) {
+      vivid += 1;
+    }
+  }
+  return vivid;
+}
+
+/**
+ * Runs in the page. Presses `button` and reports the click effect it spawned, counted in the
+ * same task as the press so no particle can finish in between.
+ */
+function fireClickBurst(button: Element): {
+  particles: number;
+  firstBackground: string;
+  lastBackground: string;
+} {
+  const overlaySelector = '[data-feed-sanity="theme-click-fx"]';
+  document.querySelector(overlaySelector)?.shadowRoot?.replaceChildren();
+  button.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      button: 0,
+      clientX: 60,
+      clientY: 60,
+      bubbles: true,
+      composed: true,
+    }),
+  );
+  const particles = document.querySelector(overlaySelector)?.shadowRoot;
+  const background = (el: Element | null | undefined): string =>
+    (el as HTMLElement | null | undefined)?.style.backgroundImage ?? '';
+  return {
+    particles: particles?.childElementCount ?? 0,
+    firstBackground: background(particles?.firstElementChild),
+    lastBackground: background(particles?.lastElementChild),
+  };
 }
 
 test.describe('adaptive theme & layout-integrity audit E2E', () => {
@@ -1003,6 +1067,121 @@ test.describe('adaptive theme & layout-integrity audit E2E', () => {
           };
         });
         expect(seafoamBurst).toEqual({ particles: 9 });
+
+        // Christmas Eve: the Snowy Lane backdrop (always Canvas 2D) plus a decoration layer in
+        // front of the page that holds frost in the two bottom corners and the close snow.
+        const liveThemes = studioDialog.getByRole('group', { name: 'Live themes' });
+        const foreground = page.locator(FOREGROUND_SELECTOR);
+        const decorations = (): Promise<{ canvases: number; flakes: number; atTop: number }> =>
+          page.evaluate((selector) => {
+            const root = document.querySelector(selector)?.shadowRoot;
+            const canvases = [...(root?.querySelectorAll('canvas') ?? [])];
+            return {
+              canvases: canvases.length,
+              flakes: root?.querySelectorAll('span').length ?? 0,
+              // Nothing may be pinned along the top edge, where a page keeps its own controls.
+              atTop: canvases.filter((canvas) => canvas.getBoundingClientRect().top < 100).length,
+            };
+          }, FOREGROUND_SELECTOR);
+        // Reads how a finish dressed a popup: how many trim rows repeat along its top edge.
+        const popupTrim = (): Promise<{ rows: number; sweeps: number; blur: string }> =>
+          page.evaluate(() => {
+            const style = getComputedStyle(document.querySelector('#typeaheadDropdown-1')!);
+            return {
+              rows: style.backgroundRepeat.split('repeat-x').length - 1,
+              sweeps: style.backgroundImage.split('conic-gradient(').length - 1,
+              blur: style.backdropFilter,
+            };
+          });
+        await liveThemes.getByRole('button', { name: /Christmas Eve/i }).click();
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'snowy-lane');
+        await expect(backdrop.locator('canvas')).toHaveCount(1);
+        await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
+        await expect(foreground).toHaveCount(1);
+        await expect(foreground).toHaveCSS('pointer-events', 'none');
+        await expect
+          .poll(decorations)
+          .toEqual({ canvases: FROST_CORNERS, flakes: CLOSE_FLAKES, atTop: 0 });
+
+        // The street is really painted: lit windows and coloured bulbs put strongly coloured
+        // pixels across the lower part of the scene, where a bare night sky has none.
+        await expect
+          .poll(() =>
+            page.evaluate(countVividPixels, {
+              shadowHost: null,
+              canvas: '[data-feed-sanity="theme-backdrop"] canvas',
+              rows: 0,
+              minSpread: 120,
+              minAlpha: 200,
+            }),
+          )
+          .toBeGreaterThan(800);
+
+        // Nothing in the layer can be hit: the page under the frost still gets the pointer.
+        expect(
+          await page.evaluate(
+            (selector) =>
+              document.elementFromPoint(20, globalThis.innerHeight - 20)?.closest(selector) ?? null,
+            FOREGROUND_SELECTOR,
+          ),
+        ).toBeNull();
+
+        const lightPattern = studioDialog.getByRole('combobox', { name: 'Light pattern' });
+        await expect(lightPattern).toHaveValue('twinkle');
+        for (const pattern of ['chase', 'fade', 'steady', 'twinkle']) {
+          await lightPattern.selectOption(pattern);
+        }
+        await expect(
+          studioDialog.getByRole('checkbox', { name: 'Life on the street' }),
+        ).toBeChecked();
+        await studioDialog.getByRole('checkbox', { name: 'Frost on the glass' }).uncheck();
+        await expect.poll(decorations).toEqual({ canvases: 0, flakes: CLOSE_FLAKES, atTop: 0 });
+        // With the last decoration gone the layer leaves the page.
+        await studioDialog.getByRole('checkbox', { name: 'Snow in front of the page' }).uncheck();
+        await expect(foreground).toHaveCount(0);
+
+        // Snowcap piles a drift on the top edge of popups, with no blur: four kinds of lump and
+        // their undersides, and four icicles drawn as sweeps that taper to a point.
+        const snowcapButton = studioDialog.getByRole('button', { name: 'Snowcap', exact: true });
+        await expect(snowcapButton).toHaveAttribute('aria-pressed', 'true');
+        await expect.poll(popupTrim).toEqual({ rows: 12, sweeps: 4, blur: 'none' });
+
+        // A press shakes loose one puff of snow and seven flakes, each three crossed hairlines.
+        const snowBurst = await snowcapButton.evaluate(fireClickBurst);
+        expect(snowBurst.particles).toBe(8);
+        expect(snowBurst.lastBackground.split('linear-gradient(').length - 1).toBe(3);
+
+        // Sweet Shop: the Penny Candy backdrop takes the foreground layer down with the lane,
+        // and brings a gumball pile that fills in along the floor.
+        await liveThemes.getByRole('button', { name: /Sweet Shop/i }).click();
+        await expect(backdrop).toHaveAttribute('data-fs-backdrop', 'penny-candy');
+        await expect(backdrop.locator('canvas')).toHaveCount(1);
+        await expect(backdrop.locator('canvas')).toHaveAttribute('data-fs-renderer', 'canvas2d');
+        await expect(foreground).toHaveCount(0);
+        await expect(studioDialog.getByRole('slider', { name: 'Floating sweets' })).toBeVisible();
+        await expect(studioDialog.getByRole('checkbox', { name: 'Gumball pile' })).toBeChecked();
+        // Gumballs are far more strongly coloured than the pastel wall behind them.
+        await expect
+          .poll(() =>
+            page.evaluate(countVividPixels, {
+              shadowHost: null,
+              canvas: '[data-feed-sanity="theme-backdrop"] canvas',
+              rows: 14,
+              minSpread: 130,
+              minAlpha: 0,
+            }),
+          )
+          .toBeGreaterThan(300);
+
+        // Candy Glaze drips icing along the top edge of popups as three tiled rows.
+        const glazeButton = studioDialog.getByRole('button', { name: 'Candy Glaze', exact: true });
+        await expect(glazeButton).toHaveAttribute('aria-pressed', 'true');
+        await expect.poll(popupTrim).toEqual({ rows: 3, sweeps: 0, blur: 'none' });
+
+        // A press spins one peppermint and throws eleven sprinkles.
+        const sprinkleBurst = await glazeButton.evaluate(fireClickBurst);
+        expect(sprinkleBurst.particles).toBe(12);
+        expect(sprinkleBurst.firstBackground.startsWith('conic-gradient(')).toBe(true);
       } finally {
         page.off('console', onConsole);
       }

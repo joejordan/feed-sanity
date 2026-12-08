@@ -10,7 +10,11 @@ import type { BrowserContext, Page, Route } from '@playwright/test';
 import type { Filter } from '../src/core/filter-types';
 import { OPTIONS_TITLE } from '../project';
 import { CUSTOM_FILTERS_KEY } from '../src/core/filter-types';
-import { applyThemePreset, DEFAULT_THEME_DOCUMENT } from '../src/core/theming/config';
+import {
+  applyThemePreset,
+  DEFAULT_THEME_DOCUMENT,
+  updateThemeEffects,
+} from '../src/core/theming/config';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const USERSCRIPT = path.join(ROOT, '.output', 'userscript', 'feed-sanity.user.js');
@@ -18,9 +22,12 @@ const PAGES = path.join(import.meta.dirname, 'pages');
 const CLIP_WEBM = path.join(PAGES, 'videos', 'clip.webm');
 
 const X_ORIGIN = 'https://x.com';
+const YOUTUBE_ORIGIN = 'https://www.youtube.com';
 const IG_ORIGIN = 'https://www.instagram.com';
 const GMAIL_ORIGIN = 'https://mail.google.com';
 const REDDIT_ORIGIN = 'https://www.reddit.com';
+const HN_ORIGIN = 'https://news.ycombinator.com';
+const TRUTHSOCIAL_ORIGIN = 'https://truthsocial.com';
 
 async function installUserscriptHarness(
   page: Page,
@@ -200,12 +207,78 @@ async function routeMultiSite(route: Route): Promise<void> {
       return;
     }
   }
+  if (url.origin === YOUTUBE_ORIGIN) {
+    // Serve YouTube with REAL browser-enforced strict Trusted Types CSP!
+    const headers = { 'content-security-policy': "require-trusted-types-for 'script'" };
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      await route.fulfill({
+        path: path.join(PAGES, 'youtube', 'index.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
+    if (url.pathname === '/live_chat.html') {
+      await route.fulfill({
+        path: path.join(PAGES, 'youtube', 'live_chat.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
+  }
   if (url.origin === REDDIT_ORIGIN && (url.pathname === '/' || url.pathname === '/index.html')) {
     await route.fulfill({
       path: path.join(PAGES, 'reddit', 'index.html'),
       contentType: 'text/html',
     });
     return;
+  }
+  if (url.origin === HN_ORIGIN) {
+    // Serve Hacker News with its real strict CSP (`default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'`).
+    const headers = {
+      'content-security-policy':
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; frame-ancestors 'self'",
+    };
+    if (url.pathname === '/item') {
+      await route.fulfill({
+        path: path.join(PAGES, 'hackernews', 'item.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
+    if (url.pathname === '/' || url.pathname === '/news' || url.pathname === '/index.html') {
+      await route.fulfill({
+        path: path.join(PAGES, 'hackernews', 'index.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
+  }
+  if (url.origin === TRUTHSOCIAL_ORIGIN) {
+    // Serve Truth Social with its real strict script/font CSP (no unsafe-inline scripts, no blob: scripts).
+    const headers = {
+      'content-security-policy':
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self'",
+    };
+    if (/^\/@[^/]+\/posts\/\d+$/.test(url.pathname)) {
+      await route.fulfill({
+        path: path.join(PAGES, 'truthsocial', 'post.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      await route.fulfill({
+        path: path.join(PAGES, 'truthsocial', 'index.html'),
+        contentType: 'text/html',
+        headers,
+      });
+      return;
+    }
   }
   await route.abort('blockedbyclient');
 }
@@ -715,6 +788,876 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
           }),
         )
         .toBe('rgb(38, 38, 55)');
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('YouTube: filters ads/Mixes/watched cards, hides Shorts & AI Ask, auto-mutes ads, and themes & filters same-origin Live Chat under strict Trusted Types CSP', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/youtube/anonymous/options': {
+            yt_hide_sponsored: true,
+            yt_hide_suggested: true,
+            yt_hide_watched: true,
+            yt_hide_shorts: true,
+            yt_hide_ai_ask: true,
+            yt_ad_auto_mute: true,
+            yt_hide_chat_paid: true,
+            yt_hide_chat_emoji_only: true,
+            yt_hide_chat_emoji_spam: true,
+            yt_chat_keywords: 'spam\n',
+          },
+          'v2/youtube/anonymous/theme': applyThemePreset(
+            DEFAULT_THEME_DOCUMENT,
+            'catppuccin-mocha',
+          ),
+        },
+        '',
+      );
+
+      await page.goto(`${YOUTUBE_ORIGIN}/`);
+
+      // Feed filtering: organic card stays visible; ad (inner lockup without componentProps!), Mix (RD*), and watched card hide.
+      await expect(page.locator('#card-organic')).toBeVisible();
+      await expect(page.locator('#card-ad')).toBeHidden();
+      await expect(page.locator('#card-mix')).toBeHidden();
+      await expect(page.locator('#card-watched')).toBeHidden();
+
+      // Clutter removal: Shorts shelf + nav link hidden; AI Ask hidden while Save stays visible!
+      // Watch recommendations and comments stay visible by default unless explicitly opted in.
+      await expect(page.locator('#shorts-shelf-section')).toBeHidden();
+      await expect(page.locator('#nav-shorts')).toBeHidden();
+      await expect(page.locator('#btn-ask')).toBeHidden();
+      await expect(page.locator('#btn-save')).toBeVisible();
+      await expect(page.locator('#watch-related-organic')).toBeVisible();
+      await expect(page.locator('ytd-comments#comments')).toBeVisible();
+
+      // Watch player ad-break auto-mute & restore on `#movie_player.ad-showing`.
+      await page.evaluate(() => {
+        const player = document.querySelector('#movie_player');
+        player?.classList.add('ad-showing', 'ad-interrupting');
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const v = document.querySelector('#movie_player video') as HTMLVideoElement | null;
+            return Boolean(v?.muted);
+          }),
+        )
+        .toBe(true);
+      await page.evaluate(() => {
+        const player = document.querySelector('#movie_player');
+        player?.classList.remove('ad-showing', 'ad-interrupting');
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const v = document.querySelector('#movie_player video') as HTMLVideoElement | null;
+            return Boolean(v?.muted);
+          }),
+        )
+        .toBe(false);
+
+      // Same-origin Live Chat iframe: spam, emoji-only (`<img>` & Unicode), emoji-spam (> 3), and paid rows hide;
+      // mixed text+emoji (<= 3), plain numbers, normal rows & pinned banner copy stay visible!
+      const chatFrame = page.frameLocator('#chatframe');
+      await expect(chatFrame.locator('#chat-spam')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-unicode')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-img')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-spam')).toBeHidden();
+      await expect(chatFrame.locator('#chat-super')).toBeHidden();
+      await expect(chatFrame.locator('#chat-ticker')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-mixed')).toBeVisible();
+      await expect(chatFrame.locator('#chat-emoji-three')).toBeVisible();
+      await expect(chatFrame.locator('#chat-numbers')).toBeVisible();
+      await expect(chatFrame.locator('#chat-ok')).toBeVisible();
+      await expect(chatFrame.locator('#pinned-copy')).toBeVisible();
+
+      // Anti-jitter pre-hide stylesheet is active, `#item-offset` matches `#items`, and newly appended
+      // rows start synchronously at 0px (`display: none`) before MutationObserver runs so spam never
+      // bumps `#items` height while normal rows reveal cleanly and update `#item-offset`.
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const doc = (document.querySelector('#chatframe') as HTMLIFrameElement | null)
+              ?.contentDocument;
+            const items = doc?.querySelector('#items');
+            const offset = doc?.querySelector('#item-offset') as HTMLElement | null;
+            return {
+              hasPrehideStyle: Boolean(doc?.querySelector('#feed_sanity_yt_chat_prehide')),
+              synced: Boolean(items && offset && offset.style.height === `${items.clientHeight}px`),
+            };
+          }),
+        )
+        .toEqual({ hasPrehideStyle: true, synced: true });
+
+      const syncPrehideCheck = await page.evaluate(() => {
+        const frame = document.querySelector('#chatframe') as HTMLIFrameElement;
+        const doc = frame.contentDocument!;
+        const items = doc.querySelector('#items')!;
+        const beforeItemsH = items.clientHeight;
+        const spamRow = doc.createElement('yt-live-chat-text-message-renderer');
+        spamRow.id = 'chat-dynamic-spam';
+        const spamMsg = doc.createElement('span');
+        spamMsg.id = 'message';
+        spamMsg.textContent = 'Hype 🔥🔥🔥🔥';
+        spamRow.append(spamMsg);
+        items.append(spamRow);
+        const spamSyncDisplay = doc.defaultView!.getComputedStyle(spamRow).display;
+        const spamSyncHeight = spamRow.offsetHeight;
+        const afterSpamItemsH = items.clientHeight;
+
+        const okRow = doc.createElement('yt-live-chat-text-message-renderer');
+        okRow.id = 'chat-dynamic-ok';
+        const okMsg = doc.createElement('span');
+        okMsg.id = 'message';
+        okMsg.textContent = 'Dynamic normal message';
+        okRow.append(okMsg);
+        items.append(okRow);
+        const okSyncDisplay = doc.defaultView!.getComputedStyle(okRow).display;
+        const okSyncHeight = okRow.offsetHeight;
+        return {
+          beforeItemsH,
+          afterSpamItemsH,
+          spamSyncDisplay,
+          spamSyncHeight,
+          okSyncDisplay,
+          okSyncHeight,
+        };
+      });
+      expect(syncPrehideCheck).toEqual({
+        beforeItemsH: syncPrehideCheck.beforeItemsH,
+        afterSpamItemsH: syncPrehideCheck.beforeItemsH,
+        spamSyncDisplay: 'none',
+        spamSyncHeight: 0,
+        okSyncDisplay: 'none',
+        okSyncHeight: 0,
+      });
+
+      await expect(chatFrame.locator('#chat-dynamic-spam')).toBeHidden();
+      await expect(chatFrame.locator('#chat-dynamic-ok')).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const doc = (document.querySelector('#chatframe') as HTMLIFrameElement)
+              .contentDocument!;
+            const items = doc.querySelector('#items')!;
+            const offset = doc.querySelector('#item-offset') as HTMLElement;
+            return {
+              offsetMatchesItems: offset.style.height === `${items.clientHeight}px`,
+              itemsGrewByOneRow: items.clientHeight,
+            };
+          }),
+        )
+        .toEqual({
+          offsetMatchesItems: true,
+          itemsGrewByOneRow: syncPrehideCheck.beforeItemsH + 40,
+        });
+
+      // `--yt-sys-color-baseline--base-background` theme applied live to both YouTube main page and Live Chat iframe!
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            mainBg: getComputedStyle(document.body).backgroundColor,
+            chatHasTheme: Boolean(
+              (
+                document.querySelector('#chatframe') as HTMLIFrameElement | null
+              )?.contentDocument?.querySelector('#feed_sanity_user_theme'),
+            ),
+          })),
+        )
+        .toEqual({
+          mainBg: 'rgb(30, 30, 46)',
+          chatHasTheme: true,
+        });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('YouTube: live theme hugs the rounded search pill, offsets masthead ribbon, avoids double card finishes, suppresses lockup hover halo, rounds Show more, and keeps hover active over #video-preview', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      const liveThemeDoc = updateThemeEffects(
+        applyThemePreset(DEFAULT_THEME_DOCUMENT, 'event-horizon'),
+        { surface: 'snowcap' },
+      );
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/youtube/anonymous/theme': liveThemeDoc,
+        },
+        '',
+      );
+
+      await page.goto(`${YOUTUBE_ORIGIN}/`);
+      const textarea = page.locator('yt-searchbox textarea');
+      await expect(textarea).toBeVisible();
+      await textarea.click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const host = document.querySelector('yt-searchbox');
+            const pill = document.querySelector('yt-searchbox .ytSearchboxComponentInputBox');
+            const field = document.querySelector('yt-searchbox textarea');
+            const masthead = document.querySelector('ytd-masthead');
+            const mastheadBg = document.querySelector('#background.ytd-masthead');
+            const pageManager = document.querySelector('ytd-page-manager');
+            const richCard = document.querySelector('#card-organic');
+            const nestedLockup = document.querySelector('#lockup-organic');
+            const relatedLockup = document.querySelector('#watch-related-organic');
+            const watchDescription = document.querySelector(
+              'ytd-watch-metadata #description.ytd-watch-metadata',
+            );
+            if (
+              !host ||
+              !pill ||
+              !field ||
+              !masthead ||
+              !mastheadBg ||
+              !pageManager ||
+              !richCard ||
+              !nestedLockup ||
+              !relatedLockup ||
+              !watchDescription
+            ) {
+              return null;
+            }
+            const hostStyle = getComputedStyle(host);
+            const pillStyle = getComputedStyle(pill);
+            const fieldStyle = getComputedStyle(field);
+            const richCardStyle = getComputedStyle(richCard);
+            const richCardBeforeStyle = getComputedStyle(richCard, '::before');
+            const nestedLockupStyle = getComputedStyle(nestedLockup);
+            const descStyle = getComputedStyle(watchDescription);
+            return {
+              hostBg: hostStyle.backgroundColor,
+              hostShadow: hostStyle.boxShadow,
+              pillRadius: pillStyle.borderRadius,
+              pillHasShadow: pillStyle.boxShadow !== 'none',
+              fieldShadow: fieldStyle.boxShadow,
+              fieldOutlineStyle: fieldStyle.outlineStyle,
+              mastheadPaddingTop: getComputedStyle(masthead).paddingTop,
+              mastheadBgHeight: getComputedStyle(mastheadBg).height,
+              pageManagerMarginTop: getComputedStyle(pageManager).marginTop,
+              richCardRadius: richCardStyle.borderRadius,
+              richCardHasFinish: richCardStyle.boxShadow !== 'none',
+              richCardBeforeHasIcicles:
+                richCardBeforeStyle.backgroundImage.includes('conic-gradient'),
+              richCardBeforeHeight: richCardBeforeStyle.height,
+              richCardBeforeZIndex: richCardBeforeStyle.zIndex,
+              richCardBeforePointerEvents: richCardBeforeStyle.pointerEvents,
+              richCardBeforeRadius: richCardBeforeStyle.borderRadius,
+              nestedLockupShadow: nestedLockupStyle.boxShadow,
+              nestedLockupBg: nestedLockupStyle.backgroundColor,
+              relatedLockupHasFinish: getComputedStyle(relatedLockup).boxShadow !== 'none',
+              watchDescHasSnowcapShadow: descStyle.boxShadow !== 'none',
+              watchDescHasSnowcapDrift: descStyle.backgroundImage.includes('radial-gradient'),
+            };
+          }),
+        )
+        .toEqual({
+          hostBg: 'rgba(0, 0, 0, 0)',
+          hostShadow: 'none',
+          pillRadius: '40px',
+          pillHasShadow: true,
+          fieldShadow: 'none',
+          fieldOutlineStyle: 'none',
+          mastheadPaddingTop: '3px',
+          mastheadBgHeight: '59px',
+          pageManagerMarginTop: '59px',
+          richCardRadius: '12px',
+          richCardHasFinish: true,
+          richCardBeforeHasIcicles: true,
+          richCardBeforeHeight: '24px',
+          richCardBeforeZIndex: '1',
+          richCardBeforePointerEvents: 'none',
+          richCardBeforeRadius: '12px 12px 0px 0px',
+          nestedLockupShadow: 'none',
+          nestedLockupBg: 'rgba(0, 0, 0, 0)',
+          relatedLockupHasFinish: true,
+          watchDescHasSnowcapShadow: true,
+          watchDescHasSnowcapDrift: true,
+        });
+
+      // Hovering a Home card paints `feedHover` inset shadows on `ytd-rich-item-renderer::after`
+      // (`z-index: 2`, `pointer-events: none`) above flush thumbnails and inline previews while
+      // preserving the card's resting Snowcap `box-shadow` and never styling nested lockups.
+      // YouTube's random-color `-12px` lockup hover halo is suppressed while the nested `⋮` menu
+      // button halo stays intact, and rich-shelf "Show more" stays rounded to a pill.
+      const readCardHoverState = () =>
+        page.evaluate(() => {
+          const card = document.querySelector('#card-organic');
+          if (!card) {
+            return null;
+          }
+          const cardStyle = getComputedStyle(card);
+          const afterStyle = getComputedStyle(card, '::after');
+          return {
+            matchesNativeHover: card.matches(':hover'),
+            cardShadow: cardStyle.boxShadow,
+            afterContent: afterStyle.content,
+            afterShadow: afterStyle.boxShadow,
+            afterPointerEvents: afterStyle.pointerEvents,
+            afterPosition: afterStyle.position,
+            afterZIndex: afterStyle.zIndex,
+          };
+        });
+      const restingState = await readCardHoverState();
+      expect(restingState?.afterShadow).toBe('none');
+      await page.locator('#lockup-organic').hover();
+      let hoveredShadow = 'none';
+      await expect
+        .poll(async () => {
+          const state = await readCardHoverState();
+          hoveredShadow = state?.afterShadow ?? 'none';
+          return state
+            ? {
+                cardShadowMatchesRest: state.cardShadow === restingState?.cardShadow,
+                afterHasShadow: state.afterShadow !== 'none',
+                afterOmitsTopBorder: !state.afterShadow.includes('0px 3px 0px 0px'),
+                afterContent: state.afterContent,
+                afterPointerEvents: state.afterPointerEvents,
+                afterPosition: state.afterPosition,
+                afterZIndex: state.afterZIndex,
+              }
+            : null;
+        })
+        .toEqual({
+          cardShadowMatchesRest: true,
+          afterHasShadow: true,
+          afterOmitsTopBorder: true,
+          afterContent: '""',
+          afterPointerEvents: 'none',
+          afterPosition: 'absolute',
+          afterZIndex: '2',
+        });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const nestedLockup = document.querySelector('#lockup-organic');
+            const lockupHalo = document.querySelector('#lockup-hover-halo');
+            const menuHalo = document.querySelector('#card-menu-halo');
+            const showMore = document.querySelector('#shelf-show-more');
+            if (!nestedLockup || !lockupHalo || !menuHalo || !showMore) {
+              return null;
+            }
+            return {
+              nestedLockupShadow: getComputedStyle(nestedLockup).boxShadow,
+              nestedLockupAfterShadow: getComputedStyle(nestedLockup, '::after').boxShadow,
+              lockupHaloDisplay: getComputedStyle(lockupHalo).display,
+              menuHaloDisplay: getComputedStyle(menuHalo).display,
+              showMoreRadius: getComputedStyle(showMore).borderRadius,
+            };
+          }),
+        )
+        .toEqual({
+          nestedLockupShadow: 'none',
+          nestedLockupAfterShadow: 'none',
+          lockupHaloDisplay: 'none',
+          menuHaloDisplay: 'block',
+          showMoreRadius: '9999px',
+        });
+
+      // Move pointer away to simulate external `#video-preview` portal stealing `:hover`,
+      // while the card's thumbnail carries YouTube's live `anchor-name: --ytd-video-preview-anchor`
+      // and `#inline-preview` becomes `.ytdVideoPreviewActive`. The active preview portal mirrors
+      // Snowcap's `::before` snow/icicle trim and `::after` vertical hover overlay (omitting both
+      // the duplicate top border and bottom `-18px` glow).
+      const readPreviewOverlayState = () =>
+        page.evaluate(() => {
+          const preview = document.querySelector('#inline-preview');
+          if (!preview) {
+            return null;
+          }
+          const before = getComputedStyle(preview, '::before');
+          const after = getComputedStyle(preview, '::after');
+          return {
+            beforeBgImage: before.backgroundImage,
+            beforeZIndex: before.zIndex,
+            shadow: after.boxShadow,
+            pointerEvents: after.pointerEvents,
+            position: after.position,
+            zIndex: after.zIndex,
+            borderRadius: after.borderRadius,
+          };
+        });
+      expect((await readPreviewOverlayState())?.shadow).toBe('none');
+      await page.mouse.move(5, 5);
+      await page.evaluate(() => {
+        document
+          .querySelector('#thumb-organic')
+          ?.setAttribute('style', 'anchor-name: --ytd-video-preview-anchor;');
+        document.querySelector('#inline-preview')?.classList.add('ytdVideoPreviewActive');
+      });
+      await expect
+        .poll(async () => {
+          const [cardState, previewState] = await Promise.all([
+            readCardHoverState(),
+            readPreviewOverlayState(),
+          ]);
+          return cardState && previewState
+            ? {
+                matchesNativeHover: cardState.matchesNativeHover,
+                afterShadow: cardState.afterShadow,
+                afterZIndex: cardState.afterZIndex,
+                previewBeforeHasIcicles: previewState.beforeBgImage.includes('conic-gradient'),
+                previewBeforeZIndex: previewState.beforeZIndex,
+                previewHasShadow: previewState.shadow !== 'none',
+                previewOmitsTopBorder: !previewState.shadow.includes('0px 3px 0px 0px'),
+                previewOmitsBottomGlow: !previewState.shadow.includes('-18px'),
+                previewPointerEvents: previewState.pointerEvents,
+                previewPosition: previewState.position,
+                previewZIndex: previewState.zIndex,
+                previewRadius: previewState.borderRadius,
+              }
+            : null;
+        })
+        .toEqual({
+          matchesNativeHover: false,
+          afterShadow: hoveredShadow,
+          afterZIndex: '2',
+          previewBeforeHasIcicles: true,
+          previewBeforeZIndex: '1',
+          previewHasShadow: true,
+          previewOmitsTopBorder: true,
+          previewOmitsBottomGlow: true,
+          previewPointerEvents: 'none',
+          previewPosition: 'absolute',
+          previewZIndex: '2',
+          previewRadius: '12px 12px 0px 0px',
+        });
+
+      // Clearing the preview anchor and active class removes both `::after` overlays cleanly.
+      await page.evaluate(() => {
+        document.querySelector('#thumb-organic')?.removeAttribute('style');
+        document.querySelector('#inline-preview')?.classList.remove('ytdVideoPreviewActive');
+      });
+      await expect
+        .poll(async () => {
+          const [cardState, previewState] = await Promise.all([
+            readCardHoverState(),
+            readPreviewOverlayState(),
+          ]);
+          return {
+            cardAfterShadow: cardState?.afterShadow,
+            previewAfterShadow: previewState?.shadow,
+          };
+        })
+        .toEqual({
+          cardAfterShadow: 'none',
+          previewAfterShadow: 'none',
+        });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('YouTube: light theme on native dark host remaps hashed tokens, suppresses #cinematics, overrides --yt-saturated-*, remaps Lottie Like icon, and keeps Watch recommendations/comments visible by default', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/youtube/anonymous/theme': applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'),
+        },
+        '',
+      );
+
+      await page.goto(`${YOUTUBE_ORIGIN}/`);
+
+      await expect(page.locator('ytd-watch-flexy #related')).toBeVisible();
+      await expect(page.locator('#watch-related-organic')).toBeVisible();
+      await expect(page.locator('ytd-watch-flexy ytd-comments#comments')).toBeVisible();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const logo = document.querySelector('yt-icon.ytd-logo');
+            const stickyBar = document.querySelector('tp-yt-app-toolbar.ytd-tabbed-page-header');
+            const caption = document.querySelector('.ytLockupMetadataViewModelTitle');
+            const createBtn = document.querySelector('#yt-create-btn');
+            const cinematics = document.querySelector('#cinematics');
+            const watchMeta = document.querySelector('ytd-watch-metadata');
+            const lottiePath = document.querySelector('#yt-like-lottie-path');
+            const adaptiveCss =
+              document.querySelector('#feed_sanity_adaptive_theme')?.textContent ?? '';
+            if (
+              !logo ||
+              !stickyBar ||
+              !caption ||
+              !createBtn ||
+              !cinematics ||
+              !watchMeta ||
+              !lottiePath
+            ) {
+              return null;
+            }
+            const hasHealedAttr = [logo, stickyBar, caption, createBtn].some((el) =>
+              Array.from(el.attributes).some((attr) => attr.name.startsWith('data-fs-heal-')),
+            );
+            const watchMetaStyle = getComputedStyle(watchMeta);
+            return {
+              logoColor: getComputedStyle(logo).color,
+              stickyBarBg: getComputedStyle(stickyBar).backgroundColor,
+              stickyBarBorderBottom: getComputedStyle(stickyBar).borderBottomColor,
+              captionColor: getComputedStyle(caption).color,
+              createBtnBg: getComputedStyle(createBtn).backgroundColor,
+              createBtnBorder: getComputedStyle(createBtn).borderTopColor,
+              cinematicsDisplay: getComputedStyle(cinematics).display,
+              saturatedSurface: watchMetaStyle
+                .getPropertyValue('--yt-saturated-raised-background')
+                .trim(),
+              saturatedText: watchMetaStyle.getPropertyValue('--yt-saturated-text-primary').trim(),
+              lottieLikeStroke: getComputedStyle(lottiePath).stroke,
+              layer1MappedHashedTokens:
+                adaptiveCss.includes('--tffc2fd3a644f6275:') &&
+                adaptiveCss.includes('--t7f9b7e1603e20b94:') &&
+                adaptiveCss.includes('--t3e41d7b17b187f69:') &&
+                adaptiveCss.includes('--t7f4f2c6d54836ce0:') &&
+                adaptiveCss.includes('--tf3fc855af2285f5f:') &&
+                adaptiveCss.includes('--t1122334455667788:'),
+              hasHealedAttr,
+            };
+          }),
+        )
+        .toEqual({
+          logoColor: 'rgb(43, 36, 28)',
+          stickyBarBg: 'rgb(244, 239, 230)',
+          stickyBarBorderBottom: 'rgba(43, 36, 28, 0.2)',
+          captionColor: 'rgb(43, 36, 28)',
+          createBtnBg: 'rgba(43, 36, 28, 0.1)',
+          createBtnBorder: 'rgba(43, 36, 28, 0.2)',
+          cinematicsDisplay: 'none',
+          saturatedSurface: '#fdfaf4',
+          saturatedText: '#2b241c',
+          lottieLikeStroke: 'rgb(43, 36, 28)',
+          layer1MappedHashedTokens: true,
+          hasHealedAttr: false,
+        });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('Hacker News: runs in quirks mode under real HN CSP, filters 3-row stories (jobs, numeric points, keywords), collapses flat comment subtrees without .clicky, and applies dark themes live', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/sites': { hackernews: true },
+          'v2/hackernews/anonymous/options': {
+            hn_hide_jobs: true,
+            hn_keywords: 'crypto\n',
+            hn_hide_footer: true,
+            hn_hide_karma: true,
+            hn_hide_faded_comments: true,
+            hn_max_comment_depth: '0',
+            hn_highlight_op: true,
+          },
+          [`v2/hackernews/anonymous/${CUSTOM_FILTERS_KEY}`]: [
+            {
+              id: 'f-e2e-hn-min-points',
+              name: 'Hide under 50 points',
+              enabled: true,
+              join: 'all',
+              stopAfter: false,
+              conditions: [{ kind: 'number', part: 'points', test: 'lt', value: 50 }],
+              actions: [{ kind: 'hide', note: false }],
+            } satisfies Filter,
+          ],
+        },
+        '',
+      );
+
+      await page.goto(`${HN_ORIGIN}/news`);
+
+      // Confirm real browser quirks mode (`BackCompat`) just like production HN.
+      expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat');
+
+      // Organic story stays visible; job post, low-points (<50), and keyword stories hide ALL 3 sibling rows!
+      await expect(page.locator('[id="40001"]')).toBeVisible();
+      await expect(page.locator('#sub_40001')).toBeVisible();
+      await expect(page.locator('[id="40002"]')).toBeHidden();
+      await expect(page.locator('#sub_40002')).toBeHidden();
+      await expect(page.locator('#spacer_40002')).toBeHidden();
+      await expect(page.locator('[id="40003"]')).toBeHidden();
+      await expect(page.locator('#sub_40003')).toBeHidden();
+      await expect(page.locator('[id="40004"]')).toBeHidden();
+      await expect(page.locator('#sub_40004')).toBeHidden();
+
+      // Clutter hiding conceals footer and header karma.
+      await expect(page.locator('#hn-footer-row')).toBeHidden();
+      await expect(page.locator('#karma')).toBeHidden();
+
+      // Open Shadow-DOM Options dialog under HN's strict CSP and apply Catppuccin Mocha dark theme.
+      await page.evaluate(() =>
+        (
+          globalThis as unknown as { __openFeedSanityOptions: () => void }
+        ).__openFeedSanityOptions(),
+      );
+      const dialog = page.getByRole('dialog', { name: OPTIONS_TITLE });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Appearance' }).click();
+      await dialog.getByRole('button', { name: /Catppuccin Mocha/i }).click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+            mainBg: getComputedStyle(document.querySelector('#hnmain')!).backgroundColor,
+            headerBg: getComputedStyle(document.querySelector('#hn-header')!).backgroundColor,
+          })),
+        )
+        .toEqual({
+          bodyBg: 'rgb(30, 30, 46)',
+          mainBg: 'rgb(38, 38, 55)',
+          headerBg: 'rgb(203, 166, 247)',
+        });
+
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await expect(dialog).toBeHidden();
+
+      // Navigate to an item page: verify focal story stays visible, mixed-case `c5A` comment + subtree hide,
+      // OP badge renders, and local depth-collapse toggle works without firing HN's `.clicky` handler!
+      await page.goto(`${HN_ORIGIN}/item?id=40001`);
+      expect(await page.evaluate(() => document.compatMode)).toBe('BackCompat');
+
+      await expect(page.locator('[id="40001"]')).toBeVisible();
+      await expect(page.locator('#c1')).toBeVisible();
+      await expect(page.locator('#c1 [data-feed-sanity="hn-op-badge"]')).toHaveText('OP');
+      await expect(page.locator('#c3')).toBeHidden();
+      await expect(page.locator('#c4')).toBeHidden();
+      await expect(page.locator('#c2')).toBeHidden();
+      // Innocent next top-level comment after a hidden subtree must remain visible (never matched by 3-row story CSS).
+      await expect(page.locator('#c5')).toBeVisible();
+
+      const expandBtn = page.locator('#c1 button[data-feed-sanity="hn-collapse-toggle"]');
+      await expect(expandBtn).toHaveText('[+1 reply]');
+      await expandBtn.click();
+      await expect(page.locator('#c2')).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => (globalThis as unknown as { __hnClickyHandled?: number }).__hnClickyHandled,
+        ),
+      ).toBe(0);
+
+      // Dark theme persisted across full page load to `/item`.
+      await expect
+        .poll(() =>
+          page.evaluate(() => getComputedStyle(document.querySelector('#hnmain')!).backgroundColor),
+        )
+        .toBe('rgb(38, 38, 55)');
+
+      // Live Themes underline only the hovered HN story link (`.titleline > a`) rather than
+      // painting box-shadow lines or bars across the enclosing row/div.
+      for (const [themeName, backdropId, expectedUnderlineColor] of [
+        [/Sweet Shop/i, 'penny-candy', 'rgb(214, 36, 110)'],
+        [/Christmas Eve/i, 'snowy-lane', 'rgb(217, 43, 58)'],
+        [/Rainforest Canopy/i, 'jungle-canopy', 'rgba(244, 201, 93, 0.8)'],
+      ] as const) {
+        await page.evaluate(() =>
+          (
+            globalThis as unknown as { __openFeedSanityOptions: () => void }
+          ).__openFeedSanityOptions(),
+        );
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole('button', { name: 'Appearance' }).click();
+        await dialog
+          .getByRole('group', { name: 'Live themes' })
+          .getByRole('button', { name: themeName })
+          .click();
+        await dialog.getByRole('button', { name: 'Close' }).click();
+        await expect(dialog).toBeHidden();
+        await expect(page.locator(`[data-fs-backdrop="${backdropId}"]`)).toBeAttached();
+
+        await page.locator('[id="40001"] .titleline > a').hover();
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const linkStyle = getComputedStyle(
+                document.querySelector('[id="40001"] .titleline > a')!,
+              );
+              const rowStyle = getComputedStyle(document.querySelector('[id="40001"]')!);
+              return {
+                line: linkStyle.textDecorationLine,
+                color: linkStyle.textDecorationColor,
+                thickness: linkStyle.textDecorationThickness,
+                offset: linkStyle.textUnderlineOffset,
+                rowShadow: rowStyle.boxShadow,
+              };
+            }),
+          )
+          .toEqual({
+            line: 'underline',
+            color: expectedUnderlineColor,
+            thickness: '2px',
+            offset: '2px',
+            rowShadow: 'none',
+          });
+      }
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('Truth Social: runs under strict script CSP, collapses Virtuoso ads & spam to 1px, blocks Truth+ promos, filters image/emoji replies with inline bar & OP badge, and applies themes live', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/sites': { truthsocial: true },
+          'v2/truthsocial/anonymous/options': {
+            ts_hide_ads: true,
+            ts_hide_truth_plus: true,
+            ts_hide_ai_search: true,
+            ts_hide_account_carousel: true,
+            ts_hide_announcements: true,
+            ts_hide_topics: true,
+            ts_hide_suggested_groups: true,
+            ts_hide_messages_dock: true,
+            ts_posts_hide_image_only: true,
+            ts_posts_hide_emoji_spam: true,
+            ts_posts_emoji_spam_max: 3,
+            ts_replies_hide_image_only: true,
+            ts_replies_hide_emoji_spam: true,
+            ts_replies_min_words: 3,
+            ts_replies_highlight_op: true,
+            ts_replies_show_filter_bar: true,
+          },
+        },
+        '',
+      );
+
+      await page.goto(`${TRUTHSOCIAL_ORIGIN}/`);
+
+      // Organic written post stays visible and full-height.
+      await expect(page.locator('#item-organic')).toBeVisible();
+
+      // GPT ad slot, boosted post, image-only post, and emoji-spam post collapse to exactly 1px
+      // so react-virtuoso never measures a 0px item.
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            gptH: document.querySelector('#item-gpt-ad')?.getBoundingClientRect().height,
+            boostH: document.querySelector('#item-boosted')?.getBoundingClientRect().height,
+            imgH: document.querySelector('#item-image-only')?.getBoundingClientRect().height,
+            emojiH: document.querySelector('#item-emoji-spam')?.getBoundingClientRect().height,
+          })),
+        )
+        .toEqual({
+          gptH: 1,
+          boostH: 1,
+          imgH: 1,
+          emojiH: 1,
+        });
+
+      // Truth+ promos (card, carousel, AND left-nav button), AI search, carousels, right-rail modules, and Messages dock are hidden.
+      await expect(page.locator('#truth-plus-card')).toBeHidden();
+      await expect(page.locator('#live-tv-carousel')).toBeHidden();
+      await expect(page.locator('#ts-nav-truth-plus')).toBeHidden();
+      await expect(page.locator('a[href="/ai-search"]')).toBeHidden();
+      await expect(page.locator('#avatar-carousel')).toBeHidden();
+      await expect(page.locator('#site-announcement')).toBeHidden();
+      await expect(page.locator('#topics-card')).toBeHidden();
+      await expect(page.locator('#groups-card')).toBeHidden();
+      await expect(page.locator('#messages-dock')).toBeHidden();
+
+      // Open Shadow-DOM Options dialog under Truth Social's strict CSP and apply Catppuccin Mocha live.
+      await page.evaluate(() =>
+        (
+          globalThis as unknown as { __openFeedSanityOptions: () => void }
+        ).__openFeedSanityOptions(),
+      );
+      const dialog = page.getByRole('dialog', { name: OPTIONS_TITLE });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Appearance' }).click();
+      await dialog.getByRole('button', { name: /Catppuccin Mocha/i }).click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+            mainBg: getComputedStyle(document.querySelector('main')!).backgroundColor,
+          })),
+        )
+        .toEqual({
+          bodyBg: 'rgb(30, 30, 46)',
+          mainBg: 'rgb(30, 30, 46)',
+        });
+
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await expect(dialog).toBeHidden();
+
+      // Navigate to a post page: verify focal post stays visible, image-only/emoji-spam/short replies
+      // collapse to 1px, OP reply stays visible with [OP] badge, and inline thread bar reveals all on click.
+      await page.goto(`${TRUTHSOCIAL_ORIGIN}/@op_author/posts/9001`);
+
+      await expect(page.locator('#focal-post')).toBeVisible();
+      await expect(page.locator('#reply-op-written')).toBeVisible();
+      await expect(page.locator('#reply-op-written [data-feed-sanity="ts-op-badge"]')).toHaveText(
+        'OP',
+      );
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            imgOnlyH: document.querySelector('#reply-image-only')?.getBoundingClientRect().height,
+            emojiH: document.querySelector('#reply-emoji-spam')?.getBoundingClientRect().height,
+            shortH: document.querySelector('#reply-short')?.getBoundingClientRect().height,
+          })),
+        )
+        .toEqual({
+          imgOnlyH: 1,
+          emojiH: 1,
+          shortH: 1,
+        });
+
+      const replyBar = page.locator('[data-feed-sanity="ts-reply-bar"]');
+      await expect(replyBar).toBeVisible();
+      await expect(replyBar).toContainText('Filtered 3 replies');
+
+      // Reveal all restores hidden replies cleanly.
+      await replyBar.getByRole('button', { name: 'Reveal all' }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => document.querySelector('#reply-image-only')?.getBoundingClientRect().height ?? 0,
+          ),
+        )
+        .toBeGreaterThan(20);
+
       expect(pageErrors).toEqual([]);
     } finally {
       await page.close();

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" dark color-version="v2_0">
+  <head>
+    <meta charset="utf-8" />
+    <title>Live Chat</title>
+    <style>
+      html[dark] {
+        --yt-sys-color-baseline--base-background: #0f0f0f;
+        --yt-sys-color-baseline--raised-background: #212121;
+        --yt-sys-color-baseline--text-primary: #f1f1f1;
+      }
+      body,
+      yt-live-chat-app {
+        margin: 0;
+        display: block;
+        background: var(--yt-sys-color-baseline--raised-background);
+        color: var(--yt-sys-color-baseline--text-primary);
+      }
+      #items > * {
+        display: block;
+        height: 40px;
+      }
+    </style>
+  </head>
+  <body>
+    <yt-live-chat-app>
+      <yt-live-chat-ticker-renderer id="chat-ticker">Paid Ticker</yt-live-chat-ticker-renderer>
+      <yt-live-chat-banner-manager id="chat-banner">
+        <yt-live-chat-text-message-renderer id="pinned-copy">Pinned spam warning</yt-live-chat-text-message-renderer>
+      </yt-live-chat-banner-manager>
+      <div id="item-scroller" style="height: 320px; overflow-y: scroll;">
+        <div id="item-offset" style="position: relative; overflow: hidden; height: 900px;">
+          <div id="items" style="position: absolute; bottom: 0; left: 0; right: 0;">
+            <yt-live-chat-text-message-renderer id="chat-spam">Buy spam coin now</yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-emoji-unicode">
+              <span id="author-name">Viewer1</span>
+              <span id="message">🔥🔥 😂👍🏽</span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-emoji-img">
+              <span id="author-name">Viewer2</span>
+              <span id="message"><img class="emoji" alt=":pog:" shared-tooltip-text=":pog:" /></span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-emoji-mixed">
+              <span id="author-name">Viewer3</span>
+              <span id="message"><img class="emoji" alt="🔥" /> Great play!</span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-emoji-three">
+              <span id="author-name">Viewer4</span>
+              <span id="message">Nice 🔥🔥🔥</span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-emoji-spam">
+              <span id="author-name">Viewer5</span>
+              <span id="message">W stream 🔥🔥 <img class="emoji" alt=":pog:" /><img class="emoji" alt=":fire:" /></span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-numbers">
+              <span id="author-name">Viewer6</span>
+              <span id="message">12345</span>
+            </yt-live-chat-text-message-renderer>
+            <yt-live-chat-text-message-renderer id="chat-ok">Great stream today!</yt-live-chat-text-message-renderer>
+            <yt-live-chat-paid-message-renderer id="chat-super">Super Chat $10</yt-live-chat-paid-message-renderer>
+          </div>
+        </div>
+      </div>
+    </yt-live-chat-app>
+  </body>
+</html>

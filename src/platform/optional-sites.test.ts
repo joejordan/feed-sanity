@@ -62,7 +62,13 @@ function fakeApi(initialGrants: readonly string[] = []) {
 
 describe('syncOptionalSiteScripts', () => {
   it('covers the shipped optional sites in this build', () => {
-    expect(OPTIONAL_SITES.map((site) => site.siteId)).toEqual(['instagram', 'reddit', 'gmail']);
+    expect(OPTIONAL_SITES.map((site) => site.siteId)).toEqual([
+      'instagram',
+      'reddit',
+      'gmail',
+      'hackernews',
+      'truthsocial',
+    ]);
   });
 
   it('does nothing when no site is optional', async () => {

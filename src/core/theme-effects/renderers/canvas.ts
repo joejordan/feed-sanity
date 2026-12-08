@@ -21,12 +21,17 @@ export function createLayer(doc: Document, width: number, height: number, ratio 
   return { canvas, g };
 }
 
+/** Releases a canvas's pixel backing store immediately instead of waiting for GC. */
+export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+  if (canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 /** Releases an offscreen layer's pixel backing store immediately instead of waiting for GC. */
 export function releaseLayer(layer: Layer | null): void {
-  if (layer) {
-    layer.canvas.width = 0;
-    layer.canvas.height = 0;
-  }
+  releaseCanvas(layer?.canvas ?? null);
 }
 
 /** A square sprite filled with a radial gradient (glows, bokeh, star halos). */

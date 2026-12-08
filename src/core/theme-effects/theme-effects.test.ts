@@ -3,11 +3,16 @@ import type { Mock } from 'vitest';
 import type { BackdropEffectId, EffectParamSpec } from './index';
 import { facebookThemeMapping } from '../../sites/facebook/theme-mapping';
 import { gmailThemeMapping } from '../../sites/gmail/theme-mapping';
+import { hackernewsThemeMapping } from '../../sites/hackernews/theme-mapping';
 import { instagramThemeMapping } from '../../sites/instagram/theme-mapping';
 import { redditThemeMapping } from '../../sites/reddit/theme-mapping';
+import { truthSocialThemeMapping } from '../../sites/truthsocial/theme-mapping';
 import { xThemeMapping } from '../../sites/x/theme-mapping';
+import { youtubeThemeMapping } from '../../sites/youtube/theme-mapping';
 import { createDomEnvironment } from '../dom-env';
+import { compileThemeSpec } from '../theme-engine/compiler';
 import { resolvePopups } from '../theme-engine/materials';
+import { WORKBENCH_TEMPLATES } from '../theme-engine/workbench-templates';
 import {
   applyLiveTheme,
   BUILTIN_THEMES,
@@ -24,6 +29,7 @@ import { mountDigitalRain } from './digital-rain/mount';
 import { RainLayer } from './digital-rain/rain-layer';
 import { RAIN_INTROS } from './digital-rain/settings';
 import {
+  applyEffectsMode,
   BACKDROP_EFFECT_IDS,
   BACKDROP_OPTIONS,
   BACKDROP_OWN_VALUE,
@@ -54,6 +60,7 @@ import {
   resolveGlassMetrics,
   SURFACE_FINISH_IDS,
   sameEffectParams,
+  scaleCalmSpeed,
   validateEffectParams,
 } from './index';
 import { mountScene, resolveBackingSize } from './renderers/scene-host';
@@ -280,8 +287,11 @@ function stubReducedMotion(): void {
 const backdropHost = (): Element | null =>
   document.querySelector(`[data-feed-sanity="${BACKDROP_OWN_VALUE}"]`);
 
+const clickOverlay = (): Element | null =>
+  document.querySelector(`[data-feed-sanity="${CLICK_FX_OWN_VALUE}"]`);
+
 const clickParticles = (): number => {
-  const host = document.querySelector(`[data-feed-sanity="${CLICK_FX_OWN_VALUE}"]`);
+  const host = clickOverlay();
   return (host?.shadowRoot ?? host)?.childElementCount ?? 0;
 };
 
@@ -1304,6 +1314,9 @@ describe('Creative Theme & Effects Studio engine', () => {
       ['instagram', instagramThemeMapping],
       ['reddit', redditThemeMapping],
       ['gmail', gmailThemeMapping],
+      ['hackernews', hackernewsThemeMapping],
+      ['truthsocial', truthSocialThemeMapping],
+      ['youtube', youtubeThemeMapping],
     ] as const;
 
     const forbiddenBackdropTargets = [
@@ -1369,9 +1382,14 @@ describe('Creative Theme & Effects Studio engine', () => {
           expect(finishCss, `${siteName}/${surface} must not emit backdrop-filter`).not.toContain(
             'backdrop-filter:',
           );
-          if (surface !== 'gradient' && firstFeed) {
+          let firstHoverTarget = firstFeed;
+          if (mapping.surfaces?.feedHoverStyle === 'link') {
+            firstHoverTarget =
+              mapping.surfaces.feedHoverLinks?.[0] ?? (firstFeed ? `${firstFeed} a` : undefined);
+          }
+          if (surface !== 'gradient' && firstHoverTarget) {
             expect(finishCss, `${siteName}/${surface} should style feedCard hover`).toContain(
-              `${firstFeed}:hover`,
+              `${firstHoverTarget}:hover`,
             );
           }
         }
@@ -1931,5 +1949,268 @@ describe('Creative Theme & Effects Studio engine', () => {
     }
     expect(frames.pending.size).toBe(0);
     expect(renderedAges.at(-1)).toBeGreaterThanOrEqual(4);
+  });
+
+  it('applies Calm FX mode cleanly: disables click effects, lowers motion speed, and turns off pointer reactivity across built-in and v2 themes', () => {
+    expect(scaleCalmSpeed(1)).toBe(0.45);
+    expect(scaleCalmSpeed(0.25)).toBe(0.25);
+    expect(scaleCalmSpeed(2)).toBe(0.9);
+
+    const fullConfig = {
+      ...DEFAULT_THEME_EFFECTS,
+      backdrop: 'aurora' as const,
+      speed: 1,
+      interactive: true,
+      surface: 'prism' as const,
+      click: 'spark' as const,
+      clickParams: { count: 10 },
+    };
+    expect(applyEffectsMode(fullConfig, 'full')).toBe(fullConfig);
+    const calmConfig = applyEffectsMode(fullConfig, 'calm');
+    expect(calmConfig.backdrop).toBe('aurora');
+    expect(calmConfig.surface).toBe('prism');
+    expect(calmConfig.speed).toBe(0.45);
+    expect(calmConfig.interactive).toBe(false);
+    expect(calmConfig.click).toBe('none');
+    expect(calmConfig.clickParams).toBeUndefined();
+
+    // Runtime EffectsLayerController: Calm suppresses click overlays and backdrop bursts, Full restores them.
+    const burst = vi.fn();
+    const update = vi.fn();
+    const mountSpy = vi
+      .spyOn(BACKDROP_REGISTRY.aurora, 'mount')
+      .mockReturnValue({ update, burst, destroy: vi.fn() });
+    cleanups.push(() => mountSpy.mockRestore());
+
+    const controller = createEffectsLayerController(document);
+    cleanups.push(() => controller.dispose());
+    const button = document.createElement('button');
+    document.body.append(button);
+    cleanups.push(() => button.remove());
+
+    controller.sync(fullConfig, null, 'dark', { effectsMode: 'calm' });
+    expect(mountSpy).toHaveBeenCalledOnce();
+    expect(mountSpy.mock.calls[0]?.[0]?.effects.speed).toBe(0.45);
+    expect(mountSpy.mock.calls[0]?.[0]?.effects.interactive).toBe(false);
+    expect(mountSpy.mock.calls[0]?.[0]?.effects.click).toBe('none');
+
+    fire(button, 'pointerdown', 80, 80);
+    expect(clickOverlay()).toBeNull();
+    expect(burst).not.toHaveBeenCalled();
+
+    // Switching back to Full restores speed, pointer reactivity, and click particles without remounting backdrop.
+    controller.sync(fullConfig, null, 'dark', { effectsMode: 'full' });
+    expect(mountSpy).toHaveBeenCalledOnce();
+    expect(update).toHaveBeenCalledOnce();
+    expect(update.mock.calls[0]?.[0]?.effects.speed).toBe(1);
+    expect(update.mock.calls[0]?.[0]?.effects.interactive).toBe(true);
+    fire(button, 'pointerdown', 80, 80);
+    expect(clickOverlay()).not.toBeNull();
+
+    // Switching back to Calm removes the click overlay cleanly.
+    controller.sync(fullConfig, null, 'dark', { effectsMode: 'calm' });
+    expect(clickOverlay()).toBeNull();
+
+    // ThemeSpec v2 interactions and backdrop speed/interactivity obey Calm mode too.
+    const starlightSpec = WORKBENCH_TEMPLATES.find((tmpl) => tmpl.id === 'starlight-rain')!.spec;
+    const compiled = compileThemeSpec({
+      ...starlightSpec,
+      backdrop: { use: 'aurora', speed: 1.5, interactive: true },
+    }).compiled!;
+    mountSpy.mockClear();
+    update.mockClear();
+    controller.sync(undefined, compiled.palette, 'dark', {
+      engineTheme: compiled,
+      effectsMode: 'calm',
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(update.mock.calls[0]?.[0]?.effects.speed).toBe(scaleCalmSpeed(1.5));
+    expect(update.mock.calls[0]?.[0]?.effects.interactive).toBe(false);
+    fire(button, 'pointerdown', 100, 100);
+    expect(clickOverlay()).toBeNull();
+
+    update.mockClear();
+    controller.sync(undefined, compiled.palette, 'dark', {
+      engineTheme: compiled,
+      effectsMode: 'full',
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(update.mock.calls[0]?.[0]?.effects.speed).toBe(1.5);
+    expect(update.mock.calls[0]?.[0]?.effects.interactive).toBe(true);
+    fire(button, 'pointerdown', 100, 100);
+    expect(clickOverlay()).not.toBeNull();
+  });
+
+  it('toggles Calm FX mode in-place via createThemeController.setEffectsMode without tearing down the backdrop or rendering prematurely at boot', () => {
+    const env = createDomEnvironment({ doc: document });
+    cleanups.push(() => env.dispose());
+    const setUiCss = vi.fn();
+    const controller = createThemeController(env, xThemeMapping, setUiCss);
+    cleanups.push(() => controller.dispose());
+
+    const button = document.createElement('button');
+    document.body.append(button);
+    cleanups.push(() => button.remove());
+
+    // Cold-boot order: setting Calm mode before initial apply() must not trigger a premature render.
+    controller.setEffectsMode?.('calm');
+    expect(setUiCss).not.toHaveBeenCalled();
+    expect(backdropHost()).toBeNull();
+
+    const miami = LIVE_THEMES.find((v) => v.id === 'miami-coast')!;
+    controller.apply(resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, miami)));
+    const initialHost = backdropHost();
+    expect(initialHost).not.toBeNull();
+
+    // First paint obeys pre-set Calm mode: click FX stays silent.
+    fire(button, 'pointerdown', 60, 60);
+    expect(clickOverlay()).toBeNull();
+
+    // Switching to Full and back to Calm updates in-place without recompiling stylesheets or remounting backdrop.
+    setUiCss.mockClear();
+    controller.setEffectsMode?.('full');
+    expect(backdropHost()).toBe(initialHost);
+    expect(setUiCss).not.toHaveBeenCalled();
+
+    fire(button, 'pointerdown', 60, 60);
+    expect(clickOverlay()).not.toBeNull();
+
+    controller.setEffectsMode?.('calm');
+    expect(backdropHost()).toBe(initialHost);
+    expect(setUiCss).not.toHaveBeenCalled();
+    expect(clickOverlay()).toBeNull();
+  });
+
+  it('preserves Calm mode (calm flag, 0.45x speed, non-interactive, zero click FX) when switching from Luminous Tide to Christmas Eve', () => {
+    const mountSpy = vi
+      .spyOn(BACKDROP_REGISTRY['snowy-lane'], 'mount')
+      .mockReturnValue({ update: vi.fn(), burst: vi.fn(), destroy: vi.fn() });
+    cleanups.push(() => mountSpy.mockRestore());
+
+    const env = createDomEnvironment({ doc: document });
+    cleanups.push(() => env.dispose());
+    const controller = createThemeController(env, xThemeMapping, vi.fn());
+    cleanups.push(() => controller.dispose());
+
+    const button = document.createElement('button');
+    document.body.append(button);
+    cleanups.push(() => button.remove());
+
+    const luminous = LIVE_THEMES.find((v) => v.id === 'luminous-tide')!;
+    const christmas = LIVE_THEMES.find((v) => v.id === 'christmas-eve')!;
+
+    controller.apply(resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, luminous)));
+    controller.setEffectsMode?.('calm');
+    controller.apply(resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, christmas)));
+
+    expect(mountSpy).toHaveBeenCalledOnce();
+    const mountCtx = mountSpy.mock.calls[0]?.[0];
+    expect(mountCtx?.calm).toBe(true);
+    expect(mountCtx?.effects.speed).toBe(scaleCalmSpeed(1));
+    expect(mountCtx?.effects.interactive).toBe(false);
+    expect(mountCtx?.effects.click).toBe('none');
+
+    fire(button, 'pointerdown', 60, 60);
+    expect(clickOverlay()).toBeNull();
+  });
+
+  it('suppresses scroll and typing reactivity in Calm mode and re-seeds scroll without a velocity spike on Full', () => {
+    const frames = installFrameDriver();
+    const container = document.createElement('div');
+    document.body.append(container);
+    cleanups.push(() => container.remove());
+
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const origScrollY = Object.getOwnPropertyDescriptor(globalThis, 'scrollY');
+    let scrollY = 0;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 2600,
+    });
+    Object.defineProperty(globalThis, 'scrollY', {
+      configurable: true,
+      get: () => scrollY,
+    });
+    cleanups.push(() => {
+      if (origScrollHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+      }
+      if (origScrollY) {
+        Object.defineProperty(globalThis, 'scrollY', origScrollY);
+      }
+    });
+
+    const recorded: Array<{
+      readonly scrollY: number;
+      readonly scrollVelocity: number;
+      readonly keysCount: number;
+    }> = [];
+    const makeCtx = (calm: boolean) => ({
+      doc: document,
+      container,
+      palette: null,
+      hostScheme: 'dark' as const,
+      effects: {
+        ...DEFAULT_THEME_EFFECTS,
+        backdrop: 'aurora' as const,
+        interactive: !calm,
+      },
+      ...(calm ? { calm: true } : {}),
+    });
+
+    const instance = mountScene(makeCtx(true), {
+      fps: 60,
+      trackScroll: true,
+      trackTyping: true,
+      factories: [
+        () => ({
+          kind: 'canvas2d',
+          render(frame) {
+            recorded.push({
+              scrollY: frame.scroll.y,
+              scrollVelocity: frame.scroll.velocity,
+              keysCount: frame.keys.count,
+            });
+          },
+          dispose: vi.fn(),
+        }),
+      ],
+      cssFallback: () => 'none',
+    });
+    cleanups.push(() => instance.destroy());
+
+    // Scrolling and typing while Calm must not wake scroll metrics or typing counters.
+    scrollY = 500;
+    globalThis.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('beforeinput', { bubbles: true }));
+    frames.flush(40);
+    expect(recorded.at(-1)).toEqual({ scrollY: 0, scrollVelocity: 0, keysCount: 0 });
+
+    // Exiting Calm after scrolling re-seeds scroll.y with zero velocity spike.
+    instance.update(makeCtx(false));
+    frames.flush(80);
+    expect(recorded.at(-1)?.scrollY).toBeGreaterThan(0);
+    expect(recorded.at(-1)?.scrollVelocity).toBe(0);
+
+    // Full mode tracks both scrolling and typing again.
+    scrollY = 900;
+    globalThis.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('beforeinput', { bubbles: true }));
+    frames.flush(120);
+    expect(recorded.at(-1)?.scrollVelocity).toBeGreaterThan(0);
+    expect(recorded.at(-1)?.keysCount).toBe(1);
+
+    // Re-entering Calm zeros scroll velocity immediately and freezes further scroll/typing updates.
+    instance.update(makeCtx(true));
+    const settledScrollY = recorded.at(-1)?.scrollY ?? 0;
+    scrollY = 1400;
+    globalThis.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(new Event('beforeinput', { bubbles: true }));
+    frames.flush(160);
+    expect(recorded.at(-1)?.scrollY).toBe(settledScrollY);
+    expect(recorded.at(-1)?.scrollVelocity).toBe(0);
+    expect(recorded.at(-1)?.keysCount).toBe(1);
   });
 });

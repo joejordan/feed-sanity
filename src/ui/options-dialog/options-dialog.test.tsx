@@ -3,6 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
+import type { SiteId } from '../../sites/manifest';
 import { Options } from '../../core/options';
 import { createSiteSettings } from '../../core/site-settings';
 import { inMemoryStore } from '../../core/testing';
@@ -15,9 +16,12 @@ import {
 import { extensionStore } from '../../platform/extension-store';
 import { facebookSite } from '../../sites/facebook';
 import { gmailSite } from '../../sites/gmail';
+import { hackernewsSite } from '../../sites/hackernews';
 import { instagramSite } from '../../sites/instagram';
 import { redditSite } from '../../sites/reddit';
+import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
+import { youtubeSite } from '../../sites/youtube';
 import { HOST_TAG } from '../mount';
 import { openOptionsDialog } from '.';
 import { OptionsDialog } from './options-dialog';
@@ -267,6 +271,80 @@ describe('OptionsDialog', () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it('links Media to the Stories and Reels bar options with See also chips', async () => {
+    const media = new Options(extensionStore, 'm/options');
+    media.register({
+      video_scrubber: {
+        section: 'Media',
+        title: 'Video scrubber',
+        description: 'Seek feed videos.',
+        default: true,
+      },
+      hide_reels_bar: {
+        section: 'Feed & Reading',
+        group: 'Hide from Feeds',
+        title: 'Hide Reels bar',
+        description: 'Hide Reels bars.',
+        seeAlsoIn: ['Media'],
+        default: false,
+      },
+      hide_stories_bar: {
+        section: 'Feed & Reading',
+        group: 'Hide from Feeds',
+        title: 'Hide Stories bar',
+        description: 'Hide the Stories tray.',
+        seeAlsoIn: ['Media'],
+        default: false,
+      },
+    });
+    await media.load();
+    Element.prototype.scrollIntoView ??= () => undefined;
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(vi.fn());
+    render(<OptionsDialog options={media} initialSection="Media" onClose={onClose} />);
+
+    const seeAlso = screen.getByRole('navigation', { name: 'See also' });
+    const chips = [...seeAlso.querySelectorAll('button')].map((chip) => chip.textContent);
+    expect(chips).toEqual(['Hide Reels barFeed & Reading', 'Hide Stories barFeed & Reading']);
+
+    await userEvent.click(button(/Hide Stories bar/));
+    const stories = field('checkbox', 'Hide Stories bar');
+    expect(screen.queryByRole('checkbox', { name: 'Video scrubber' })).toBeNull();
+    await vi.waitFor(() => {
+      expect(stories.closest('.fs-pulse')).toBeTruthy();
+      expect(scrollSpy).toHaveBeenCalled();
+      // Focus follows the jump rather than dropping with the unmounted chip.
+      expect(stories.getRootNode()).toHaveProperty('activeElement', stories);
+    });
+    // Feed & Reading itself has no chips pointing back.
+    expect(screen.queryByRole('navigation', { name: 'See also' })).toBeNull();
+    scrollSpy.mockRestore();
+  });
+
+  it('leaves out See also chips for hidden options and links to the same section', async () => {
+    const media = new Options(extensionStore, 'm2/options');
+    media.register({
+      video_scrubber: {
+        section: 'Media',
+        title: 'Video scrubber',
+        description: 'Seek feed videos.',
+        seeAlsoIn: ['Media'],
+        default: true,
+      },
+      hidden_bar: {
+        section: 'Feed & Reading',
+        title: 'Hidden bar',
+        description: 'Not listed.',
+        hiddenInList: true,
+        seeAlsoIn: ['Media'],
+        default: false,
+      },
+    });
+    await media.load();
+    render(<OptionsDialog options={media} initialSection="Media" onClose={onClose} />);
+    expect(field('checkbox', 'Video scrubber').isConnected).toBe(true);
+    expect(screen.queryByRole('navigation', { name: 'See also' })).toBeNull();
   });
 
   it('groups advanced options under collapsible disclosures and supports site pause switch', async () => {
@@ -881,8 +959,17 @@ describe('OptionsDialog panels', () => {
     const themeLibrary = createThemeLibrary(store);
     await Promise.all([siteSettings.ready, themeLibrary.ready]);
 
-    // Verify all 5 sites hydrate cleanly and register the exact same OptionSpec keys as their live adapters.
-    const adapters = [facebookSite, xSite, instagramSite, redditSite, gmailSite] as const;
+    // Verify all 8 sites hydrate cleanly and register the exact same OptionSpec keys as their live adapters.
+    const adapters = [
+      facebookSite,
+      xSite,
+      youtubeSite,
+      instagramSite,
+      redditSite,
+      gmailSite,
+      hackernewsSite,
+      truthSocialSite,
+    ] as const;
     for (const adapter of adapters) {
       const liveOptions = new Options(inMemoryStore(), `live/${adapter.id}/options`);
       for (const feature of adapter.features) {
@@ -891,7 +978,7 @@ describe('OptionsDialog panels', () => {
         }
       }
       const probe = createStandaloneSiteSession({
-        siteId: adapter.id as 'facebook' | 'x' | 'instagram' | 'reddit' | 'gmail',
+        siteId: adapter.id as SiteId,
         storagePrefix: `v2/${adapter.id}/424242`,
         store,
         siteSettings,

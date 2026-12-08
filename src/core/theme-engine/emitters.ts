@@ -1,23 +1,35 @@
 // Declarative WAAPI Interaction Emitter Compiler & ShadowRoot Runtime.
 //
-// Replaces 8 hardcoded click-effect branches with one data-driven burst engine:
-// - Pre-compiles deterministic `Keyframe[]` on theme load (zero per-click randomness)
+// Replaces hardcoded click-effect branches with one data-driven burst engine:
+// - Pre-evaluates expressions & colors once on theme load; caches deterministic `Keyframe[]`
+//   and supports lightweight seeded per-click randomization for `randomize: true` groups
 // - Runs inside an isolated ShadowRoot (zero host MutationObserver / style churn)
 // - Strictly Trusted Types safe (DOM APIs + inline cssText only, zero innerHTML)
 // - Respects `prefers-reduced-motion`, caps active nodes (`<= 24`), and supports
 //   `click` (interactive targets), `marginClick` (non-selection), and `keyPulse`.
 
+import type { RandomSource } from '../theme-effects/digital-rain/math';
 import type { ThemeColorScheme, ThemePalette } from '../theming/types';
 import type { EvalContext } from './expr';
-import type { EmitterGroupSpec, InteractionSpec } from './types';
+import type {
+  EmitterGroupSpec,
+  EmitterLayout,
+  EmitterMotion,
+  EmitterShape,
+  InteractionSpec,
+} from './types';
 import { OWN_ATTR } from '../surface';
-import { clamp, GOLDEN_ANGLE } from '../theme-effects/digital-rain/math';
+import { clamp, createRandom, GOLDEN_ANGLE, randomSeed } from '../theme-effects/digital-rain/math';
+import { isFullscreenSuspended, watchFullscreenSuspension } from '../theme-effects/fullscreen';
 import { getClickParamSpecs, resolveEffectParams } from '../theme-effects/param-specs';
+import { CANDY_COLORS } from '../theming/color';
 import { THEME_FONT_STACKS } from '../theming/types';
 import { evaluateColorCss, evaluateScalar, evaluateWhenGuard } from './expr';
 import { MAX_EMITTER_GROUPS } from './types';
 
 export const CLICK_FX_OWN_VALUE = 'theme-click-fx';
+/** Click effects draw over everything the page and the theme put on screen. */
+export const CLICK_FX_Z_INDEX = 2_147_483_645;
 export const MAX_ACTIVE_NODES = 24;
 export const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 const SELECTION_DRAG_THRESHOLD_PX = 6;
@@ -181,6 +193,20 @@ export function isInteractiveClickTarget(event: Event): boolean {
 }
 
 const DEFAULT_GLYPHS = 'ｱｳｶｷﾈ017Ξλ';
+
+/** Sprinkles come in every colour whatever the theme: the accent first, then the other five sweets. */
+const SPRINKLE_COLORS: readonly string[] = ['accent', ...CANDY_COLORS.slice(1)];
+/** Snow is white on a dark page and a cold tint of the text on a light one, where white would vanish. */
+const SNOW_LIGHT_COLOR = 'mix(text, accent, 0.45)';
+const SNOW_COLOR = `scheme(alpha(white, 0.96), ${SNOW_LIGHT_COLOR})`;
+/** Softer puff tint so the breath of snow below the pointer never flashes harshly over the page. */
+const SNOW_PUFF_COLOR = `scheme(alpha(white, 0.62), alpha(${SNOW_LIGHT_COLOR}, 0.55))`;
+/** Gravity keeps pulling, so a thrown particle is timed evenly rather than eased to a stop. */
+const LINEAR = 'linear';
+const DEFAULT_EMITTER_SEED = 1;
+const SEED_STEP = 0x9e_37_79_b1;
+const MIN_EMITTER_DURATION_MS = 120;
+const MAX_EMITTER_DURATION_MS = 1600;
 
 /* -------------------------------------------------------------------------- */
 /* Declarative Built-In Emitter Presets (Replacing 8 Hardcoded Branches)      */
@@ -454,6 +480,64 @@ export const EMITTER_PRESETS: Readonly<Record<string, InteractionSpec>> = {
       },
     ],
   },
+  sprinkles: {
+    click: [
+      {
+        when: 'style!=sprinkles',
+        shape: 'swirl',
+        layout: 'center',
+        motion: 'twirl',
+        count: 1,
+        size: '26 * $param.scale',
+        duration: 520,
+        colors: ['accent'],
+      },
+      {
+        when: 'style!=swirl',
+        shape: 'sprinkle',
+        layout: 'radial',
+        motion: 'pop-fall',
+        count: 11,
+        size: 'max(7, 9 * $param.scale)',
+        sizeVariance: '3 * $param.scale',
+        spread: '40 * $param.scale',
+        duration: 880,
+        stagger: 12,
+        colors: SPRINKLE_COLORS,
+      },
+    ],
+  },
+  snowflakes: {
+    click: [
+      {
+        when: 'style!=flakes',
+        shape: 'orb',
+        layout: 'center',
+        motion: 'expand',
+        randomize: true,
+        count: 1,
+        size: '26 * $param.scale',
+        offsetY: '14 * $param.scale',
+        duration: 380,
+        colors: [SNOW_PUFF_COLOR],
+      },
+      {
+        when: 'style!=puff',
+        shape: 'flake',
+        layout: 'golden-spiral',
+        motion: 'drift-fall',
+        randomize: true,
+        count: 7,
+        size: 'max(7, 9 * $param.scale)',
+        sizeVariance: '5 * $param.scale',
+        spread: '38 * $param.scale',
+        offsetY: '10 * $param.scale',
+        duration: 1200,
+        stagger: 32,
+        colors: [SNOW_COLOR, SNOW_COLOR, 'scheme(mix(white, sun, 0.4), mix(accent, sun, 0.5))'],
+      },
+    ],
+  },
 };
 
 /** Resolves `InteractionSpec` preset references and `extends`. */
@@ -490,24 +574,157 @@ interface CompiledParticle {
   readonly frames: Keyframe[];
   readonly duration: number;
   readonly delay: number;
+  /** Overrides the shared ease-out for motions that must keep their own timing. */
+  readonly easing?: string;
+}
+
+/** A six-armed snowflake: three hairlines crossing at the centre, cut to a circle. */
+function flakeCss(color: string): string {
+  const arm = (degrees: number): string =>
+    `linear-gradient(${degrees}deg, transparent calc(50% - 0.8px), ${color} calc(50% - 0.8px), ${color} calc(50% + 0.8px), transparent calc(50% + 0.8px))`;
+  return `border-radius:50%;background:${arm(0)}, ${arm(60)}, ${arm(120)};opacity:0;`;
+}
+
+/** A peppermint pinwheel: eight wedges alternating the colour with white. */
+function swirlCss(color: string): string {
+  const wedges: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    wedges.push(`${i % 2 === 0 ? color : '#ffffff'} ${i * 45}deg ${(i + 1) * 45}deg`);
+  }
+  return `border-radius:50%;background:conic-gradient(${wedges.join(', ')});box-shadow:0 0 0 1.5px #ffffff, 0 2px 6px rgb(0 0 0 / 18%);opacity:0;`;
+}
+
+interface ResolvedEmitterGroup {
+  readonly shape: EmitterShape;
+  readonly layout: EmitterLayout;
+  readonly motion: EmitterMotion;
+  readonly count: number;
+  readonly baseSize: number;
+  readonly sizeVariance: number;
+  readonly aspectRatio: number;
+  readonly ovalAspect: number;
+  readonly spread: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly randomize: boolean;
+  readonly duration: number;
+  readonly baseDelay: number;
+  readonly stagger: number;
+  readonly colors: readonly string[];
+  /** Pre-computed shape CSS per resolved color (empty only for `'glyph'`, whose font size varies per particle). */
+  readonly colorCss: readonly string[];
+  readonly glyphPool: readonly string[];
+}
+
+interface EmitterChannel {
+  readonly groups: readonly ResolvedEmitterGroup[];
+  /** Pre-compiled static burst, or `null` when any group re-randomizes per burst. */
+  readonly cached: readonly CompiledParticle[] | null;
+  readonly cascade: boolean;
+}
+
+const EMPTY_CHANNEL: EmitterChannel = { groups: [], cached: [], cascade: false };
+
+interface DriftBurst {
+  readonly breeze: number;
+  readonly lanes: readonly number[];
+}
+
+function createDriftBurst(
+  count: number,
+  spread: number,
+  rand: RandomSource,
+  shuffle: boolean,
+): DriftBurst {
+  const breeze = (rand() - 0.5) * spread * 0.55;
+  const lanes: number[] = [];
+  for (let k = 0; k < count; k++) {
+    const u = (k + 0.15 + rand() * 0.7) / Math.max(1, count);
+    lanes.push(u * 2 - 1);
+  }
+  if (shuffle) {
+    for (let k = lanes.length - 1; k > 0; k--) {
+      const j = Math.floor(rand() * (k + 1));
+      const tmp = lanes[k]!;
+      lanes[k] = lanes[j]!;
+      lanes[j] = tmp;
+    }
+  }
+  return { breeze, lanes };
+}
+
+function buildDriftFallKeyframes(
+  spread: number,
+  index: number,
+  rand: RandomSource,
+  burst: DriftBurst,
+): {
+  readonly dx: number;
+  readonly dy: number;
+  readonly frames: Keyframe[];
+  readonly easing: string;
+} {
+  // Tossed outward and mostly downward from below the pointer, with a gentle sinusoidal flutter
+  // as air drag catches each particle. Outer-wing particles can loft slightly higher off to the sides.
+  const lane = burst.lanes[index] ?? 0;
+  const absLane = Math.abs(lane);
+  const dx = lane * spread * (0.16 + rand() * 0.14);
+  const dy = spread * (0.04 + rand() * 0.14);
+  const reachX = lane * spread * (0.85 + rand() * 0.6);
+  const fall = spread * (1.05 + rand() * 0.8);
+  const vy0 = absLane > 0.55 ? -spread * (0.65 + rand() * 1.45) : -spread * (0.12 + rand() * 0.52);
+  const swayAmp = spread * (0.14 + rand() * 0.18);
+  const swayDir = rand() < 0.5 ? 1 : -1;
+  const swayCycles = 1.2 + rand() * 0.8;
+  const startDeg = Math.round(rand() * 60);
+  const spinDeg = (rand() < 0.5 ? 1 : -1) * (75 + rand() * 145);
+  const peakAlpha = 0.74 + rand() * 0.22;
+  const alphaAt = (factor: number): number => Math.round(peakAlpha * factor * 100) / 100;
+  const at = (t: number, scale: number): string => {
+    const out = 1 - (1 - t) ** 2.15;
+    const sway = Math.sin(t * Math.PI * swayCycles) * swayDir * swayAmp * t ** 0.85;
+    const x = reachX * out + burst.breeze * t + sway;
+    const y = vy0 * t * (1 - t) + fall * t ** 1.45;
+    return `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) rotate(${Math.round(startDeg + spinDeg * t)}deg) scale(${scale})`;
+  };
+  return {
+    dx,
+    dy,
+    easing: LINEAR,
+    frames: [
+      { transform: at(0, 0.35), opacity: 0 },
+      { transform: at(0.14, 0.94), opacity: alphaAt(0.92), offset: 0.14 },
+      { transform: at(0.32, 1), opacity: alphaAt(1), offset: 0.32 },
+      { transform: at(0.56, 0.96), opacity: alphaAt(0.82), offset: 0.56 },
+      { transform: at(0.8, 0.84), opacity: alphaAt(0.45), offset: 0.8 },
+      { transform: at(1, 0.62), opacity: 0 },
+    ],
+  };
 }
 
 function buildParticleKeyframes(
-  group: EmitterGroupSpec,
+  group: ResolvedEmitterGroup,
   index: number,
-  count: number,
-  spread: number,
-): { readonly dx: number; readonly dy: number; readonly frames: Keyframe[] } {
-  const aspect = group.aspectRatio ?? 1;
+  rand: RandomSource,
+): {
+  readonly dx: number;
+  readonly dy: number;
+  readonly frames: Keyframe[];
+  readonly easing?: string;
+} {
+  const { count, spread, aspectRatio: aspect } = group;
 
   if (group.motion === 'expand') {
+    const jitterX = group.randomize ? (rand() - 0.5) * 8 : 0;
+    const jitterY = group.randomize ? (rand() - 0.5) * 4 : 0;
+    const scaleBias = group.randomize ? 0.9 + rand() * 0.2 : 1;
     return {
-      dx: 0,
-      dy: 0,
+      dx: jitterX,
+      dy: jitterY,
       frames: [
-        { transform: 'scale(0.22)', opacity: 0 },
-        { transform: 'scale(0.55)', opacity: 0.78, offset: 0.18 },
-        { transform: 'scale(1.12)', opacity: 0 },
+        { transform: `scale(${(0.22 * scaleBias).toFixed(2)})`, opacity: 0 },
+        { transform: `scale(${(0.55 * scaleBias).toFixed(2)})`, opacity: 0.78, offset: 0.18 },
+        { transform: `scale(${(1.12 * scaleBias).toFixed(2)})`, opacity: 0 },
       ],
     };
   }
@@ -581,6 +798,49 @@ function buildParticleKeyframes(
           offset: 0.8,
         },
         { transform: at(dx, fall, spin, 0.75), opacity: 0 },
+      ],
+    };
+  }
+
+  if (group.motion === 'pop-fall') {
+    // Thrown up and outward, then pulled down. Every frame sits on one parabola, so
+    // the piece hangs at the top of its arc and gathers speed as it drops.
+    const angle = index * GOLDEN_ANGLE;
+    const reach = Math.cos(angle) * spread * (0.9 + (index % 3) * 0.35);
+    const launch = spread * (1.5 + (index % 4) * 0.28);
+    const gravity = spread * 3.3;
+    const spin = (index % 2 === 0 ? 1 : -1) * (260 + (index % 5) * 70);
+    const tilt = (index * 47) % 180;
+    const at = (t: number): string => {
+      const x = reach * t;
+      const y = -launch * t + gravity * t * t;
+      const grown = Math.min(1, 0.4 + t * 4);
+      return `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) rotate(${Math.round(tilt + spin * t)}deg) scale(${grown.toFixed(2)})`;
+    };
+    return {
+      dx: 0,
+      dy: 0,
+      easing: LINEAR,
+      frames: [
+        { transform: at(0), opacity: 0 },
+        { transform: at(0.08), opacity: 1, offset: 0.08 },
+        { transform: at(0.3), opacity: 1, offset: 0.3 },
+        { transform: at(0.55), opacity: 1, offset: 0.55 },
+        { transform: at(0.8), opacity: 0.9, offset: 0.8 },
+        { transform: at(1), opacity: 0 },
+      ],
+    };
+  }
+
+  if (group.motion === 'twirl') {
+    return {
+      dx: 0,
+      dy: 0,
+      frames: [
+        { transform: 'rotate(0deg) scale(0.2)', opacity: 0 },
+        { transform: 'rotate(150deg) scale(1)', opacity: 1, offset: 0.32 },
+        { transform: 'rotate(250deg) scale(1.05)', opacity: 0.9, offset: 0.7 },
+        { transform: 'rotate(320deg) scale(1.2)', opacity: 0 },
       ],
     };
   }
@@ -670,97 +930,192 @@ function finiteClamped(raw: unknown, min: number, max: number, fallback: number)
   return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, min, max) : fallback;
 }
 
-/** Pre-compiles emitter groups into ready-to-spawn particle descriptors (zero per-click math). */
-export function compileEmitterGroups(
+function buildShapeCss(
+  shape: EmitterShape,
+  color: string,
+  borderWidth: number,
+  glow: number,
+): string {
+  switch (shape) {
+    case 'ring':
+    case 'oval':
+      return `border-radius:50%;border:${borderWidth}px solid ${color};box-shadow:0 0 ${glow}px ${color};opacity:0;`;
+    case 'orb':
+      return `border-radius:50%;background:radial-gradient(circle, ${color} 0%, ${color} 45%, transparent 75%);opacity:0;`;
+    case 'spark':
+      return `border-radius:1px;transform-origin:0 50%;background:linear-gradient(90deg, transparent, ${color} 55%);opacity:0;`;
+    case 'petal':
+      return `border-radius:0 100% 0 100%;background:linear-gradient(135deg, ${color} 0%, transparent 100%);opacity:0;`;
+    case 'bubble':
+      return `border-radius:50%;border:1px solid ${color};background:radial-gradient(circle at 32% 28%, rgb(255 255 255 / 90%) 0%, rgb(255 255 255 / 20%) 45%, transparent 100%);opacity:0;`;
+    case 'sprinkle':
+      return `border-radius:999px;background:${color};box-shadow:inset 0 -1px 0 rgb(0 0 0 / 16%);opacity:0;`;
+    case 'swirl':
+      return swirlCss(color);
+    case 'flake':
+      return flakeCss(color);
+    case 'glyph':
+      return '';
+  }
+}
+
+/** Pre-evaluates emitter group expressions and colors once per theme sync. */
+function resolveEmitterGroups(
   groups: readonly EmitterGroupSpec[] | undefined,
   ctx: EvalContext,
-): readonly CompiledParticle[] {
+): readonly ResolvedEmitterGroup[] {
   if (!Array.isArray(groups) || groups.length === 0) {
     return [];
   }
-  const out: CompiledParticle[] = [];
+  const out: ResolvedEmitterGroup[] = [];
   for (const group of groups.slice(0, MAX_EMITTER_GROUPS)) {
     if (!group || typeof group !== 'object' || !evaluateWhenGuard(group.when, ctx)) {
       continue;
     }
-    const count = Math.round(clamp(evaluateScalar(group.count, ctx, 1), 1, 12));
-    const baseSize = clamp(evaluateScalar(group.size, ctx, 12), 2, 160);
-    const spread = clamp(evaluateScalar(group.spread, ctx, 24), 4, 140);
-    const duration = Math.round(finiteClamped(group.duration, 120, 1600, 360));
-    const baseDelay = Math.round(finiteClamped(group.delay, 0, 400, 0));
-    const stagger = Math.round(finiteClamped(group.stagger, 0, 120, 0));
-    const sizeVariance = clamp(evaluateScalar(group.sizeVariance, ctx, 0), -24, 24);
     const rawColors: readonly unknown[] = Array.isArray(group.colors) ? group.colors : [];
-    const resolvedColors =
+    const colors =
       rawColors.length > 0
         ? rawColors.map((c: unknown) => evaluateColorCss(typeof c === 'string' ? c : 'accent', ctx))
         : [evaluateColorCss('accent', ctx)];
-    const glyphPool = group.shape === 'glyph' ? resolveGlyphPool(group.glyphs, ctx) : [];
+    const borderWidth = Number(finiteClamped(group.borderWidth, 0.5, 6, 1.25).toFixed(2));
+    const glow = Math.round(finiteClamped(group.glow, 0, 32, 6));
+    const colorCss =
+      group.shape === 'glyph'
+        ? []
+        : colors.map((color) => buildShapeCss(group.shape, color, borderWidth, glow));
+    out.push({
+      shape: group.shape,
+      layout: group.layout,
+      motion: group.motion,
+      count: Math.round(clamp(evaluateScalar(group.count, ctx, 1), 1, 12)),
+      baseSize: clamp(evaluateScalar(group.size, ctx, 12), 2, 160),
+      sizeVariance: clamp(evaluateScalar(group.sizeVariance, ctx, 0), -24, 24),
+      aspectRatio: group.aspectRatio ?? 1,
+      ovalAspect: finiteClamped(group.aspectRatio, 0.2, 3, 0.62),
+      spread: clamp(evaluateScalar(group.spread, ctx, 24), 4, 140),
+      offsetX: clamp(evaluateScalar(group.offsetX, ctx, 0), -80, 80),
+      offsetY: clamp(evaluateScalar(group.offsetY, ctx, 0), -80, 80),
+      randomize: Boolean(group.randomize),
+      duration: Math.round(
+        finiteClamped(group.duration, MIN_EMITTER_DURATION_MS, MAX_EMITTER_DURATION_MS, 360),
+      ),
+      baseDelay: Math.round(finiteClamped(group.delay, 0, 400, 0)),
+      stagger: Math.round(finiteClamped(group.stagger, 0, 120, 0)),
+      colors,
+      colorCss,
+      glyphPool: group.shape === 'glyph' ? resolveGlyphPool(group.glyphs, ctx) : [],
+    });
+  }
+  return out;
+}
 
-    for (let i = 0; i < count; i++) {
-      const color = resolvedColors[i % resolvedColors.length]!;
+/** Materializes pre-evaluated emitter groups into ready-to-spawn particle descriptors. */
+function instantiateEmitterGroups(
+  groups: readonly ResolvedEmitterGroup[],
+  seed: number,
+): readonly CompiledParticle[] {
+  if (groups.length === 0) {
+    return [];
+  }
+  const out: CompiledParticle[] = [];
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+    const group = groups[groupIndex]!;
+    const baseSeed = group.randomize ? seed : DEFAULT_EMITTER_SEED;
+    const groupSeed = (baseSeed + Math.imul(groupIndex + 1, SEED_STEP)) >>> 0;
+    const rand = createRandom(groupSeed);
+    const driftBurst =
+      group.motion === 'drift-fall'
+        ? createDriftBurst(group.count, group.spread, rand, group.randomize)
+        : null;
+
+    for (let i = 0; i < group.count; i++) {
+      const colorIndex =
+        group.randomize && group.colors.length > 1
+          ? Math.floor(rand() * group.colors.length)
+          : i % group.colors.length;
       let delta = 0;
-      if (sizeVariance !== 0) {
-        if (group.shape === 'bubble') {
-          delta = (i % 3) * sizeVariance;
+      if (group.sizeVariance !== 0) {
+        if (group.randomize) {
+          delta = (-0.35 + rand() * 1.2) * group.sizeVariance;
+        } else if (group.shape === 'bubble') {
+          delta = (i % 3) * group.sizeVariance;
         } else if (i % 3 === 0) {
-          delta = sizeVariance;
+          delta = group.sizeVariance;
         }
       }
-      const sz = Math.max(2, Math.round(baseSize + delta));
-      const aspect = group.shape === 'oval' ? finiteClamped(group.aspectRatio, 0.2, 3, 0.62) : 1;
+      const sz = Math.max(2, Math.round(group.baseSize + delta));
+      const aspect = group.shape === 'oval' ? group.ovalAspect : 1;
       const width = sz;
-      const height = group.shape === 'spark' ? 1.5 : Math.max(2, Math.round(sz * aspect));
-      const { dx, dy, frames } = buildParticleKeyframes(group, i, count, spread);
-
-      let css = '';
-      let text: string | undefined;
-      switch (group.shape) {
-        case 'ring':
-        case 'oval': {
-          const bw =
-            typeof group.borderWidth === 'number' && Number.isFinite(group.borderWidth)
-              ? Number(clamp(group.borderWidth, 0.5, 6).toFixed(2))
-              : 1.25;
-          const glow =
-            typeof group.glow === 'number' && Number.isFinite(group.glow)
-              ? Math.round(clamp(group.glow, 0, 32))
-              : 6;
-          css = `border-radius:50%;border:${bw}px solid ${color};box-shadow:0 0 ${glow}px ${color};opacity:0;`;
-          break;
-        }
-        case 'orb':
-          css = `border-radius:50%;background:radial-gradient(circle, ${color} 0%, ${color} 45%, transparent 75%);opacity:0;`;
-          break;
-        case 'spark':
-          css = `border-radius:1px;transform-origin:0 50%;background:linear-gradient(90deg, transparent, ${color} 55%);opacity:0;`;
-          break;
-        case 'petal':
-          css = `border-radius:0 100% 0 100%;background:linear-gradient(135deg, ${color} 0%, transparent 100%);opacity:0;`;
-          break;
-        case 'bubble':
-          css = `border-radius:50%;border:1px solid ${color};background:radial-gradient(circle at 32% 28%, rgb(255 255 255 / 90%) 0%, rgb(255 255 255 / 20%) 45%, transparent 100%);opacity:0;`;
-          break;
-        case 'glyph':
-          css = `font:600 ${sz}px/1 ${THEME_FONT_STACKS.mono};color:${color};text-shadow:0 0 6px ${color};opacity:0;`;
-          text = glyphPool[(i * 3) % glyphPool.length] ?? '1';
-          break;
+      let height = Math.max(2, Math.round(sz * aspect));
+      if (group.shape === 'spark') {
+        height = 1.5;
+      } else if (group.shape === 'sprinkle') {
+        height = Math.max(3, Math.round(sz * 0.36));
       }
+      const { dx, dy, frames, easing } =
+        driftBurst === null
+          ? buildParticleKeyframes(group, i, rand)
+          : buildDriftFallKeyframes(group.spread, i, rand, driftBurst);
+
+      let css: string;
+      let text: string | undefined;
+      if (group.shape === 'glyph') {
+        const color = group.colors[colorIndex]!;
+        css = `font:600 ${sz}px/1 ${THEME_FONT_STACKS.mono};color:${color};text-shadow:0 0 6px ${color};opacity:0;`;
+        text = group.glyphPool[(i * 3) % group.glyphPool.length] ?? '1';
+      } else {
+        css = group.colorCss[colorIndex] ?? '';
+      }
+
+      const duration = group.randomize
+        ? Math.round(
+            clamp(
+              group.duration * (0.84 + rand() * 0.32),
+              MIN_EMITTER_DURATION_MS,
+              MAX_EMITTER_DURATION_MS,
+            ),
+          )
+        : group.duration;
+      const delay = group.randomize
+        ? group.baseDelay + Math.round(i * group.stagger * (0.55 + rand() * 0.9))
+        : group.baseDelay + i * group.stagger;
 
       out.push({
-        dx,
-        dy,
+        dx: dx + group.offsetX,
+        dy: dy + group.offsetY,
         width,
         height,
         css,
         ...(text === undefined ? {} : { text }),
         frames,
         duration,
-        delay: baseDelay + i * stagger,
+        delay,
+        ...(easing === undefined ? {} : { easing }),
       });
     }
   }
   return out;
+}
+
+function resolveChannel(
+  specs: readonly EmitterGroupSpec[] | undefined,
+  ctx: EvalContext,
+  cascade: boolean,
+): EmitterChannel {
+  const groups = resolveEmitterGroups(specs, ctx);
+  const cached = groups.some((g) => g.randomize)
+    ? null
+    : instantiateEmitterGroups(groups, DEFAULT_EMITTER_SEED);
+  return { groups, cached, cascade };
+}
+
+/** Pre-compiles emitter groups into ready-to-spawn particle descriptors (deterministic for a given seed). */
+export function compileEmitterGroups(
+  groups: readonly EmitterGroupSpec[] | undefined,
+  ctx: EvalContext,
+  seed: number = DEFAULT_EMITTER_SEED,
+): readonly CompiledParticle[] {
+  return instantiateEmitterGroups(resolveEmitterGroups(groups, ctx), seed);
 }
 
 export interface InteractionSyncConfig {
@@ -801,10 +1156,9 @@ export function mountInteractionEmitters(
   const reducedMotion = doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)');
   const prefersReduced = (): boolean => reducedMotion?.matches ?? false;
 
-  let clickParticles: readonly CompiledParticle[] = [];
-  let marginParticles: readonly CompiledParticle[] = [];
-  let cascadeOnClick = false;
-  let cascadeOnMargin = false;
+  let clickChannel: EmitterChannel = EMPTY_CHANNEL;
+  let marginChannel: EmitterChannel = EMPTY_CHANNEL;
+  let burstSeq = 0;
   let overlay: HTMLDivElement | null = null;
   let particleRoot: ParentNode | null = null;
   let pointerAttached = false;
@@ -812,6 +1166,11 @@ export function mountInteractionEmitters(
   let disposed = false;
   let marginDown: MarginDownState | null = null;
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const nextBurstSeed = (): number => {
+    burstSeq = (burstSeq + 1) >>> 0;
+    return (randomSeed() ^ Math.imul(burstSeq, SEED_STEP)) >>> 0;
+  };
 
   const ensureOverlay = (): ParentNode | null => {
     if (disposed) {
@@ -827,8 +1186,7 @@ export function mountInteractionEmitters(
     overlay = doc.createElement('div');
     overlay.setAttribute(OWN_ATTR, CLICK_FX_OWN_VALUE);
     overlay.setAttribute('aria-hidden', 'true');
-    overlay.style.cssText =
-      'position:fixed;inset:0;z-index:2147483645;pointer-events:none;overflow:hidden;contain:strict;';
+    overlay.style.cssText = `position:fixed;inset:0;z-index:${CLICK_FX_Z_INDEX};pointer-events:none;overflow:hidden;contain:strict;`;
     particleRoot =
       typeof overlay.attachShadow === 'function' ? overlay.attachShadow({ mode: 'open' }) : overlay;
     target.append(overlay);
@@ -838,6 +1196,14 @@ export function mountInteractionEmitters(
   const cascade = (x: number, y: number): void => {
     if (!disposed && onBurst && win.innerWidth > 0 && win.innerHeight > 0) {
       onBurst(x / win.innerWidth, y / win.innerHeight);
+    }
+  };
+
+  const unmountOverlayIfEmpty = (): void => {
+    if (overlay && particleRoot && particleRoot.childElementCount === 0) {
+      overlay.remove();
+      overlay = null;
+      particleRoot = null;
     }
   };
 
@@ -869,33 +1235,37 @@ export function mountInteractionEmitters(
         const anim = el.animate(p.frames, {
           duration: p.duration,
           delay: p.delay,
-          easing: EASE_OUT,
+          easing: p.easing ?? EASE_OUT,
           fill: 'forwards',
         });
-        anim.onfinish = () => el.remove();
-        anim.oncancel = () => el.remove();
+        const cleanup = (): void => {
+          el.remove();
+          unmountOverlayIfEmpty();
+        };
+        anim.onfinish = cleanup;
+        anim.oncancel = cleanup;
       } else {
         const timer = setTimeout(() => {
           pendingTimers.delete(timer);
           el.remove();
+          unmountOverlayIfEmpty();
         }, p.duration + p.delay);
         pendingTimers.add(timer);
       }
     }
   };
 
-  const emit = (
-    particles: readonly CompiledParticle[],
-    shouldCascade: boolean,
-    x: number,
-    y: number,
-  ): void => {
-    if (prefersReduced()) {
+  const emit = (channel: EmitterChannel, x: number, y: number): void => {
+    if (prefersReduced() || isFullscreenSuspended(doc)) {
       return;
     }
-    if (shouldCascade) {
+    if (channel.cascade) {
       cascade(x, y);
     }
+    if (channel.groups.length === 0) {
+      return;
+    }
+    const particles = channel.cached ?? instantiateEmitterGroups(channel.groups, nextBurstSeed());
     spawnBatch(particles, x, y);
   };
 
@@ -905,7 +1275,7 @@ export function mountInteractionEmitters(
 
   const onPointerDown = (event: Event): void => {
     const pe = event as PointerEvent;
-    if (pe.button !== 0 || prefersReduced()) {
+    if (pe.button !== 0 || prefersReduced() || isFullscreenSuspended(doc)) {
       return;
     }
     if (!isInteractiveClickTarget(pe)) {
@@ -915,7 +1285,7 @@ export function mountInteractionEmitters(
       return;
     }
     marginDown = null;
-    emit(clickParticles, cascadeOnClick, pe.clientX, pe.clientY);
+    emit(clickChannel, pe.clientX, pe.clientY);
   };
 
   const onClick = (event: Event): void => {
@@ -927,6 +1297,7 @@ export function mountInteractionEmitters(
       me.button !== 0 ||
       me.detail === 0 ||
       prefersReduced() ||
+      isFullscreenSuspended(doc) ||
       isInteractiveClickTarget(me)
     ) {
       return;
@@ -934,19 +1305,40 @@ export function mountInteractionEmitters(
     if (shouldSuppressMarginClick(doc.getSelection?.(), down, me.clientX, me.clientY)) {
       return;
     }
-    emit(marginParticles, cascadeOnMargin, me.clientX, me.clientY);
+    emit(marginChannel, me.clientX, me.clientY);
+  };
+
+  let stopFullscreenWatch: (() => void) | undefined;
+
+  const clearOverlayHost = (): void => {
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
+    overlay?.remove();
+    overlay = null;
+    particleRoot = null;
   };
 
   const syncListeners = (): void => {
-    const needClick = !disposed && (marginParticles.length > 0 || cascadeOnMargin);
+    const needClick = !disposed && (marginChannel.groups.length > 0 || marginChannel.cascade);
     // Keep `pointerdown` attached whenever `click` is active to track `marginDown` drag/selection state.
-    const needPointer = !disposed && (clickParticles.length > 0 || cascadeOnClick || needClick);
+    const needPointer =
+      !disposed && (clickChannel.groups.length > 0 || clickChannel.cascade || needClick);
     if (needPointer !== pointerAttached) {
       pointerAttached = needPointer;
       if (needPointer) {
         doc.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+        stopFullscreenWatch = watchFullscreenSuspension(doc, (suspended) => {
+          if (suspended) {
+            clearMarginGesture();
+            clearOverlayHost();
+          }
+        });
       } else {
         doc.removeEventListener('pointerdown', onPointerDown, { capture: true });
+        stopFullscreenWatch?.();
+        stopFullscreenWatch = undefined;
       }
     }
     if (needClick !== clickAttached) {
@@ -963,9 +1355,7 @@ export function mountInteractionEmitters(
       }
     }
     if (!needPointer) {
-      overlay?.remove();
-      overlay = null;
-      particleRoot = null;
+      clearOverlayHost();
     }
   };
 
@@ -982,33 +1372,31 @@ export function mountInteractionEmitters(
         params: mergedParams,
         signals: config.signals ?? {},
       };
-      clickParticles = compileEmitterGroups(spec?.click, ctx);
-      marginParticles = compileEmitterGroups(spec?.marginClick?.emitters, ctx);
       const interactive = config.interactive !== false;
       const canCascade = config.canCascade !== false;
-      cascadeOnClick =
-        interactive && Boolean(config.alwaysCascade || (canCascade && spec?.cascadeBackdrop));
-      cascadeOnMargin =
+      clickChannel = resolveChannel(
+        spec?.click,
+        ctx,
+        interactive && Boolean(config.alwaysCascade || (canCascade && spec?.cascadeBackdrop)),
+      );
+      marginChannel = resolveChannel(
+        spec?.marginClick?.emitters,
+        ctx,
         interactive &&
-        Boolean(config.alwaysCascade || (canCascade && spec?.marginClick?.cascadeBackdrop));
+          Boolean(config.alwaysCascade || (canCascade && spec?.marginClick?.cascadeBackdrop)),
+      );
       syncListeners();
     },
     triggerAt(clientX, clientY): void {
-      emit(clickParticles, cascadeOnClick, clientX, clientY);
+      emit(clickChannel, clientX, clientY);
     },
     dispose(): void {
       if (disposed) {
         return;
       }
       disposed = true;
-      for (const timer of pendingTimers) {
-        clearTimeout(timer);
-      }
-      pendingTimers.clear();
-      clickParticles = [];
-      marginParticles = [];
-      cascadeOnClick = false;
-      cascadeOnMargin = false;
+      clickChannel = EMPTY_CHANNEL;
+      marginChannel = EMPTY_CHANNEL;
       syncListeners();
     },
   };

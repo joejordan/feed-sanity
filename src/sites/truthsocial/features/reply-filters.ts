@@ -133,11 +133,14 @@ function trySelectReplySort(
 ): { readonly status: 'done' | 'clicked' | 'missing'; readonly button: HTMLButtonElement | null } {
   let trigger: HTMLButtonElement | null = null;
   for (const btn of doc.querySelectorAll<HTMLButtonElement>('main button')) {
-    if (btn === ignoreButton || btn.hasAttribute(OWN_ATTR)) {
+    if (btn.hasAttribute(OWN_ATTR)) {
       continue;
     }
     const text = (btn.textContent ?? '').trim().toLowerCase();
     if (text === targetSort) {
+      if (btn === ignoreButton) {
+        continue;
+      }
       return { status: 'done', button: btn };
     }
     if (text === 'trending' || VALID_REPLY_SORTS.has(text) || text.startsWith('sort by')) {
@@ -737,7 +740,12 @@ export default defineTruthSocialFeature({
       syncIfReady();
     });
     options.watch('ts_replies_default_sort', (val) => {
-      defaultSort = parseReplySort(val);
+      const next = parseReplySort(val);
+      if (next !== defaultSort) {
+        defaultSort = next;
+        sortAttemptedForPath = null;
+        lastAppliedSortButton = null;
+      }
       syncIfReady();
     });
     options.watch('ts_replies_highlight_op', (val) => {

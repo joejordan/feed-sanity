@@ -507,59 +507,53 @@
   background: var(--fs-hover);
 }
 
-/* Active Studio strip inside Theme card */
-.qp-studio-bar {
+/* Theme card header: current/pointed-at theme badge on the left, fixed effect controls on the right */
+.qp-theme-head {
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px;
-  background: var(--fs-accent-surface);
-  border-bottom: 1px solid var(--fs-divider-subtle);
-}
-
-.qp-studio-info {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--fs-text);
 }
 
-.qp-studio-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  border: 1px solid rgb(255 255 255 / 22%);
-  flex: none;
-}
-
-.qp-studio-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.qp-studio-actions {
+.qp-theme-fx {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: none;
 }
 
+.qp-theme-badge {
+  display: flex;
+  min-width: 0;
+}
+
+.qp-theme-badge .fs-badge {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The badge is naming what the pointer is on, not the theme in use. */
+.qp-theme-badge[data-pointed] .fs-badge {
+  box-shadow: inset 0 0 0 1px var(--fs-divider);
+  background: transparent;
+  color: var(--fs-text);
+}
+
 .qp-mini-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
   border: 1px solid var(--fs-divider);
   border-radius: 6px;
   background: var(--fs-card-bg);
   color: var(--fs-text);
-  font: 550 11px / 1 var(--fs-font);
   cursor: pointer;
 }
 
@@ -572,30 +566,293 @@
   color: var(--fs-accent);
 }
 
-/* Quick Theme swatch dots + inline polarity action */
+.qp-mini-btn:focus-visible {
+  outline: 2px solid var(--fs-accent);
+  outline-offset: 1px;
+}
+
+.qp-fx-group {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 1px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 6px;
+  background: var(--fs-control-bg);
+  box-sizing: border-box;
+}
+
+.qp-fx-seg {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fs-text-secondary);
+  font: 550 10.5px / 1 var(--fs-font);
+  cursor: pointer;
+}
+
+.qp-fx-seg:hover {
+  color: var(--fs-text);
+  background: var(--fs-hover);
+}
+
+.qp-fx-seg[aria-pressed="true"] {
+  background: var(--fs-card-bg);
+  color: var(--fs-accent);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.qp-fx-seg:focus-visible {
+  outline: 2px solid var(--fs-accent);
+  outline-offset: -1px;
+}
+
+/* A row of buttons that scrolls sideways: faded edges and an arrow where there is more */
+.qp-strip {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+
+.qp-strip-track {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+  /* Room for focus rings and the active ring, which the scroll box would clip. */
+  padding: 3px;
+  margin: -3px;
+}
+
+.qp-strip-track::-webkit-scrollbar {
+  display: none;
+}
+
+.qp-strip-track > * {
+  scroll-snap-align: start;
+}
+
+/* An edge with more content beyond it fades out. */
+.qp-strip:is([data-more-start], [data-more-end]) .qp-strip-track {
+  mask-image: linear-gradient(
+    90deg,
+    var(--qp-fade-start, #000),
+    #000 20px,
+    #000 calc(100% - 20px),
+    var(--qp-fade-end, #000)
+  );
+}
+
+.qp-strip[data-more-start] {
+  --qp-fade-start: transparent;
+}
+
+.qp-strip[data-more-end] {
+  --qp-fade-end: transparent;
+}
+
+.qp-strip-arrow {
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 52%);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.12s ease;
+}
+
+.qp-strip-arrow[hidden] {
+  display: none;
+}
+
+.qp-strip-arrow[data-side="start"] {
+  right: auto;
+  left: -2px;
+  transform: translateY(-50%) scaleX(-1);
+}
+
+.qp-strip:hover .qp-strip-arrow,
+.qp-strip:focus-within .qp-strip-arrow {
+  opacity: 1;
+}
+
+.qp-strip-arrow:hover {
+  background: rgb(0 0 0 / 72%);
+}
+
+/* Live Themes rail: small screens, each a full animated scene */
+.qp-live-rail {
+  display: flex;
+  padding: 7px 10px 1px;
+}
+
+.qp-live-track {
+  gap: 6px;
+}
+
+.qp-live-tile {
+  position: relative;
+  flex: none;
+  width: 112px;
+  height: 52px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--fs-divider);
+  border-radius: 8px;
+  background: var(--fs-control-bg);
+  color: #fff;
+  font: 600 10.5px / 1.2 var(--fs-font);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.14s ease,
+    border-color 0.12s ease;
+}
+
+.qp-live-tile:hover {
+  border-color: var(--fs-accent);
+  transform: translateY(-1px);
+}
+
+.qp-live-tile[aria-pressed="true"] {
+  border-color: var(--fs-accent);
+  box-shadow: 0 0 0 2px var(--fs-focus-ring);
+}
+
+.qp-live-tile:focus-visible,
+.qp-swatch-btn:focus-visible,
+.qp-swatch-all:focus-visible,
+.qp-saved-chip:focus-visible {
+  /* Tighter than the shared button ring, so the scroll box does not clip it. */
+  outline-offset: 1px;
+}
+
+.qp-live-art {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.6s ease;
+}
+
+.qp-live-tile:hover .qp-live-art {
+  transform: scale(1.06);
+}
+
+/* Scrim that keeps the name readable over light scenes too. */
+.qp-live-name {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 14px 6px 5px;
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    rgb(0 0 0 / 0%) 0%,
+    rgb(0 0 0 / 58%) 46%,
+    rgb(0 0 0 / 82%) 100%
+  );
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 70%);
+  white-space: nowrap;
+}
+
+.qp-live-mark {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 52%);
+  color: #fff;
+}
+
+.qp-live-tile[aria-pressed="true"] .qp-live-mark {
+  background: var(--fs-accent);
+  color: var(--fs-accent-text, #fff);
+}
+
+.qp-live-season {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 60%);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+.qp-live-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 96px;
+  padding: 0 10px;
+  color: var(--fs-text);
+}
+
+.qp-live-more-count {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.qp-live-more-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--fs-text-secondary);
+}
+
+/* Color theme dots in a scrolling strip + inline polarity action */
 .qp-swatches-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 5px 10px;
 }
 
 .qp-swatches {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  min-width: 0;
+  gap: 6px;
 }
 
 .qp-swatch-btn {
   position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  width: 25px;
-  height: 25px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 2px solid var(--fs-divider);
   border-radius: 999px;
@@ -616,14 +873,37 @@
 }
 
 .qp-swatch-fill {
-  width: 17px;
-  height: 17px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   display: block;
 }
 
-.qp-swatch-default {
-  background: linear-gradient(135deg, #f3f4f6 50%, #1f2937 50%);
+.qp-swatch-divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--fs-divider-subtle);
+}
+
+.qp-swatch-all {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 9px 0 11px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 999px;
+  background: var(--fs-control-bg);
+  color: var(--fs-text-secondary);
+  font: 600 11px / 1 var(--fs-font);
+  cursor: pointer;
+}
+
+.qp-swatch-all:hover {
+  background: var(--fs-hover);
+  color: var(--fs-text);
 }
 
 .qp-swatch-actions {
@@ -654,6 +934,14 @@
   color: var(--fs-text);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .qp-live-tile:hover,
+  .qp-live-tile:hover .qp-live-art,
+  .qp-swatch-btn:hover {
+    transform: none;
+  }
+}
+
 /* My Themes horizontal pill strip inside Quick Popup */
 .qp-saved-section {
   display: flex;
@@ -677,15 +965,7 @@
 }
 
 .qp-saved-list {
-  display: flex;
-  align-items: center;
   gap: 5px;
-  overflow-x: auto;
-  padding-bottom: 1px;
-}
-
-.qp-saved-list::-webkit-scrollbar {
-  height: 6px;
 }
 
 .qp-saved-chip {

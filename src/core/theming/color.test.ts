@@ -3,6 +3,7 @@ import {
   classifyBrandMatch,
   compositeOver,
   hasChromaticShadowColor,
+  hexWithAlpha,
   isNeutralColor,
   isOppositePolarityNeutral,
   mapBrandColorToPalette,
@@ -33,6 +34,19 @@ describe('core/theming/color', () => {
     expect(parseCssColor('hsl(204 88% 53%)')).toMatchObject({ a: 1 });
     expect(parseCssColor('transparent')).toEqual({ r: 0, g: 0, b: 0, a: 0 });
     expect(parseCssColor('var(--x-bg)')).toBeNull();
+    // Tailwind v4 oklch() colors (achromatic, chromatic, percentage lightness, alpha)
+    expect(parseCssColor('oklch(0 0 0)')).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(parseCssColor('oklch(1 0 0)')).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(parseCssColor('oklch(100% 0 none / 50%)')).toEqual({ r: 255, g: 255, b: 255, a: 0.5 });
+    const twRed = parseCssColor('oklch(0.637 0.237 25.331)');
+    expect(twRed).not.toBeNull();
+    expect(twRed!.r).toBeGreaterThan(220);
+    expect(twRed!.g).toBeLessThan(80);
+    expect(twRed!.b).toBeLessThan(80);
+    expect(parseCssColor('oklch(0.5 -0.1 20)')).toBeNull();
+    // Tailwind v4 oklch() box-shadow tokens must be detected and remapped.
+    expect(hasChromaticShadowColor('0 0 0 2px oklch(0.637 0.237 25.331)')).toBe(true);
+    expect(remapBoxShadow('0 0 0 1px oklch(0.95 0 0 / 0.2)', 'dark', [], warmPaper)).not.toBeNull();
   });
 
   it('distinguishes neutral UI chrome (including X Dim slate) from chromatic status/brand hues', () => {
@@ -87,6 +101,22 @@ describe('core/theming/color', () => {
     expect(mapHostNeutralToPalette(parseCssColor('#000000')!, 'dark', 'border', warmPaper)).toBe(
       warmPaper.background,
     );
+    // Translucent hairline borders derive their subtlety from alpha over foreground ink
+    // rather than double-attenuating low-contrast `palette.border`.
+    expect(
+      mapHostNeutralToPalette(
+        parseCssColor('rgba(255, 255, 255, 0.2)')!,
+        'dark',
+        'border',
+        warmPaper,
+      ),
+    ).toBe(hexWithAlpha(warmPaper.text, 0.2));
+    expect(
+      mapHostNeutralToPalette(parseCssColor('rgba(0, 0, 0, 0.15)')!, 'light', 'border', mocha),
+    ).toBe(hexWithAlpha(mocha.text, 0.15));
+    expect(
+      mapHostNeutralToPalette(parseCssColor('rgba(0, 0, 0, 0.1)')!, 'dark', 'border', warmPaper),
+    ).toBe(hexWithAlpha(warmPaper.background, 0.1));
 
     // Light host -> Catppuccin Mocha (dark)
     expect(mapHostNeutralToPalette(parseCssColor('#ffffff')!, 'light', 'background', mocha)).toBe(

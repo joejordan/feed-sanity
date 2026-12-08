@@ -9,10 +9,17 @@ export interface BackdropContext {
   readonly palette: ThemePalette | null;
   readonly hostScheme: ThemeColorScheme;
   readonly effects: ThemeEffectsConfig;
+  /** True when Calm FX mode is active (suppress foreground overlays & soften lively motion). */
+  readonly calm?: boolean;
 }
 
 export interface BackdropInstance {
   update: (ctx: BackdropContext) => void;
   burst?: (normX: number, normY: number) => void;
+  /**
+   * Called once when the backdrop starts crossfading out. Its host fades by itself; this is
+   * for anything the backdrop keeps outside the host, such as decorations in front of the page.
+   */
+  retire?: () => void;
   destroy: () => void;
 }

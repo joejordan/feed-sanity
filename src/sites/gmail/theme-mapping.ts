@@ -71,6 +71,7 @@ div[role="menu"] :is([role="menuitem"], span, a, svg) {
     transparentShell: ['header[role="banner"]', 'div[role="navigation"]'],
     softSurfaces: ['div[role="main"]'],
     feedCards: ['div[role="main"] tr[role="row"]'],
+    feedHoverStyle: 'row',
     searchContainers: ['form[role="search"]'],
     primaryCtas: ['div[role="button"][gh="cm"]'],
     popups: ['div[role="dialog"]', 'div[role="menu"]', 'div[role="listbox"]'],

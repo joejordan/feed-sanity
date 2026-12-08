@@ -1,6 +1,6 @@
 import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
-import type { ThemeEffectsConfig } from '../theme-effects/model';
+import type { EffectsMode, ThemeEffectsConfig } from '../theme-effects/model';
 import type { CompiledTheme, LayoutTokens } from '../theme-engine/types';
 import type { CompiledGlslError } from '../theme-engine/webgl2';
 import type { RootCssomSnapshot } from './adaptive-compiler';
@@ -20,7 +20,7 @@ import { Listeners } from '../listeners';
 import { createLogger } from '../log';
 import { isOwnUiElement, OWN_ATTR } from '../surface';
 import { createEffectsLayerController } from '../theme-effects/controller';
-import { sameEffectParams } from '../theme-effects/model';
+import { DEFAULT_EFFECTS_MODE, sameEffectParams } from '../theme-effects/model';
 import {
   captureCssomSnapshot,
   compileAdaptiveRootCss,
@@ -219,6 +219,8 @@ export interface ThemeController {
   preview: (theme: ResolvedTheme | null) => void;
   /** Ends any active preview and restores the persisted user theme. */
   clearPreview: () => void;
+  /** Sets the runtime live-effects intensity (`'full'` or `'calm'`), updating active effects in place. */
+  setEffectsMode?: (mode: EffectsMode) => void;
   /** Currently active effective theme (preview if active, else saved). */
   current: () => ResolvedTheme | null;
   /** Returns the most recently compiled host-document theme CSS (for early-cache sync). */
@@ -484,6 +486,8 @@ export function createThemeController(
   let lastEffectsConfig: ThemeEffectsConfig | undefined;
   let lastEffectsPalette: ThemePalette | null = null;
   let lastEffectsScheme: ThemeColorScheme | undefined;
+  let lastEffectsMode: EffectsMode = DEFAULT_EFFECTS_MODE;
+  let controllerEffectsMode: EffectsMode = DEFAULT_EFFECTS_MODE;
   let lastEngineFingerprint: string | undefined;
   let lastEngineBackdropFingerprint: string | undefined;
   const glslErrorListeners = new Set<(err: CompiledGlslError) => void>();
@@ -620,16 +624,31 @@ export function createThemeController(
     }
   };
 
+  const buildEffectsSyncOptions = (
+    engineTheme: CompiledTheme | undefined,
+    effectsMode: EffectsMode,
+    transition = false,
+  ) =>
+    transition || engineTheme || effectsMode === 'calm'
+      ? {
+          ...(transition ? { transition: true } : {}),
+          ...(engineTheme ? { engineTheme } : {}),
+          ...(effectsMode === 'calm' ? { effectsMode } : {}),
+        }
+      : undefined;
+
   const recordEffectsState = (
     effects: ThemeEffectsConfig | undefined,
     palette: ThemePalette | null,
     scheme: ThemeColorScheme,
+    effectsMode: EffectsMode,
     engineTheme?: CompiledTheme,
   ): void => {
     hasSyncedEffects = true;
     lastEffectsConfig = effects;
     lastEffectsPalette = palette;
     lastEffectsScheme = scheme;
+    lastEffectsMode = effectsMode;
     lastEngineFingerprint = engineTheme?.capabilities.fingerprint;
     lastEngineBackdropFingerprint = engineTheme?.capabilities.backdropFingerprint;
   };
@@ -638,16 +657,18 @@ export function createThemeController(
     effects: ThemeEffectsConfig | undefined,
     palette: ThemePalette | null,
     scheme: ThemeColorScheme,
+    effectsMode: EffectsMode,
     engineTheme?: CompiledTheme,
   ): void => {
-    recordEffectsState(effects, palette, scheme, engineTheme);
-    effectsLayer.sync(effects, palette, scheme, engineTheme ? { engineTheme } : undefined);
+    recordEffectsState(effects, palette, scheme, effectsMode, engineTheme);
+    effectsLayer.sync(effects, palette, scheme, buildEffectsSyncOptions(engineTheme, effectsMode));
   };
 
   const backdropShells = createBackdropShellManager(
     env.doc,
     mapping.surfaces,
     adaptiveConfig?.mediaPreserveSelectors,
+    healer ? (added) => healer.clearBgHeals(added) : undefined,
   );
   const isBackdropActive = (): boolean => !disposed && hasActiveBackdrop(effectiveTheme());
 
@@ -710,6 +731,7 @@ export function createThemeController(
             latest?.effects,
             latest?.palette ?? null,
             getHostScheme(),
+            controllerEffectsMode,
             latest?.engineTheme,
           );
         });
@@ -916,11 +938,13 @@ export function createThemeController(
 
     const nextEngineTheme = effective?.engineTheme;
     const nextEngineFingerprint = nextEngineTheme?.capabilities.fingerprint;
+    const nextEffectsMode = controllerEffectsMode;
     const effectsUnchanged =
       hasSyncedEffects &&
       sameEffectsConfig(lastEffectsConfig, effective?.effects) &&
       samePalette(lastEffectsPalette, nextPalette) &&
       lastEffectsScheme === currentScheme &&
+      lastEffectsMode === nextEffectsMode &&
       lastEngineFingerprint === nextEngineFingerprint &&
       (!backdropActive || effectsLayer.isBackdropConnected() || themeTransition.hasPendingApply());
 
@@ -987,7 +1011,7 @@ export function createThemeController(
     const nextShadowCss = shadowChanged && hasNonDocRoot ? getShadowCss() : '';
     const nextEffects = effective?.effects;
     if (!effectsUnchanged) {
-      recordEffectsState(nextEffects, nextPalette, currentScheme, nextEngineTheme);
+      recordEffectsState(nextEffects, nextPalette, currentScheme, nextEffectsMode, nextEngineTheme);
     }
 
     const isLiveHostRoot = (root: Document | ShadowRoot): boolean =>
@@ -1021,26 +1045,25 @@ export function createThemeController(
         setUiThemeCss(nextUiCss, { animate: mode === 'css' });
       }
       if (adaptiveChanged) {
-        healer?.setBackdropActive(backdropActive);
         if (mode === 'none') {
           healerDeferred = false;
+          healer?.setBackdropActive(backdropActive);
           healer?.setPalette(nextPalette, currentScheme);
         } else {
           // Clear stale heal attributes immediately; fresh healing runs in `onSettled`
           // once the GPU crossfade / CSS morph completes so healer never competes with the fade.
           healerDeferred = true;
           healer?.setPalette(null);
+          healer?.setBackdropActive(backdropActive);
         }
       }
       if (!effectsUnchanged) {
-        const syncOpts =
-          mode === 'css' || nextEngineTheme
-            ? {
-                ...(mode === 'css' ? { transition: true } : {}),
-                ...(nextEngineTheme ? { engineTheme: nextEngineTheme } : {}),
-              }
-            : undefined;
-        effectsLayer.sync(nextEffects, nextPalette, currentScheme, syncOpts);
+        effectsLayer.sync(
+          nextEffects,
+          nextPalette,
+          currentScheme,
+          buildEffectsSyncOptions(nextEngineTheme, nextEffectsMode, mode === 'css'),
+        );
       }
       if (backdropActive) {
         setBackdropWatcherActive(true, false);
@@ -1174,7 +1197,13 @@ export function createThemeController(
             if (hasActiveBackdrop(effective) && !backdropShells.isSyncedForBody()) {
               backdropShells.sync();
             }
-            syncEffectsNow(effective.effects, effective.palette, scheme, effective.engineTheme);
+            syncEffectsNow(
+              effective.effects,
+              effective.palette,
+              scheme,
+              controllerEffectsMode,
+              effective.engineTheme,
+            );
           }
         }
       },
@@ -1202,6 +1231,16 @@ export function createThemeController(
       }
       previewTheme = undefined;
       render();
+    },
+    setEffectsMode(mode) {
+      if (mode === controllerEffectsMode) {
+        return;
+      }
+      controllerEffectsMode = mode;
+      const effective = effectiveTheme();
+      if (hasRenderedCss && effective && (effective.effects || effective.engineTheme)) {
+        render();
+      }
     },
     current: effectiveTheme,
     compiledHostCss: () => {
@@ -1276,6 +1315,8 @@ export function createThemeController(
       lastEffectsConfig = undefined;
       lastEffectsPalette = null;
       lastEffectsScheme = undefined;
+      lastEffectsMode = DEFAULT_EFFECTS_MODE;
+      controllerEffectsMode = DEFAULT_EFFECTS_MODE;
       lastEngineFingerprint = undefined;
       lastEngineBackdropFingerprint = undefined;
       cancelAdaptiveRecompile();

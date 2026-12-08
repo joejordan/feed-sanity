@@ -25,6 +25,8 @@ export interface OptionSpec {
   noBackup?: boolean;
   /** Optional key of a boolean parent option; dims this row when the parent is off. */
   dependsOn?: string;
+  /** Other sections that link to this option with a "See also" chip. */
+  seeAlsoIn?: readonly string[];
   /** Optional search synonyms matched by unified Command Jump / Search. */
   keywords?: readonly string[];
   title: string;

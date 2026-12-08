@@ -22,7 +22,7 @@ import {
 } from '../primitives';
 import { watchOptionChanges } from '../use-option-value';
 import { CommandJumpOverlay } from './command-jump';
-import { groupSectionOptions, OptionRow } from './option-row';
+import { disclosureKey, groupSectionOptions, OptionRow } from './option-row';
 import { getSectionMeta, orderSections } from './sections';
 import { SiteSwitcherCard } from './site-switcher';
 
@@ -202,6 +202,8 @@ export function OptionsDialog({
 
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const listRef = useRef<HTMLDivElement>(null);
+  // Set by a See also chip so focus follows the jump instead of dropping when the chip unmounts.
+  const focusJumpTarget = useRef(false);
   const closedRef = useRef(false);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const navRef = useRef<HTMLElement>(null);
@@ -542,7 +544,6 @@ export function OptionsDialog({
           .join('\n')
           .toLowerCase(),
         optionKey: key,
-        ...(spec.advanced ? { groupKey: `${spec.section}:${spec.group ?? ''}` } : {}),
       });
     }
     for (const panel of panels) {
@@ -572,22 +573,33 @@ export function OptionsDialog({
     return q ? searchIndex.filter((hit) => hit.haystack.includes(q)) : searchIndex;
   }, [cmdOpen, cmdQuery, searchIndex]);
 
+  /** Opens the option's section (and its disclosure), then scrolls to and pulses the option. */
+  const jumpToOption = (optionKey: string): void => {
+    const spec = specByKey.get(optionKey);
+    if (!spec) {
+      return;
+    }
+    setSection(spec.section);
+    if (spec.advanced) {
+      setOpenDisclosures((prev) => new Set(prev).add(disclosureKey(spec.section, spec.group)));
+    }
+    setPanelJumpTarget(null);
+    setPulseKey(optionKey);
+    if (pulseTimer.current !== undefined) {
+      clearTimeout(pulseTimer.current);
+    }
+    pulseTimer.current = setTimeout(() => setPulseKey(null), 1200);
+  };
+
   const jumpToHit = (hit: IndexedSearchHit): void => {
     setCmdOpen(false);
     setCmdQuery('');
-    setSection(hit.section);
-    if (hit.groupKey) {
-      const targetGroup = hit.groupKey;
-      setOpenDisclosures((prev) => new Set(prev).add(targetGroup));
-    }
     if (hit.optionKey) {
-      setPanelJumpTarget(null);
-      setPulseKey(hit.optionKey);
-      if (pulseTimer.current !== undefined) {
-        clearTimeout(pulseTimer.current);
-      }
-      pulseTimer.current = setTimeout(() => setPulseKey(null), 1200);
-    } else if (hit.panelItemId) {
+      jumpToOption(hit.optionKey);
+    } else {
+      setSection(hit.section);
+    }
+    if (hit.panelItemId) {
       const targetId = hit.panelItemId;
       setPanelJumpTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, jumpId: targetId }));
     }
@@ -604,6 +616,27 @@ export function OptionsDialog({
   const sectionGroups = useMemo(() => groupSectionOptions(sectionOptions), [sectionOptions]);
   const shownPanels = panels.filter((panel) => panel.section === section);
   const sectionMeta = section ? getSectionMeta(section, site?.id) : undefined;
+  const seeAlso = useMemo(
+    () =>
+      section
+        ? all.filter(
+            ([, spec]) =>
+              !spec.hiddenInList && spec.section !== section && spec.seeAlsoIn?.includes(section),
+          )
+        : [],
+    [all, section],
+  );
+
+  useEffect(() => {
+    if (!pulseKey || !focusJumpTarget.current) {
+      return;
+    }
+    focusJumpTarget.current = false;
+    listRef.current
+      ?.querySelector('.fs-pulse')
+      ?.querySelector<HTMLElement>('input, select, textarea, button')
+      ?.focus({ preventScroll: true });
+  }, [pulseKey]);
 
   const invalidOptions =
     edits.size === 0
@@ -989,7 +1022,7 @@ export function OptionsDialog({
               )}
 
               {sectionGroups.map((bucket) => {
-                const discKey = `${section ?? ''}:${bucket.group}`;
+                const discKey = disclosureKey(section ?? '', bucket.group);
                 const isOpen = openDisclosures.has(discKey);
                 const advLabel =
                   bucket.primary.length === 0 && bucket.group
@@ -1027,6 +1060,33 @@ export function OptionsDialog({
                   />
                 );
               })}
+
+              {seeAlso.length > 0 && (
+                <nav className="see-also" aria-label="See also">
+                  <div className="fs-kicker-row">
+                    <h4 className="fs-kicker">See also</h4>
+                  </div>
+                  <div className="see-also-chips">
+                    {seeAlso.map(([key, spec]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className="button see-also-chip"
+                        aria-label={`Go to ${spec.title} in ${spec.section}`}
+                        title={`Go to ${spec.title} in ${spec.section}`}
+                        onClick={() => {
+                          focusJumpTarget.current = true;
+                          jumpToOption(key);
+                        }}
+                      >
+                        <span>{spec.title}</span>
+                        <span className="see-also-chip-section">{spec.section}</span>
+                        <UiIcon name="chevronRight" size={12} />
+                      </button>
+                    ))}
+                  </div>
+                </nav>
+              )}
             </div>
           </div>
 

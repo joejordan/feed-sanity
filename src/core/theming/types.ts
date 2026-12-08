@@ -84,6 +84,12 @@ export function formatRootSelectors(
 export const TEXT_INPUT_SELECTOR =
   'input:not([type="checkbox"], [type="radio"], [type="range"], [type="hidden"], [type="file"], [type="submit"], [type="button"], [role="switch"])';
 
+/**
+ * Canonical text-entry field selectors styled by surface focus rings and stripped inside
+ * rounded `searchContainers` so both `<input>` and `<textarea>` search pills behave identically.
+ */
+export const TEXT_FIELD_SELECTORS: readonly string[] = [TEXT_INPUT_SELECTOR, 'textarea'];
+
 /** Shared search-input selector reused by site `surfaces.searchContainers` declarations. */
 export const SEARCH_INPUT_SELECTOR =
   'input:is([type="search"], [role="searchbox"], [aria-label*="Search" i], [placeholder*="Search" i])';
@@ -240,6 +246,73 @@ export interface SurfaceSelectors {
   readonly primaryCtas?: readonly string[];
   /** Feed post cards eligible for subtle neon hover accents. */
   readonly feedCards?: readonly string[];
+  /**
+   * Controls how `material.feedHover` adapts to `feedCards` geometry:
+   * - `'card'` (default): padded multi-line feed cards that accept left-edge bars and top accents.
+   * - `'row'`: full-width compact table-row feeds (e.g. Gmail `tr[role="row"]`) whose controls sit
+   *   flush against the top and left edges; collapses overlines and side stripes into a single
+   *   crisp `2px` bottom inset underline plus subtle upward bottom glow.
+   * - `'link'`: link-list feeds (e.g. Hacker News `.titleline > a`) where hover highlights should
+   *   underline only the hovered link text (`text-decoration`) rather than the enclosing row/div.
+   */
+  readonly feedHoverStyle?: 'card' | 'row' | 'link';
+  /**
+   * Link selectors targeted when `feedHoverStyle === 'link'` (e.g. `['.titleline > a']`).
+   * Falls back to `${feedCard} a` when omitted.
+   */
+  readonly feedHoverLinks?: readonly string[];
+  /**
+   * Optional extra selectors representing a hovered feed card when a host SPA mounts
+   * a floating hover portal outside the card (e.g. an inline video preview overlay
+   * that steals native `:hover`). Compiled alongside `feedCards:hover` in `feedHover`.
+   */
+  readonly feedHoverStates?: readonly string[];
+  /**
+   * Renders `material.feedHover` inset shadows on a non-interactive `::after` overlay
+   * (`position: absolute; inset: 0; pointer-events: none; z-index: 2`) instead of on
+   * the card box itself so vertical/top hover highlights stay consistently visible above
+   * flush edge-to-edge thumbnails and inline media previews without overwriting resting
+   * card shadows. Keep unset for table rows (e.g. Gmail `tr[role="row"]`) or cards whose
+   * host CSS already uses `::after`.
+   */
+  readonly feedHoverOverlay?: boolean;
+  /**
+   * Optional selectors for active floating media preview portals mounted outside `feedCards`
+   * (e.g. an inline hover video player anchored over a card's upper media box). When
+   * `feedHoverOverlay` is enabled, top/side (`y >= 0`) inset hover shadows are mirrored onto
+   * these portals' `::after` overlay (with `var(--fs-layout-card-radius, ${feedCardRadius}px)`
+   * top corners when `feedCardRadius` is set, else top-only inherited corners) so vertical and top
+   * hover bars stay uninterrupted above playing previews without duplicating bottom-edge
+   * (`y < 0`) underlines.
+   */
+  readonly feedHoverPortalSelectors?: readonly string[];
+  /**
+   * Mirrors top-edge card trim gradients (such as Snowcap snow drifts/icicles and Candy Glaze
+   * icing scallops/drips) onto a non-interactive `::before` strip (`z-index: 1`,
+   * `pointer-events: none`) along the upper edge of matching `leafCards` (and active
+   * `feedHoverPortalSelectors`) so trims drape gently above flush top thumbnails and inline
+   * video previews without covering badges or intercepting clicks.
+   *
+   * Pass `true` to target every card in `feedCards ∩ leafCards`, or an explicit list of
+   * `leafCards` selectors (e.g. vertical top-thumbnail cards) so horizontal side-by-side cards
+   * keep trims in their host `background-image` behind titles at `y = 0`. Keep unset for cards
+   * whose host CSS already owns `::before` or that have no flush top media.
+   */
+  readonly feedCardTopTrimOverlay?: boolean | readonly string[];
+  /**
+   * Optional fallback `border-radius` (in CSS pixels) applied non-importantly to `feedCards`
+   * during Studio backdrops and Surface Finishes when host card wrappers default to `0px`
+   * around rounded media thumbnails (yields to explicit host radii and `layout.cardRadius`;
+   * also supplies the top-corner radius for `feedHoverPortalSelectors` and `feedCardTopTrimOverlay`
+   * pseudo-element overlays).
+   */
+  readonly feedCardRadius?: number;
+  /**
+   * Optional host-owned hover halo/overlay selectors inside feed cards that conflict
+   * with Surface Finishes (suppressed via `display: none !important` when a Surface
+   * Finish runs without a color palette).
+   */
+  readonly feedHoverSuppressSelectors?: readonly string[];
   /** Search bar pill/containers styled under neon focus/surface finishes. */
   readonly searchContainers?: readonly string[];
   /** Optional site CSS custom property overrides applied during active backdrops. */

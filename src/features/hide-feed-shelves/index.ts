@@ -41,6 +41,7 @@ const OPTIONS = {
     title: 'Hide Reels bar',
     description:
       'Always hide inline Reels and short-video bars across all Facebook feeds without affecting the Reels viewer or shared posts.',
+    seeAlsoIn: ['Media'],
     keywords: ['reels', 'short videos', 'carousel', 'shelf', 'bar', 'feed', 'hide', 'clutter'],
     default: false,
   },
@@ -50,6 +51,7 @@ const OPTIONS = {
     title: 'Hide Stories bar',
     description:
       'Always hide the Stories tray across all Facebook feeds without affecting the Stories viewer.',
+    seeAlsoIn: ['Media'],
     keywords: ['stories', 'story', 'tray', 'carousel', 'shelf', 'bar', 'feed', 'hide', 'clutter'],
     default: false,
   },

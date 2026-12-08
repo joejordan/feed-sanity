@@ -37,7 +37,7 @@ export interface PopupBrandBarProps {
     readonly title: string;
   };
   readonly showGrip?: boolean;
-  readonly closeButton: ReactNode;
+  readonly headerActions: ReactNode;
   readonly onOpenWebsite: () => void;
   readonly onSupport: () => void;
 }
@@ -46,7 +46,7 @@ export function PopupBrandBar({
   asHeading = false,
   dragAttrs,
   showGrip = false,
-  closeButton,
+  headerActions,
   onOpenWebsite,
   onSupport,
 }: PopupBrandBarProps) {
@@ -88,7 +88,7 @@ export function PopupBrandBar({
             Keep {NAME} Alive
           </button>
         )}
-        {closeButton}
+        {headerActions}
       </div>
     </div>
   );
@@ -143,7 +143,7 @@ interface UnsupportedTabViewProps {
   readonly onReloadTab?: () => void;
   readonly savedThemes: readonly AnalyzedSavedTheme[];
   readonly globalTheme: GlobalThemeOverride | undefined;
-  readonly closeButton: ReactNode;
+  readonly headerActions: ReactNode;
   readonly toastEl: ReactNode;
   readonly onSetSiteEnabled: (siteId: string, enabled: boolean) => void;
   readonly onApplyAllSites: (doc: ThemeDocumentV1) => void;
@@ -168,7 +168,7 @@ export function UnsupportedTabView({
   onReloadTab,
   savedThemes,
   globalTheme,
-  closeButton,
+  headerActions,
   toastEl,
   onSetSiteEnabled,
   onApplyAllSites,
@@ -284,7 +284,7 @@ export function UnsupportedTabView({
       <header className="qp-unsupported-header">
         <PopupBrandBar
           asHeading
-          closeButton={closeButton}
+          headerActions={headerActions}
           onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
           onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
         />

@@ -277,6 +277,79 @@ export const SITE_QUICK_CONFIGS: Readonly<Record<string, SiteQuickConfig>> = {
       },
     ],
   },
+  youtube: {
+    siteId: 'youtube',
+    launchUrl: 'https://www.youtube.com/',
+    filterSection: 'Filtering',
+    quickMutePlaceholder: 'Mute a topic or channel…',
+    toggles: [
+      { key: 'yt_hide_sponsored', label: 'Hide feed & search ads', defaultValue: true },
+      { key: 'yt_hide_shorts', label: 'Hide Shorts', defaultValue: false },
+      { key: 'yt_hide_related', label: 'Hide Watch recommendations', defaultValue: false },
+      { key: 'yt_hide_comments', label: 'Hide Watch comments', defaultValue: false },
+    ],
+    modeDefaults: {
+      yt_hide_sponsored: true,
+      yt_hide_suggested: false,
+      yt_hide_shorts: false,
+      yt_hide_ad_slots: true,
+      yt_hide_ai_ask: false,
+      yt_hide_home_shelves: false,
+      yt_hide_related: false,
+      yt_hide_comments: false,
+      yt_default_subscriptions: false,
+      yt_ad_auto_mute: false,
+    },
+    modes: [
+      {
+        id: 'clean',
+        label: 'Clean',
+        summary: 'Hides feed ads, ad banners, Shorts & AI Ask clutter',
+        patch: {
+          yt_hide_sponsored: true,
+          yt_hide_ad_slots: true,
+          yt_hide_shorts: true,
+          yt_hide_ai_ask: true,
+          yt_hide_home_shelves: true,
+          yt_hide_related: false,
+          yt_hide_comments: false,
+        },
+      },
+      {
+        id: 'focus',
+        label: 'Focus',
+        summary: 'Subscriptions default, auto-muted ads & hides Watch recommendations',
+        patch: {
+          yt_hide_sponsored: true,
+          yt_hide_ad_slots: true,
+          yt_hide_suggested: true,
+          yt_hide_shorts: true,
+          yt_hide_ai_ask: true,
+          yt_hide_home_shelves: true,
+          yt_hide_related: true,
+          yt_hide_comments: false,
+          yt_default_subscriptions: true,
+          yt_ad_auto_mute: true,
+        },
+      },
+      {
+        id: 'minimal',
+        label: 'Minimal',
+        summary: 'Distraction-free Watch: hides recommendations & comments',
+        patch: {
+          yt_hide_sponsored: true,
+          yt_hide_ad_slots: true,
+          yt_hide_suggested: true,
+          yt_hide_shorts: true,
+          yt_hide_ai_ask: true,
+          yt_hide_home_shelves: true,
+          yt_hide_related: true,
+          yt_hide_comments: true,
+          yt_ad_auto_mute: true,
+        },
+      },
+    ],
+  },
   gmail: {
     siteId: 'gmail',
     launchUrl: 'https://mail.google.com/',
@@ -327,6 +400,169 @@ export const SITE_QUICK_CONFIGS: Readonly<Record<string, SiteQuickConfig>> = {
           gmail_hide_chat_meet: true,
           gmail_hide_side_panel: true,
           gmail_hide_category_tabs: true,
+        },
+      },
+    ],
+  },
+  hackernews: {
+    siteId: 'hackernews',
+    launchUrl: 'https://news.ycombinator.com/',
+    filterSection: 'Filtering',
+    quickMutePlaceholder: 'Mute a topic, domain, or @author…',
+    toggles: [
+      { key: 'hn_hide_jobs', label: 'Hide YC job posts', defaultValue: true },
+      { key: 'hn_hide_faded_comments', label: 'Hide downvoted comments', defaultValue: false },
+      { key: 'hn_highlight_op', label: 'Highlight OP comments', defaultValue: false },
+      { key: 'hn_widen_layout', label: 'Widen page layout', defaultValue: false },
+    ],
+    modeDefaults: {
+      hn_hide_jobs: true,
+      hn_hide_faded_comments: false,
+      hn_highlight_op: false,
+      hn_widen_layout: false,
+      hn_hide_vote_arrows: false,
+      hn_hide_ranks: false,
+      hn_hide_scores: false,
+      hn_hide_karma: false,
+      hn_hide_footer: false,
+      hn_hide_reply_form: false,
+    },
+    modes: [
+      {
+        id: 'clean',
+        label: 'Clean',
+        summary: 'Hides YC job posts & downvoted comments, highlights OP',
+        patch: {
+          hn_hide_jobs: true,
+          hn_hide_faded_comments: true,
+          hn_highlight_op: true,
+          hn_hide_vote_arrows: false,
+          hn_hide_scores: false,
+        },
+      },
+      {
+        id: 'focus',
+        label: 'Focus',
+        summary: 'Karma-free reading: hides scores, karma, jobs & downvoted comments',
+        patch: {
+          hn_hide_jobs: true,
+          hn_hide_faded_comments: true,
+          hn_highlight_op: true,
+          hn_widen_layout: true,
+          hn_hide_scores: true,
+          hn_hide_karma: true,
+        },
+      },
+      {
+        id: 'minimal',
+        label: 'Minimal',
+        summary: 'Read-only HN without votes, ranks, scores, footer or reply box',
+        patch: {
+          hn_hide_jobs: true,
+          hn_hide_faded_comments: true,
+          hn_highlight_op: true,
+          hn_widen_layout: true,
+          hn_hide_vote_arrows: true,
+          hn_hide_ranks: true,
+          hn_hide_scores: true,
+          hn_hide_karma: true,
+          hn_hide_footer: true,
+          hn_hide_reply_form: true,
+        },
+      },
+    ],
+  },
+  truthsocial: {
+    siteId: 'truthsocial',
+    launchUrl: 'https://truthsocial.com/',
+    filterSection: 'Filtering',
+    quickMutePlaceholder: 'Mute a word, @handle, or #tag…',
+    toggles: [
+      { key: 'ts_hide_ads', label: 'Hide ads & boosts', defaultValue: true },
+      { key: 'ts_hide_truth_plus', label: 'Hide Truth+ promos', defaultValue: true },
+      { key: 'ts_replies_hide_image_only', label: 'Hide image-only replies', defaultValue: false },
+      {
+        key: 'ts_replies_hide_emoji_spam',
+        label: 'Filter emoji-spam replies',
+        defaultValue: false,
+      },
+    ],
+    modeDefaults: {
+      ts_hide_ads: true,
+      ts_hide_truth_plus: true,
+      ts_hide_logged_out_nags: true,
+      ts_replies_hide_image_only: false,
+      ts_replies_hide_with_images: false,
+      ts_replies_hide_emoji_only: false,
+      ts_replies_hide_emoji_spam: false,
+      ts_replies_default_sort: 'default',
+      ts_default_home_tab: 'default',
+      ts_hide_account_carousel: false,
+      ts_hide_announcements: false,
+      ts_hide_topics: false,
+      ts_hide_suggested_groups: false,
+      ts_hide_right_rail: false,
+      ts_hide_messages_dock: false,
+      ts_hide_ai_search: false,
+      ts_hide_tab_dots: false,
+      ts_widen_feed: false,
+    },
+    modes: [
+      {
+        id: 'clean',
+        label: 'Clean',
+        summary: 'Hides ads, Truth+ promos & image-only replies',
+        patch: {
+          ts_hide_ads: true,
+          ts_hide_truth_plus: true,
+          ts_hide_logged_out_nags: true,
+          ts_replies_hide_image_only: true,
+          ts_hide_right_rail: false,
+        },
+      },
+      {
+        id: 'focus',
+        label: 'Focus',
+        summary: 'Following feed, Newest replies, blocks image & emoji spam + sidebar clutter',
+        patch: {
+          ts_hide_ads: true,
+          ts_hide_truth_plus: true,
+          ts_hide_logged_out_nags: true,
+          ts_replies_hide_image_only: true,
+          ts_replies_hide_emoji_only: true,
+          ts_replies_hide_emoji_spam: true,
+          ts_replies_default_sort: 'newest',
+          ts_default_home_tab: 'following',
+          ts_hide_account_carousel: true,
+          ts_hide_announcements: true,
+          ts_hide_topics: true,
+          ts_hide_suggested_groups: true,
+          ts_hide_ai_search: true,
+        },
+      },
+      {
+        id: 'minimal',
+        label: 'Minimal',
+        summary: 'Written-only replies, wide feed without right sidebar, Messages dock or AI',
+        patch: {
+          ts_hide_ads: true,
+          ts_hide_truth_plus: true,
+          ts_hide_logged_out_nags: true,
+          ts_replies_hide_image_only: true,
+          ts_replies_hide_with_images: true,
+          ts_replies_hide_emoji_only: true,
+          ts_replies_hide_emoji_spam: true,
+          ts_replies_default_sort: 'newest',
+          ts_default_home_tab: 'following',
+          ts_hide_account_carousel: true,
+          ts_hide_announcements: true,
+          ts_hide_topics: true,
+          ts_hide_suggested_groups: true,
+          ts_hide_right_rail: true,
+          ts_hide_messages_dock: true,
+          ts_hide_ai_search: true,
+          ts_hide_tab_dots: true,
+          ts_widen_feed: true,
         },
       },
     ],
@@ -409,16 +645,33 @@ export function diffStarterMode(
 const QUICK_MUTE_DOMAIN_OR_URL =
   /^(?:https?:\/\/|www\.)|[a-z0-9-]+\.(?:com|org|net|io|co|gov|edu|app|dev|tv|news)(?:\/|$)/i;
 
+const AUTHOR_AT_SITES: ReadonlySet<string> = new Set([
+  'facebook',
+  'x',
+  'instagram',
+  'hackernews',
+  'truthsocial',
+]);
+const STRIP_AT_AUTHOR_SITES: ReadonlySet<string> = new Set([
+  'facebook',
+  'instagram',
+  'hackernews',
+  'truthsocial',
+]);
+const HASHTAG_SITES: ReadonlySet<string> = new Set(['facebook', 'x', 'instagram', 'truthsocial']);
+const LINK_URL_SITES: ReadonlySet<string> = new Set(['facebook', 'x', 'truthsocial']);
+const DOMAIN_SITES: ReadonlySet<string> = new Set(['reddit', 'hackernews']);
+
 function detectQuickMuteTarget(term: string, siteId: string): string {
   if (term.startsWith('@')) {
     if (siteId === 'gmail') {
       return 'sender';
     }
-    if (siteId === 'facebook' || siteId === 'x' || siteId === 'instagram') {
+    if (AUTHOR_AT_SITES.has(siteId)) {
       return 'author';
     }
   }
-  if (term.startsWith('#') && (siteId === 'facebook' || siteId === 'x' || siteId === 'instagram')) {
+  if (term.startsWith('#') && HASHTAG_SITES.has(siteId)) {
     return 'hashtags';
   }
   if (siteId === 'reddit') {
@@ -430,10 +683,10 @@ function detectQuickMuteTarget(term: string, siteId: string): string {
     }
   }
   if (QUICK_MUTE_DOMAIN_OR_URL.test(term)) {
-    if (siteId === 'facebook' || siteId === 'x') {
+    if (LINK_URL_SITES.has(siteId)) {
       return 'link_urls';
     }
-    if (siteId === 'reddit') {
+    if (DOMAIN_SITES.has(siteId)) {
       return 'domain';
     }
   }
@@ -459,11 +712,7 @@ export function createQuickMuteFilter(rawTerm: string, siteId: string): Filter |
   const target = rawParts.length === 1 ? detectQuickMuteTarget(first, siteId) : 'text';
 
   const normalize = (part: string): string => {
-    if (
-      target === 'author' &&
-      (siteId === 'instagram' || siteId === 'facebook') &&
-      part.startsWith('@')
-    ) {
+    if (target === 'author' && STRIP_AT_AUTHOR_SITES.has(siteId) && part.startsWith('@')) {
       return part.slice(1).trim();
     }
     // Hashtag parts hold tags without the `#`.

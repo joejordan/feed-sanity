@@ -10,6 +10,7 @@ import {
   MAX_REGEX_LENGTH,
   parseStyleDeclarations,
   runFilters,
+  testAgeCondition,
   testCondition,
 } from './filter-engine';
 import { newCondition, newFilter } from './filter-types';
@@ -412,5 +413,58 @@ describe('helpers', () => {
 
     expect(fields.get('toString')).toBeNull();
     expect(fields.get('constructor')).toBeNull();
+  });
+
+  it('evaluates numeric conditions across all comparison operators and ignores non-numeric values', () => {
+    const runNum = (
+      test: 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'neq',
+      value: number,
+      actual: string | null,
+    ) =>
+      runFilters(
+        [
+          newFilter({
+            conditions: [{ kind: 'number', part: 'points', test, value }],
+            actions: [{ kind: 'hide', noteText: 'Score {match}' }],
+          }),
+        ],
+        {
+          fields: { get: (name) => (name === 'points' ? actual : null) },
+        },
+      );
+
+    expect(runNum('lt', 50, '12').hiding?.label).toBe('Score 12');
+    expect(runNum('lt', 50, '50').hiding).toBeNull();
+    expect(runNum('lte', 50, '50').hiding?.label).toBe('Score 50');
+    expect(runNum('gt', 100, '150').hiding?.label).toBe('Score 150');
+    expect(runNum('gte', 100, '100').hiding?.label).toBe('Score 100');
+    expect(runNum('eq', 0, '0').hiding?.label).toBe('Score 0');
+    expect(runNum('neq', 0, '5').hiding?.label).toBe('Score 5');
+    expect(runNum('lt', 50, null).hiding).toBeNull();
+    expect(runNum('lt', 50, '').hiding).toBeNull();
+    expect(runNum('lt', 50, 'not-a-number').hiding).toBeNull();
+  });
+
+  it('evaluates age conditions via shared testAgeCondition helper', () => {
+    const now = () => new Date('2026-12-04T12:00:00Z');
+    const threeHoursAgo = new Date('2026-12-04T09:00:00Z');
+    expect(
+      testAgeCondition(
+        { kind: 'age', olderThan: true, amount: 2, unit: 'hours' },
+        threeHoursAgo,
+        now,
+      ).matched,
+    ).toBe(true);
+    expect(
+      testAgeCondition(
+        { kind: 'age', olderThan: false, amount: 2, unit: 'hours' },
+        threeHoursAgo,
+        now,
+      ).matched,
+    ).toBe(false);
+    expect(
+      testAgeCondition({ kind: 'age', olderThan: true, amount: 1, unit: 'days' }, null, now)
+        .matched,
+    ).toBe(false);
   });
 });

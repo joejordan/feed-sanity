@@ -56,7 +56,13 @@ function fakePermissions(initialGrants: readonly string[] = [], answer = true) {
 
 describe('RUNTIME_GRANT_SITES', () => {
   it('lists the experimental sites in this (Chrome) test build', () => {
-    expect(RUNTIME_GRANT_SITES.map((site) => site.id)).toEqual(['instagram', 'reddit', 'gmail']);
+    expect(RUNTIME_GRANT_SITES.map((site) => site.id)).toEqual([
+      'instagram',
+      'reddit',
+      'gmail',
+      'hackernews',
+      'truthsocial',
+    ]);
   });
 });
 

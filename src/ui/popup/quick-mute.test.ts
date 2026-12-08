@@ -40,6 +40,11 @@ describe('createQuickMuteFilter', () => {
       ['youtube.com'],
     ]);
     expect(partOf('r/memes', 'reddit')).toEqual(['subreddit', ['r/memes']]);
+    expect(partOf('@dang', 'hackernews')).toEqual(['author', ['dang']]);
+    expect(partOf('https://www.medium.com/post', 'hackernews')).toEqual(['domain', ['medium.com']]);
+    expect(partOf('@account', 'truthsocial')).toEqual(['author', ['account']]);
+    expect(partOf('#breaking', 'truthsocial')).toEqual(['hashtags', ['breaking']]);
+    expect(partOf('rumble.com/v123', 'truthsocial')).toEqual(['link_urls', ['rumble.com/v123']]);
     expect(partOf('cats, Dogs, cats', 'x')).toEqual(['text', ['cats', 'Dogs']]);
   });
 });

@@ -19,6 +19,16 @@ import {
   themePreviewMessage,
 } from '../../platform/messages';
 import {
+  canOpenWindows,
+  findSettingsTab,
+  openWindowOrTab,
+  readTabParam,
+  SETTINGS_WINDOW_HEIGHT,
+  SETTINGS_WINDOW_WIDTH,
+  settingsPageUrl,
+  showTab,
+} from '../../platform/settings-window';
+import {
   compileDocumentUiTheme,
   EXTENSION_THEME_TOKENS_CSS,
   injectDocumentStyle,
@@ -36,16 +46,41 @@ injectDocumentStyle(
   ),
 );
 
+/**
+ * The tab a popped-out menu window controls (`popup.html?tab=<id>`), or `null` for the
+ * toolbar popup, which follows the active tab of its window. It changes only when the
+ * browser swaps the tab for another one (`tabs.onReplaced`, e.g. a prerendered page).
+ */
+let poppedOutTabId = readTabParam(globalThis.location.search) ?? null;
+if (poppedOutTabId !== null) {
+  document.documentElement.dataset.poppedOut = 'true';
+}
+
+type TargetTabs = Array<{ readonly id?: number | undefined; readonly url?: string | undefined }>;
+
+function queryTargetTabs(): Promise<TargetTabs> {
+  return poppedOutTabId === null
+    ? browser.tabs.query({ active: true, currentWindow: true })
+    : browser.tabs.get(poppedOutTabId).then((tab) => [tab]);
+}
+
+/** Closes the toolbar popup after an action; a popped-out window stays open. */
+function closeMenu(): void {
+  if (poppedOutTabId === null) {
+    globalThis.close();
+  }
+}
+
 // Kick off storage reads and the active-tab lookup immediately at module load so
 // they run in parallel with Preact's initial mount instead of sequentially afterward.
 const preloadedSiteSettings = createSiteSettings(extensionStore);
 const preloadedThemeLibrary = createThemeLibrary(extensionStore);
-let initialActiveTabsPromise: Promise<
-  Array<{ readonly id?: number | undefined; readonly url?: string | undefined }>
-> | null = browser.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+let initialActiveTabsPromise: Promise<TargetTabs> | null = queryTargetTabs().catch(() => []);
 
-const STANDALONE_WINDOW_WIDTH = 980;
-const STANDALONE_WINDOW_HEIGHT = 720;
+/** Outer size of a popped-out menu window: the 360px menu plus the window frame. */
+const POPPED_OUT_WIDTH = 376;
+const POPPED_OUT_FRAME_HEIGHT = 40;
+const POPPED_OUT_DEFAULT_HEIGHT = 600;
 const POPUP_CACHE_KEY = 'feed-sanity/popup-cache-v1';
 const POPUP_TAB_CACHE_TTL_MS = 10 * 60_000;
 const CACHE_WRITE_COALESCE_MS = 5000;
@@ -233,65 +268,75 @@ function evictCachedTabState(tabId: number): void {
   writePopupCache(cache);
 }
 
+/** Turns this popped-out window into the Settings window instead of opening a second one. */
+async function openSettingsInThisWindow(url: string): Promise<void> {
+  try {
+    await browser.windows.update(browser.windows.WINDOW_ID_CURRENT, {
+      width: SETTINGS_WINDOW_WIDTH,
+      height: SETTINGS_WINDOW_HEIGHT,
+    });
+  } catch {
+    // Keep the current size when the window can't be resized.
+  }
+  globalThis.location.assign(url);
+}
+
+/**
+ * Focuses the Settings window if one is open, otherwise opens one. A popped-out menu
+ * becomes the Settings window itself rather than opening a second window.
+ */
 async function openStandaloneSettingsWindow(args: {
   readonly siteId?: string;
   readonly section?: string;
 }): Promise<void> {
-  const baseUrl = browser.runtime.getURL('/options.html');
-  const url = new URL(baseUrl);
-  if (args.siteId) {
-    url.searchParams.set('site', args.siteId);
-  }
-  if (args.section) {
-    url.searchParams.set('section', args.section);
-  }
-  const targetUrl = url.toString();
+  const targetUrl = settingsPageUrl(args);
 
   // Focus and navigate an existing standalone Settings window if one is already open.
-  try {
-    const existingTabs = await browser.tabs.query({ url: `${baseUrl}*` });
-    const existing = existingTabs.find((tab) => tab.id !== undefined);
-    if (existing?.id !== undefined) {
-      let navigated = false;
-      try {
-        const reply: unknown = await browser.tabs.sendMessage(
-          existing.id,
-          navigateOptionsMessage(args),
-        );
-        navigated = Boolean(reply);
-      } catch {
-        // Tab may still be loading; fall back to updating its URL directly.
-      }
-      const tabUpdate = browser.tabs.update(
+  const existing = await findSettingsTab();
+  if (existing) {
+    let navigated = false;
+    try {
+      const reply: unknown = await browser.tabs.sendMessage(
         existing.id,
-        navigated ? { active: true } : { url: targetUrl, active: true },
+        navigateOptionsMessage(args),
       );
-      const windowUpdate =
-        existing.windowId !== undefined && typeof browser.windows?.update === 'function'
-          ? browser.windows.update(existing.windowId, { focused: true }).catch(() => undefined)
-          : undefined;
-      await Promise.all([tabUpdate, windowUpdate]);
+      navigated = Boolean(reply);
+    } catch {
+      // Tab may still be loading; fall back to updating its URL directly.
+    }
+    try {
+      await showTab(existing, navigated ? undefined : targetUrl);
+      return;
+    } catch {
+      // Fall through to creating a fresh window/tab.
+    }
+  }
+
+  await (poppedOutTabId === null
+    ? openWindowOrTab(targetUrl, SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT)
+    : openSettingsInThisWindow(targetUrl));
+}
+
+/** Opens the menu in its own window tied to `tabId`, so it stays open while the user works. */
+async function openPoppedOutMenu(tabId: number): Promise<void> {
+  const url = new URL(browser.runtime.getURL('/popup.html'));
+  url.searchParams.set('tab', String(tabId));
+  // Focus the menu window already open for this tab instead of stacking another one.
+  try {
+    const [existing] = await browser.tabs.query({ url: url.toString() });
+    if (existing?.id !== undefined) {
+      await showTab({ id: existing.id, windowId: existing.windowId });
       return;
     }
   } catch {
-    // Fall through to creating a fresh window/tab.
+    // Fall through to opening a fresh window.
   }
-
-  if (typeof browser.windows?.create === 'function') {
-    try {
-      await browser.windows.create({
-        url: targetUrl,
-        type: 'popup',
-        width: STANDALONE_WINDOW_WIDTH,
-        height: STANDALONE_WINDOW_HEIGHT,
-        focused: true,
-      });
-      return;
-    } catch {
-      // Mobile or restricted browser environments fall back to opening a tab.
-    }
-  }
-  await browser.tabs.create({ url: targetUrl });
+  const menuHeight = document.querySelector('.qp-root')?.getBoundingClientRect().height;
+  await openWindowOrTab(
+    url.toString(),
+    POPPED_OUT_WIDTH,
+    Math.round(menuHeight || POPPED_OUT_DEFAULT_HEIGHT) + POPPED_OUT_FRAME_HEIGHT,
+  );
 }
 
 interface ActiveTabInfo {
@@ -307,7 +352,8 @@ interface UnattachedTabInfo extends UnattachedSupportedTab {
 type TabConnectionResult =
   | { readonly kind: 'active'; readonly active: ActiveTabInfo }
   | { readonly kind: 'unattached'; readonly unattached: UnattachedTabInfo }
-  | { readonly kind: 'unsupported' };
+  /** `tabId` is the unsupported tab when one was found, so a pop-out can follow it. */
+  | { readonly kind: 'unsupported'; readonly tabId?: number };
 
 /** Upper bound on waiting for a live tab reply before falling back or using cached state. */
 const POPUP_STATE_TIMEOUT_MS = 500;
@@ -334,6 +380,8 @@ function PopupApp() {
   const [loaded, setLoaded] = useState(false);
   const [active, setActive] = useState<ActiveTabInfo | null>(null);
   const [unattached, setUnattached] = useState<UnattachedTabInfo | null>(null);
+  /** The tab behind the unsupported-site menu, so it can pop out too. */
+  const [unsupportedTabId, setUnsupportedTabId] = useState<number | undefined>(undefined);
   const connectSeqRef = useRef(0);
   const connectAbortRef = useRef<AbortController | null>(null);
   const activeTabRef = useRef<ActiveTabInfo | null>(null);
@@ -349,8 +397,7 @@ function PopupApp() {
     connectAbortRef.current = controller;
     const { signal } = controller;
 
-    const tabsPromise =
-      initialActiveTabsPromise ?? browser.tabs.query({ active: true, currentWindow: true });
+    const tabsPromise = initialActiveTabsPromise ?? queryTargetTabs();
     initialActiveTabsPromise = null;
 
     const applyOptimistic = (tabId: number, state: PopupTabState, themeCss: string): void => {
@@ -397,6 +444,7 @@ function PopupApp() {
       if (signal.aborted || seq !== connectSeqRef.current) {
         return false;
       }
+      setUnsupportedTabId(result.kind === 'unsupported' ? result.tabId : undefined);
       if (result.kind === 'active') {
         activeTabRef.current = result.active;
         setActive(result.active);
@@ -437,7 +485,7 @@ function PopupApp() {
       if (!matched) {
         // Known unsupported URL: return immediately without messaging or waking the MV3 SW.
         if (targetTab.url !== undefined) {
-          return { kind: 'unsupported' };
+          return { kind: 'unsupported', tabId };
         }
         // Hidden URL (outside `host_permissions`): `background.ts` also sees `undefined`,
         // so run one short probe and never wake the service worker.
@@ -449,7 +497,7 @@ function PopupApp() {
         );
         return probe.kind === 'ok'
           ? { kind: 'active', active: { tabId, state: probe.state, confirmed: true } }
-          : { kind: 'unsupported' };
+          : { kind: 'unsupported', tabId };
       }
 
       const cache = readPopupCache();
@@ -542,6 +590,42 @@ function PopupApp() {
       connectSeqRef.current++;
       connectAbortRef.current?.abort();
       connectAbortRef.current = null;
+    };
+  }, [connectActiveTab]);
+
+  // A popped-out window follows its tab: reconnect after each load, close with the tab.
+  useEffect(() => {
+    if (poppedOutTabId === null) {
+      return;
+    }
+    const onUpdated = (id: number, change: { readonly status?: string }): void => {
+      if (id === poppedOutTabId && change.status === 'complete') {
+        void connectActiveTab();
+      }
+    };
+    const onRemoved = (id: number): void => {
+      if (id === poppedOutTabId) {
+        globalThis.close();
+      }
+    };
+    // Prerendering or instant navigation can swap the tab for one with a new id.
+    const onReplaced = (addedId: number, removedId: number): void => {
+      if (removedId !== poppedOutTabId) {
+        return;
+      }
+      poppedOutTabId = addedId;
+      const url = new URL(globalThis.location.href);
+      url.searchParams.set('tab', String(addedId));
+      globalThis.history.replaceState(null, '', url);
+      void connectActiveTab();
+    };
+    browser.tabs.onUpdated.addListener(onUpdated);
+    browser.tabs.onRemoved.addListener(onRemoved);
+    browser.tabs.onReplaced?.addListener(onReplaced);
+    return () => {
+      browser.tabs.onUpdated.removeListener(onUpdated);
+      browser.tabs.onRemoved.removeListener(onRemoved);
+      browser.tabs.onReplaced?.removeListener(onReplaced);
     };
   }, [connectActiveTab]);
 
@@ -657,10 +741,24 @@ function PopupApp() {
           void connectActiveTab();
         },
         onReloadTab: () => {
-          void browser.tabs.reload(unattached.tabId).finally(() => globalThis.close());
+          void browser.tabs.reload(unattached.tabId).finally(closeMenu);
         },
       }
     : {};
+
+  // The toolbar popup offers to pop out; a popped-out window is already out.
+  const popOutTabId =
+    poppedOutTabId === null && canOpenWindows()
+      ? (active?.tabId ?? unattached?.tabId ?? unsupportedTabId)
+      : undefined;
+  const onPopOut =
+    popOutTabId === undefined
+      ? undefined
+      : () => {
+          void openPoppedOutMenu(popOutTabId)
+            .catch(() => undefined)
+            .finally(closeMenu);
+        };
 
   return (
     <QuickPopup
@@ -677,7 +775,7 @@ function PopupApp() {
           void browser.tabs
             .sendMessage(active.tabId, openOptionsMessage(section))
             .catch(() => undefined)
-            .finally(() => globalThis.close());
+            .finally(closeMenu);
           return;
         }
         void openStandaloneSettingsWindow({
@@ -685,11 +783,12 @@ function PopupApp() {
           ...(section ? { section } : {}),
         })
           .catch(() => undefined)
-          .finally(() => globalThis.close());
+          .finally(closeMenu);
       }}
       onOpenSiteUrl={(url) => {
-        void browser.tabs.create({ url }).finally(() => globalThis.close());
+        void browser.tabs.create({ url }).finally(closeMenu);
       }}
+      {...(onPopOut ? { onPopOut } : {})}
     />
   );
 }

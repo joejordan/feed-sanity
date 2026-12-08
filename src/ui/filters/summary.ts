@@ -8,6 +8,7 @@ import {
   DAY_LABELS,
   ELEMENT_TEST_OPTION,
   findActionOption,
+  findNumberTestOption,
   findTargetOption,
   findTestOption,
 } from './schema';
@@ -40,6 +41,10 @@ export function summarizeCondition(condition: Condition, schema: FilterSchema): 
       const verb = condition.negate ? test.negatedLabel : test.label;
       const values = quotedValues(condition.values, condition.test === 'regex');
       return `${partLabel(condition.part, schema)} ${verb} ${values}`;
+    }
+    case 'number': {
+      const test = findNumberTestOption(condition.test);
+      return `${partLabel(condition.part, schema)} ${test.label} ${condition.value}`;
     }
     case 'element': {
       const verb = condition.negate ? ELEMENT_TEST_OPTION.negatedLabel : ELEMENT_TEST_OPTION.label;

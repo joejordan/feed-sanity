@@ -59,8 +59,21 @@ const PANEL_SEARCH_ITEMS: readonly PanelSearchItem[] = [
     id: 'ns-platforms',
     title: 'Platform Noise Leaderboard',
     description:
-      'Compare blocked ads and hidden posts across Facebook, X, Instagram, Reddit, and Gmail.',
-    keywords: ['platforms', 'leaderboard', 'facebook', 'twitter', 'instagram', 'reddit', 'gmail'],
+      'Compare blocked ads and hidden posts across Facebook, X, YouTube, Instagram, Reddit, Gmail, Hacker News, and Truth Social.',
+    keywords: [
+      'platforms',
+      'leaderboard',
+      'facebook',
+      'twitter',
+      'youtube',
+      'instagram',
+      'reddit',
+      'gmail',
+      'hacker news',
+      'hn',
+      'truth social',
+      'truthsocial',
+    ],
   },
   {
     id: 'ns-odometer',

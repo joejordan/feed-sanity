@@ -104,14 +104,46 @@ const PAINT_PROPERTY_MAP = new Map<string, PaintPropertyKind>(
   PAINT_PROPERTIES.map(({ prop, kind }) => [prop, kind]),
 );
 
+const SHORTHAND_VAR_USAGE_PROPS: ReadonlyArray<readonly [string, PaintPropertyKind]> = [
+  ['background', 'background'],
+  ['border', 'border'],
+  ['border-top', 'border'],
+  ['border-right', 'border'],
+  ['border-bottom', 'border'],
+  ['border-left', 'border'],
+  ['outline', 'border'],
+];
+
+const SHORTHAND_VAR_USAGE_MAP = new Map<string, PaintPropertyKind>(SHORTHAND_VAR_USAGE_PROPS);
+
+/**
+ * Maps paint longhands to their owning CSS shorthands for CSS Variables Level 1 §3
+ * pending-substitution values (where real browsers enumerate the expanded longhand in
+ * `style.item(i)` with `getPropertyValue(longhand) === ""` while the `var(...)` string
+ * lives on `getPropertyValue(shorthand)`).
+ */
+const PENDING_SHORTHANDS_FOR_LONGHAND: Readonly<Record<string, readonly string[]>> = {
+  'background-color': ['background'],
+  'border-top-color': ['border-top', 'border-color', 'border'],
+  'border-right-color': ['border-right', 'border-color', 'border'],
+  'border-bottom-color': ['border-bottom', 'border-color', 'border'],
+  'border-left-color': ['border-left', 'border-color', 'border'],
+  'outline-color': ['outline'],
+};
+
+const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+
 // Match media element type selectors (`video.player`, `div > img`, `canvas`) without
 // falsely matching class names like `.canvas-shell` or `.video-feed`.
 const MEDIA_SELECTOR_HINT =
   /(?:^|[\s>+~(,])(?:video|img|picture|canvas|iframe)(?=$|[\s.#[:>+~),])/i;
 const PURE_ROOT_SELECTOR =
-  /^(?::root|:host(?:\([^)]*\))?|html(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|body(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|\[data-theme(?:=[^\]]+)?\])$/i;
+  /^(?:(?::root)+|:host(?:\([^)]*\))?|(?:html|body)(?:\.[A-Za-z0-9_-]+|\[[^\]]+\])*|\[data-theme(?:=[^\]]+)?\])$/i;
 const HOST_PSEUDO_HINT = /:host(?:-context)?\b/i;
-const MAX_RULES_PER_ROOT = 12_000;
+// High enough to scan monolithic SPA stylesheets (e.g. YouTube's ~20k-rule bundle where
+// `[dark]`/`[light]` token tables and logo wordmark rules live past rule 12,500) while still
+// bounding pathological sheets; extractions are cached per `CSSStyleSheet` in `sheetCache`.
+const MAX_RULES_PER_ROOT = 40_000;
 const FONT_EXCLUDE_CLAUSE = `:not(:where([${OWN_ATTR}], [${OWN_ATTR}] *, code, pre, kbd, samp, svg *))`;
 
 interface ParsedPaintDecl {
@@ -192,6 +224,13 @@ interface ParsedStyleEntry {
   readonly hasNonIconFont: boolean;
 }
 
+interface ColorSample {
+  readonly color: RgbaColor;
+  readonly oklch: OklchColor;
+}
+
+type VarRoleCounts = Record<PaintPropertyKind, number>;
+
 interface RawSheetExtraction {
   readonly ruleCount: number;
   readonly inspectedCount: number;
@@ -201,6 +240,7 @@ interface RawSheetExtraction {
   readonly mediaConds: ReadonlyArray<readonly [string, boolean]>;
   readonly rootVars: readonly ParsedRootVar[];
   readonly rootFilterVars: readonly ParsedRootFilterVar[];
+  readonly varRoleCounts: ReadonlyMap<string, VarRoleCounts>;
   readonly entries: readonly ParsedStyleEntry[];
 }
 
@@ -415,6 +455,52 @@ export function splitSelectorList(selector: string): string[] {
   return parts;
 }
 
+function pickDominantUsageRole(
+  name: string,
+  roleCountMaps: readonly ReadonlyMap<string, VarRoleCounts>[],
+): PaintPropertyKind | null {
+  let background = 0;
+  let text = 0;
+  let border = 0;
+  for (const map of roleCountMaps) {
+    const counts = map.get(name);
+    if (counts) {
+      background += counts.background;
+      text += counts.text;
+      border += counts.border;
+    }
+  }
+  if (text === 0 && background === 0 && border === 0) {
+    return null;
+  }
+  if (text >= background && text >= border) {
+    return 'text';
+  }
+  return background >= border ? 'background' : 'border';
+}
+
+function mapInvertedNeutralRole(
+  color: RgbaColor,
+  oklch: OklchColor,
+  opposite: ColorSample | undefined,
+  hostScheme: ThemeColorScheme,
+  role: PaintPropertyKind,
+  palette: ThemePalette,
+): string | null {
+  if (!opposite || color.a < 0.5 || !isNeutralColor(opposite.color, 0.045, opposite.oklch)) {
+    return null;
+  }
+  const hostT = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
+  const oppositeT = hostScheme === 'dark' ? opposite.oklch.L : 1 - opposite.oklch.L;
+  if (role === 'text' && hostT <= 0.3 && oppositeT >= 0.72) {
+    return color.a < 0.99 ? hexWithAlpha(palette.background, color.a) : palette.background;
+  }
+  if (role === 'background' && hostT >= 0.72 && oppositeT <= 0.3) {
+    return color.a < 0.99 ? hexWithAlpha(palette.text, color.a) : palette.text;
+  }
+  return null;
+}
+
 function classifyCustomProperty(
   name: string,
   color: RgbaColor,
@@ -423,6 +509,8 @@ function classifyCustomProperty(
   palette: ThemePalette,
   brandOklch: readonly OklchColor[],
   isPolarityInvariant: boolean,
+  opposite: ColorSample | undefined,
+  roleCountMaps: readonly ReadonlyMap<string, VarRoleCounts>[],
 ): string | null {
   const brandMatch = classifyBrandMatch(color, brandOklch, oklch, hostScheme);
   if (brandMatch) {
@@ -449,7 +537,19 @@ function classifyCustomProperty(
   if (VAR_BRAND_HINT.test(name)) {
     return color.a < 0.99 ? hexWithAlpha(palette.accent, color.a) : palette.accent;
   }
-  return null;
+  // Fallback for opaque/hashed polarity-sensitive custom properties (e.g. YouTube `--t<hex>`,
+  // Closure/StyleX minified tokens) using observed paint-property usage across stylesheets.
+  if (!opposite) {
+    return null;
+  }
+  const inferredRole = pickDominantUsageRole(name, roleCountMaps);
+  if (!inferredRole) {
+    return null;
+  }
+  return (
+    mapHostNeutralToPalette(color, hostScheme, inferredRole, palette, oklch) ??
+    mapInvertedNeutralRole(color, oklch, opposite, hostScheme, inferredRole, palette)
+  );
 }
 
 function matchesExtraRootSelector(clean: string, extraRootSelectors: ReadonlySet<string>): boolean {
@@ -580,6 +680,7 @@ function isZeroOrNoneBorder(style: CSSStyleDeclaration, prop: string): boolean {
 function extractParsedPaintAndFont(
   style: CSSStyleDeclaration,
   selector: string,
+  varRoleCounts: Map<string, VarRoleCounts>,
 ): {
   readonly paint: ParsedPaintDecl[];
   readonly boxShadow?: string;
@@ -588,9 +689,66 @@ function extractParsedPaintAndFont(
   const paint: ParsedPaintDecl[] = [];
   let rawFont = '';
   let rawShadow = '';
-  const pushPaint = (prop: string, kind: PaintPropertyKind): void => {
+  let firstVar: string | undefined;
+  let firstRole: PaintPropertyKind | undefined;
+  let seenVars: Set<string> | undefined;
+
+  const recordVarRefs = (raw: string, role: PaintPropertyKind): void => {
+    VAR_REF_RE.lastIndex = 0;
+    for (let match = VAR_REF_RE.exec(raw); match !== null; match = VAR_REF_RE.exec(raw)) {
+      const varName = match[1];
+      if (!varName) {
+        continue;
+      }
+      if (firstVar === undefined) {
+        firstVar = varName;
+        firstRole = role;
+      } else if (varName === firstVar && role === firstRole) {
+        continue;
+      } else {
+        if (!seenVars) {
+          seenVars = new Set([`${firstVar}\0${firstRole}`]);
+        }
+        const key = `${varName}\0${role}`;
+        if (seenVars.has(key)) {
+          continue;
+        }
+        seenVars.add(key);
+      }
+      let counts = varRoleCounts.get(varName);
+      if (!counts) {
+        counts = { background: 0, text: 0, border: 0 };
+        varRoleCounts.set(varName, counts);
+      }
+      counts[role]++;
+    }
+  };
+
+  const pushPaint = (
+    prop: string,
+    kind: PaintPropertyKind,
+    checkPendingShorthands: boolean,
+  ): void => {
     const raw = style.getPropertyValue(prop);
-    if (!raw || (kind === 'border' && isZeroOrNoneBorder(style, prop))) {
+    if (!raw) {
+      if (checkPendingShorthands) {
+        const shorthands = PENDING_SHORTHANDS_FOR_LONGHAND[prop];
+        if (shorthands) {
+          for (const shorthand of shorthands) {
+            const shorthandRaw = style.getPropertyValue(shorthand);
+            if (shorthandRaw.includes('var(')) {
+              recordVarRefs(shorthandRaw, kind);
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (raw.includes('var(')) {
+      recordVarRefs(raw, kind);
+      return;
+    }
+    if (kind === 'border' && isZeroOrNoneBorder(style, prop)) {
       return;
     }
     const color = parseCssColor(raw);
@@ -598,6 +756,7 @@ function extractParsedPaintAndFont(
       paint.push({ prop, kind, color, oklch: rgbToOklch(color) });
     }
   };
+
   if (style.length > 0 && style.length <= 4) {
     for (let i = 0; i < style.length; i++) {
       const prop = style.item(i);
@@ -611,12 +770,26 @@ function extractParsedPaintAndFont(
       }
       const kind = PAINT_PROPERTY_MAP.get(prop);
       if (kind) {
-        pushPaint(prop, kind);
+        pushPaint(prop, kind, true);
+        continue;
+      }
+      const shorthandRole = SHORTHAND_VAR_USAGE_MAP.get(prop);
+      if (shorthandRole) {
+        const raw = style.getPropertyValue(prop);
+        if (raw.includes('var(')) {
+          recordVarRefs(raw, shorthandRole);
+        }
       }
     }
   } else {
     for (const { prop, kind } of PAINT_PROPERTIES) {
-      pushPaint(prop, kind);
+      pushPaint(prop, kind, false);
+    }
+    for (const [prop, role] of SHORTHAND_VAR_USAGE_PROPS) {
+      const raw = style.getPropertyValue(prop);
+      if (raw.includes('var(')) {
+        recordVarRefs(raw, role);
+      }
     }
     rawFont = style.getPropertyValue('font-family').trim();
     rawShadow = style.getPropertyValue('box-shadow').trim();
@@ -778,6 +951,7 @@ function extractSheet(
   }
   const rootVars: ParsedRootVar[] = [];
   const rootFilterVars: ParsedRootFilterVar[] = [];
+  const varRoleCounts = new Map<string, VarRoleCounts>();
   const entries: ParsedStyleEntry[] = [];
   const mediaCondMap = new Map<string, boolean>();
   let inspectedCount = 0;
@@ -846,7 +1020,11 @@ function extractSheet(
         if (rootMatch.isRoot && !selector.includes(',')) {
           continue;
         }
-        const { paint, boxShadow, hasNonIconFont } = extractParsedPaintAndFont(style, selector);
+        const { paint, boxShadow, hasNonIconFont } = extractParsedPaintAndFont(
+          style,
+          selector,
+          varRoleCounts,
+        );
         if (paint.length > 0 || boxShadow || hasNonIconFont) {
           const { groupableRaw, isolated } = partitionSelectors(selector, extraRootSelectors);
           if (groupableRaw.length > 0 || isolated.length > 0) {
@@ -892,6 +1070,7 @@ function extractSheet(
     mediaConds: [...mediaCondMap.entries()],
     rootVars,
     rootFilterVars,
+    varRoleCounts,
     entries,
   };
   sheetCache.set(sheet, extracted);
@@ -933,10 +1112,7 @@ function resolveSchemePair<T>(
  * between `:root` and that explicit scheme block.
  */
 function inferNeutralFallbackScheme(
-  varSchemeColors: Map<
-    string,
-    SchemeBucket<{ readonly color: RgbaColor; readonly oklch: OklchColor }>
-  >,
+  varSchemeColors: Map<string, SchemeBucket<ColorSample>>,
 ): ThemeColorScheme | undefined {
   let neutralOpposesDark = false;
   let neutralOpposesLight = false;
@@ -1118,6 +1294,7 @@ export function compileAdaptiveRootCss(
   const flipPolarity = palette !== null && palette.colorScheme !== options.hostScheme;
   const varSchemeColors =
     palette || backdropActive ? new Map<string, SchemeBucket<ParsedRootVar>>() : undefined;
+  const roleCountMaps: Array<ReadonlyMap<string, VarRoleCounts>> = [];
   const filterByScheme = flipPolarity ? new Map<string, SchemeBucket<string>>() : undefined;
 
   for (const sheet of collectStyleSheets(root, skipIds)) {
@@ -1144,6 +1321,9 @@ export function compileAdaptiveRootCss(
     if (varSchemeColors) {
       for (const rootVar of extracted.rootVars) {
         setSchemeSlot(varSchemeColors, rootVar.name, rootVar.scheme, rootVar);
+      }
+      if (extracted.varRoleCounts.size > 0) {
+        roleCountMaps.push(extracted.varRoleCounts);
       }
     }
     if (filterByScheme) {
@@ -1173,6 +1353,7 @@ export function compileAdaptiveRootCss(
     : undefined;
 
   if (varSchemeColors) {
+    const oppositeScheme: ThemeColorScheme = options.hostScheme === 'dark' ? 'light' : 'dark';
     for (const [name, bucket] of varSchemeColors) {
       // Resolve the single winning declaration for the active host polarity (so an explicit
       // `html.dark` override is never clobbered by a lower-specificity `:root` default).
@@ -1184,6 +1365,7 @@ export function compileAdaptiveRootCss(
       const isPolarityInvariant = Boolean(
         pair && sameRgbaApprox(pair.light.color, pair.dark.color, 2, 0.01),
       );
+      const opposite = pair && !isPolarityInvariant ? pair[oppositeScheme] : undefined;
       if (palette) {
         const mappedVar = classifyCustomProperty(
           name,
@@ -1193,6 +1375,8 @@ export function compileAdaptiveRootCss(
           palette,
           brandOklch,
           isPolarityInvariant,
+          opposite,
+          roleCountMaps,
         );
         if (mappedVar) {
           discoveredVars.set(name, formatMappedVarValue(mappedVar, active.tripletFormat));
@@ -1202,8 +1386,9 @@ export function compileAdaptiveRootCss(
         !active.tripletFormat &&
         !isPolarityInvariant &&
         !VAR_CONTEXT_INVARIANT_HINT.test(name) &&
-        VAR_BG_HINT.test(name) &&
-        isCanvasTierNeutral(active.color, active.oklch, options.hostScheme)
+        isCanvasTierNeutral(active.color, active.oklch, options.hostScheme) &&
+        (VAR_BG_HINT.test(name) ||
+          (opposite !== undefined && pickDominantUsageRole(name, roleCountMaps) === 'background'))
       ) {
         discoveredVars.set(
           name,

@@ -310,7 +310,7 @@ describe('Coral Lagoon theme primitives', () => {
 
   it('ships a WCAG-verified daylight Coral Lagoon palette with coastal ribbon and ambient glow', () => {
     const p = lagoonPreset.palette;
-    expect(BUILTIN_THEMES.at(-1)?.id).toBe('coral-lagoon');
+    expect(BUILTIN_THEMES).toContain(lagoonPreset);
     expect(p.colorScheme).toBe('light');
     expect(contrastRatio(p.text, p.background)).toBeGreaterThanOrEqual(7);
     expect(contrastRatio(p.text, p.surface)).toBeGreaterThanOrEqual(7);

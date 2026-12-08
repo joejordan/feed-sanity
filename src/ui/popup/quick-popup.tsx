@@ -4,15 +4,17 @@ import type { OptionValue } from '../../core/options';
 import type { PopupTabState } from '../../core/platform';
 import type { SiteSettingsClient, SiteStatus } from '../../core/site-settings';
 import type { Store } from '../../core/storage';
+import type { EffectsMode, LiveTheme } from '../../core/theme-effects/model';
 import type { ThemeDocumentV1 } from '../../core/theming/document';
 import type {
   GlobalThemeOverride,
   SavedThemeEntry,
   ThemeLibraryClient,
 } from '../../core/theming/library';
+import type { RecentThemeKey } from '../../core/theming/recent-themes';
 import type { SavedVideoSpeed } from '../../sites/x/features/video-speed-model';
 import type { DragHandleProps } from '../primitives';
-import type { AnalyzedSavedTheme } from './popup-theme-card';
+import type { AnalyzedSavedTheme, LiveThemePreviewDepth } from './popup-theme-card';
 import type { SiteQuickConfig, StarterModeId } from './starter-modes';
 import type { UnattachedSupportedTab } from './unsupported-tab-view';
 import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
@@ -20,7 +22,14 @@ import { CUSTOM_FILTERS_KEY, readFilters } from '../../core/filter-types';
 import { createLogger } from '../../core/log';
 import { createSiteSettings } from '../../core/site-settings';
 import { isRecord, readStoreMany, watchStoreKey } from '../../core/storage';
+import { loadLiveThemes, peekLiveThemes } from '../../core/theme-effects/load-live-themes';
 import {
+  DEFAULT_EFFECTS_MODE,
+  getEffectsModeMeta,
+  LIVE_THEME_METAS,
+} from '../../core/theme-effects/model';
+import {
+  applyLiveTheme,
   applyThemeDocument,
   applyThemePreset,
   clearThemeEffects,
@@ -32,6 +41,11 @@ import {
 import { analyzeThemeDocument, documentEffectsToConfig } from '../../core/theming/document';
 import { createThemeLibrary, EMPTY_THEME_LIBRARY } from '../../core/theming/library';
 import { findThemePreset } from '../../core/theming/presets';
+import {
+  RECENT_THEMES_KEY,
+  readRecentThemes,
+  withRecentTheme,
+} from '../../core/theming/recent-themes';
 import { THEME_DATA_KEY } from '../../core/theming/types';
 import {
   clampVideoSpeed,
@@ -67,6 +81,11 @@ export type { UnattachedSupportedTab } from './unsupported-tab-view';
 
 const log = createLogger('quick-popup');
 const TOAST_MS = 4500;
+
+/** The pointer or focus reached the Live Themes rail, so one may be applied next. */
+function warmLiveThemes(): void {
+  void loadLiveThemes().catch(() => undefined);
+}
 const SPEED_STEP = 0.05;
 const FINE_SPEED_STEP = 0.01;
 
@@ -98,6 +117,8 @@ export interface QuickPopupProps {
   readonly headerDragProps?: DragHandleProps;
   /** Optional close callback (rendered in the floating Userscript quick overlay). */
   readonly onClose?: () => void;
+  /** Opens this menu in its own window; the button is left out when absent. */
+  readonly onPopOut?: () => void;
 }
 
 function sameSiteStatuses(a: readonly SiteStatus[], b: readonly SiteStatus[]): boolean {
@@ -222,8 +243,14 @@ interface ActiveTabViewProps {
   readonly siteConfig: SiteQuickConfig;
   readonly siteEnabled: boolean;
   readonly hoverPreviewEnabled: boolean;
+  readonly effectsMode: EffectsMode;
+  readonly onChangeEffectsMode: (mode: EffectsMode) => void;
   readonly savedThemes: readonly AnalyzedSavedTheme[];
-  readonly closeButton: ReactNode;
+  readonly recentThemes: readonly RecentThemeKey[];
+  /** False until the recently applied list has loaded. */
+  readonly recentThemesLoaded: boolean;
+  readonly onThemeApplied: (key: RecentThemeKey) => void;
+  readonly headerActions: ReactNode;
   readonly toastEl: ReactNode;
   readonly notify: (message: string, onUndo?: () => void) => void;
   readonly onThemeChange?: QuickPopupProps['onThemeChange'];
@@ -240,8 +267,13 @@ function ActiveTabView({
   siteConfig,
   siteEnabled,
   hoverPreviewEnabled,
+  effectsMode,
+  onChangeEffectsMode,
   savedThemes,
-  closeButton,
+  recentThemes,
+  recentThemesLoaded,
+  onThemeApplied,
+  headerActions,
   toastEl,
   notify,
   onThemeChange,
@@ -254,6 +286,7 @@ function ActiveTabView({
   const toggleIdPrefix = useId();
   const [optionsMap, setOptionsMap] = useState<Record<string, OptionValue>>({});
   const [theme, setTheme] = useState<ThemeDocumentV1>(() => readThemeDocument(undefined));
+  const [themeLoaded, setThemeLoaded] = useState(false);
   const [videoSpeed, setVideoSpeed] = useState<SavedVideoSpeed>(() => ({ ...DEFAULT_VIDEO_SPEED }));
   const [presetsOpen, setPresetsOpen] = useState(true);
   const [pendingMode, setPendingMode] = useState<StarterModeId | null>(null);
@@ -266,6 +299,8 @@ function ActiveTabView({
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingSavesRef = useRef(new Map<string, number>());
   const dirtyKeysRef = useRef(new Set<string>());
+  /** Counts theme changes, so a Live Theme that finishes loading late can tell it was overtaken. */
+  const themeChangeCountRef = useRef(0);
 
   const optionsKey = `${activeTab.storagePrefix}/options`;
   const themeKey = `${activeTab.storagePrefix}/${THEME_DATA_KEY}`;
@@ -338,7 +373,12 @@ function ActiveTabView({
           setVideoSpeed(readSavedVideoSpeed(loaded[speedKey]));
         }
       })
-      .catch((error: unknown) => log.error('could not load quick popup state', error));
+      .catch((error: unknown) => log.error('could not load quick popup state', error))
+      .finally(() => {
+        if (alive) {
+          setThemeLoaded(true);
+        }
+      });
 
     const watchKey = (key: string, onExternal: (next: unknown) => void): (() => void) =>
       watchStoreKey(store, key, (next) => {
@@ -356,6 +396,7 @@ function ActiveTabView({
 
     return () => {
       alive = false;
+      themeChangeCountRef.current += 1;
       for (const unsub of unsubs) {
         unsub();
       }
@@ -454,6 +495,7 @@ function ActiveTabView({
     transform: (current: ThemeDocumentV1) => ThemeDocumentV1,
     toastLabel: string,
   ): void => {
+    themeChangeCountRef.current += 1;
     const hadPreview = hoverPreview.markCommitted();
     let previous: ThemeDocumentV1 = theme;
     const optimistic = transform(theme);
@@ -500,6 +542,54 @@ function ActiveTabView({
       (current) => applyThemePreset(current, presetId),
       `Theme: ${label}${suffix}`,
     );
+    if (presetId !== 'default') {
+      onThemeApplied(`preset:${presetId}`);
+    }
+  };
+
+  const updateThemeDocumentRef = useRef(updateThemeDocument);
+  updateThemeDocumentRef.current = updateThemeDocument;
+
+  const applyLiveThemeById = (liveThemeId: string): void => {
+    const requestedAt = ++themeChangeCountRef.current;
+    const apply = (liveThemes: readonly LiveTheme[]): void => {
+      const liveTheme = liveThemes.find((item) => item.id === liveThemeId);
+      // A theme chosen while the shaders were loading wins over this one.
+      if (!liveTheme || !mountedRef.current || themeChangeCountRef.current !== requestedAt) {
+        return;
+      }
+      // The shaders may have just finished loading, so apply through the latest render.
+      updateThemeDocumentRef.current(
+        (current) => applyLiveTheme(current, liveTheme),
+        `Theme: ${liveTheme.name}`,
+      );
+      onThemeApplied(`live:${liveThemeId}`);
+    };
+    const loaded = peekLiveThemes();
+    if (loaded) {
+      apply(loaded);
+      return;
+    }
+    void loadLiveThemes()
+      .then(apply)
+      .catch((error: unknown) => log.error('could not load Live Themes', error));
+  };
+
+  const previewLiveTheme = (liveThemeId: string, depth: LiveThemePreviewDepth): void => {
+    if (depth === 'palette') {
+      const presetId = LIVE_THEME_METAS.find((item) => item.id === liveThemeId)?.preset;
+      if (presetId) {
+        hoverPreview.preview(`live-palette:${liveThemeId}`, () =>
+          applyThemePreset(theme, presetId),
+        );
+      }
+      return;
+    }
+    // The scene needs the shaders; if they are still loading, the colors stay up.
+    const liveTheme = peekLiveThemes()?.find((item) => item.id === liveThemeId);
+    if (liveTheme) {
+      hoverPreview.preview(`live:${liveThemeId}`, () => applyLiveTheme(theme, liveTheme));
+    }
   };
 
   const applySavedTheme = (entry: SavedThemeEntry): void => {
@@ -670,7 +760,7 @@ function ActiveTabView({
     <div className="qp-root" role="region" aria-label={`${activeTab.displayName} quick controls`}>
       <PopupBrandBar
         {...(dragAttrs ? { dragAttrs, showGrip: true } : {})}
-        closeButton={closeButton}
+        headerActions={headerActions}
         onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
         onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
       />
@@ -789,10 +879,16 @@ function ActiveTabView({
           theme={theme}
           savedThemes={savedThemes}
           activeFingerprint={activeThemeFingerprint}
+          recentThemes={recentThemes}
+          ready={themeLoaded && recentThemesLoaded}
+          previewEnabled={siteEnabled && hoverPreviewEnabled && Boolean(onPreviewTheme)}
           onApplyQuickTheme={applyQuickTheme}
           onPreviewQuickTheme={(presetId) =>
             hoverPreview.preview(`preset:${presetId}`, () => applyThemePreset(theme, presetId))
           }
+          onApplyLiveTheme={applyLiveThemeById}
+          onPreviewLiveTheme={previewLiveTheme}
+          onWarmLiveThemes={warmLiveThemes}
           onApplySavedTheme={applySavedTheme}
           onPreviewSavedTheme={(item) =>
             hoverPreview.previewDocument(
@@ -804,10 +900,14 @@ function ActiveTabView({
           onClearPreview={hoverPreview.clear}
           onFlipPolarity={flipPalettePolarity}
           onToggleMotion={toggleBackdropMotion}
+          effectsMode={effectsMode}
+          onChangeEffectsMode={onChangeEffectsMode}
           onClearEffects={clearStudioEffects}
+          onOpenThemeStudio={() => onOpenSettings('Appearance')}
         />
 
-        <SettingCard title="Quick Mute">
+        {/* No title: the field says what it does, and the Theme card needs the height. */}
+        <SettingCard>
           <QuickMuteForm
             placeholder={siteConfig.quickMutePlaceholder}
             onSubmitTerm={handleQuickMute}
@@ -845,6 +945,7 @@ export function QuickPopup({
   onOpenSiteUrl,
   headerDragProps,
   onClose,
+  onPopOut,
 }: QuickPopupProps) {
   const [sites, setSites] = useState<SiteStatus[]>(() => providedSiteSettings?.list() ?? []);
   const [experimentalUnlocked, setExperimentalUnlocked] = useState<boolean>(
@@ -859,6 +960,36 @@ export function QuickPopup({
   const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState<boolean>(
     () => providedThemeLibrary?.getHoverPreview() ?? false,
   );
+  const [effectsMode, setEffectsMode] = useState<EffectsMode>(
+    () => providedThemeLibrary?.getEffectsMode() ?? DEFAULT_EFFECTS_MODE,
+  );
+  const pendingEffectsModeWritesRef = useRef(0);
+  const [recentThemes, setRecentThemes] = useState<readonly RecentThemeKey[]>([]);
+  const [recentThemesLoaded, setRecentThemesLoaded] = useState(false);
+  const recentThemesWriteRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    let alive = true;
+    const show = (raw: unknown): void => {
+      if (alive) {
+        setRecentThemes(readRecentThemes(raw));
+      }
+    };
+    void store
+      .get(RECENT_THEMES_KEY)
+      .then(show)
+      .catch((error: unknown) => log.error('could not read recently applied themes', error))
+      .finally(() => {
+        if (alive) {
+          setRecentThemesLoaded(true);
+        }
+      });
+    const stopWatch = watchStoreKey(store, RECENT_THEMES_KEY, show);
+    return () => {
+      alive = false;
+      stopWatch();
+    };
+  }, [store]);
   const { toast, notify } = useToast(TOAST_MS);
 
   const siteSettingsRef = useOwnedClient(
@@ -880,10 +1011,44 @@ export function QuickPopup({
       setSavedThemes(client.list());
       setGlobalTheme(client.getGlobalTheme());
       setHoverPreviewEnabled(client.getHoverPreview());
+      if (pendingEffectsModeWritesRef.current === 0) {
+        setEffectsMode(client.getEffectsMode());
+      }
     },
   );
 
   const analyzedSavedThemes = useAnalyzedSavedThemes(savedThemes);
+
+  const changeEffectsMode = (next: EffectsMode): void => {
+    if (!themeLibraryRef.current || next === effectsMode) {
+      return;
+    }
+    const previous = effectsMode;
+    const persistEffectsMode = (mode: EffectsMode, errorMessage: string): void => {
+      const activeClient = themeLibraryRef.current;
+      if (!activeClient) {
+        return;
+      }
+      setEffectsMode(mode);
+      pendingEffectsModeWritesRef.current += 1;
+      void activeClient
+        .setEffectsMode(mode)
+        .catch((error: unknown) => {
+          log.error(errorMessage, error);
+        })
+        .finally(() => {
+          pendingEffectsModeWritesRef.current -= 1;
+          const liveClient = themeLibraryRef.current;
+          if (pendingEffectsModeWritesRef.current === 0 && liveClient) {
+            setEffectsMode(liveClient.getEffectsMode());
+          }
+        });
+    };
+    persistEffectsMode(next, 'could not save live effects intensity');
+    notify(getEffectsModeMeta(next).toast, () =>
+      persistEffectsMode(previous, 'could not restore live effects intensity'),
+    );
+  };
 
   const applyDocumentToAllSites = (doc: ThemeDocumentV1): void => {
     const client = themeLibraryRef.current;
@@ -901,6 +1066,20 @@ export function QuickPopup({
     );
   };
 
+  const noteThemeApplied = (key: RecentThemeKey): void => {
+    setRecentThemes((prev) => withRecentTheme(prev, key));
+    // Add to the stored list, not the one on screen, which may not have loaded yet.
+    recentThemesWriteRef.current = recentThemesWriteRef.current
+      .then(async () => {
+        const stored = readRecentThemes(await store.get(RECENT_THEMES_KEY));
+        const next = withRecentTheme(stored, key);
+        if (next !== stored) {
+          await store.set(RECENT_THEMES_KEY, next);
+        }
+      })
+      .catch((error: unknown) => log.error('could not remember the applied theme', error));
+  };
+
   const setSiteEnabled = (siteId: string, enabled: boolean): void => {
     const client = siteSettingsRef.current;
     if (!client) {
@@ -911,11 +1090,26 @@ export function QuickPopup({
       .catch((error: unknown) => log.error('could not toggle site state', error));
   };
 
-  const closeButton = onClose ? (
-    <button type="button" className="qp-close" aria-label="Close" onClick={onClose}>
-      <UiIcon name="x" size={15} />
-    </button>
-  ) : null;
+  const headerActions = (
+    <>
+      {onPopOut && (
+        <button
+          type="button"
+          className="qp-close"
+          aria-label="Pop out"
+          title="Open in its own window"
+          onClick={onPopOut}
+        >
+          <UiIcon name="popOut" size={14} />
+        </button>
+      )}
+      {onClose && (
+        <button type="button" className="qp-close" aria-label="Close" onClick={onClose}>
+          <UiIcon name="x" size={15} />
+        </button>
+      )}
+    </>
+  );
 
   const toastEl = toast ? (
     <Toast message={toast.message} {...(toast.onUndo ? { onUndo: toast.onUndo } : {})} />
@@ -933,7 +1127,7 @@ export function QuickPopup({
         {...(onReloadTab ? { onReloadTab } : {})}
         savedThemes={analyzedSavedThemes}
         globalTheme={globalTheme}
-        closeButton={closeButton}
+        headerActions={headerActions}
         toastEl={toastEl}
         onSetSiteEnabled={setSiteEnabled}
         onApplyAllSites={applyDocumentToAllSites}
@@ -952,8 +1146,13 @@ export function QuickPopup({
       siteConfig={siteConfig}
       siteEnabled={siteEnabled}
       hoverPreviewEnabled={hoverPreviewEnabled}
+      effectsMode={effectsMode}
+      onChangeEffectsMode={changeEffectsMode}
       savedThemes={analyzedSavedThemes}
-      closeButton={closeButton}
+      recentThemes={recentThemes}
+      recentThemesLoaded={recentThemesLoaded}
+      onThemeApplied={noteThemeApplied}
+      headerActions={headerActions}
       toastEl={toastEl}
       notify={notify}
       {...(onThemeChange ? { onThemeChange } : {})}

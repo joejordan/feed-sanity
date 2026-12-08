@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { SavedValue } from '../../core/saved';
-import type { LiveTheme, ThemeEffectsConfig } from '../../core/theme-effects/model';
+import type { EffectsMode, LiveTheme, ThemeEffectsConfig } from '../../core/theme-effects/model';
 import type {
   SavedThemeEntry,
   SaveLibraryThemeOptions,
@@ -16,7 +16,11 @@ import type {
 import type { OptionsPanel, PanelProps, PanelSearchItem } from '../options-dialog/panel';
 import type { AuditState } from './health-disclosure';
 import { LIVE_THEMES } from '../../core/theme-effects/live-themes';
-import { DEFAULT_THEME_EFFECTS } from '../../core/theme-effects/model';
+import {
+  DEFAULT_EFFECTS_MODE,
+  DEFAULT_THEME_EFFECTS,
+  getEffectsModeMeta,
+} from '../../core/theme-effects/model';
 import {
   analyzeThemeDocument,
   applyLiveTheme,
@@ -143,6 +147,9 @@ function AppearancePanelView({
   const [libraryViewMode, setLibraryViewMode] = useState<ThemeLibraryViewMode>(
     () => library?.getLibraryView() ?? 'cards',
   );
+  const [effectsMode, setEffectsMode] = useState<EffectsMode>(
+    () => library?.getEffectsMode() ?? DEFAULT_EFFECTS_MODE,
+  );
   useEffect(() => {
     if (!library) {
       return;
@@ -151,6 +158,7 @@ function AppearancePanelView({
       setLibraryEntries(library.list());
       setHoverPreviewEnabled(library.getHoverPreview());
       setLibraryViewMode(library.getLibraryView());
+      setEffectsMode(library.getEffectsMode());
     };
     syncLibraryState();
     return library.onChange(syncLibraryState);
@@ -329,6 +337,27 @@ function AppearancePanelView({
       (client) => client.getLibraryView(),
       'Could not save theme layout preference',
     );
+
+  const commitEffectsMode = (next: EffectsMode): void =>
+    updateLibraryPreference(
+      next,
+      (mode) => {
+        setEffectsMode(mode);
+        controller.setEffectsMode?.(mode);
+      },
+      (client) => client.setEffectsMode(next),
+      (client) => client.getEffectsMode(),
+      'Could not save live effects preference',
+    );
+
+  const handleEffectsModeChange = (next: EffectsMode): void => {
+    if (next === effectsMode) {
+      return;
+    }
+    const previous = effectsMode;
+    commitEffectsMode(next);
+    notify?.(getEffectsModeMeta(next).toast, () => commitEffectsMode(previous));
+  };
 
   const commitDocument = (next: ThemeDocumentV1): void => {
     hoverPreview.markCommitted();
@@ -568,8 +597,12 @@ function AppearancePanelView({
 
       <LiveThemesCard
         activeLiveTheme={activeLiveTheme}
+        effectsActive={effectsActive}
+        effectsMode={effectsMode}
         hoverPreviewEnabled={hoverPreviewEnabled}
         onApplyLiveTheme={selectLiveTheme}
+        onEffectsModeChange={handleEffectsModeChange}
+        onResetEffects={resetEffects}
         onPreviewLiveTheme={(liveTheme) => {
           if (liveTheme) {
             hoverPreview.preview(`live-theme:${liveTheme.id}`, () =>
@@ -673,9 +706,11 @@ function AppearancePanelView({
       <CreativeStudioCard
         effects={effects}
         effectsActive={effectsActive}
+        effectsMode={effectsMode}
         activeLiveTheme={activeLiveTheme}
         engineParams={engineParams}
         jumpId="creative-studio"
+        onEffectsModeChange={handleEffectsModeChange}
         onPreviewEffects={previewEffects}
         onUpdateEffects={updateEffects}
         onResetEffects={resetEffects}
@@ -925,6 +960,23 @@ export function appearancePanel(
         keywords: ['hover', 'preview', 'live', 'theme', 'focus'],
       },
       {
+        id: 'live-effects-mode',
+        title: 'Live effects intensity (Full / Calm)',
+        description:
+          'Switch between Full effects and Calm mode (click effects off, lower motion, no pointer reactivity).',
+        keywords: [
+          'fx',
+          'effects',
+          'calm',
+          'subtle',
+          'quiet',
+          'reduced',
+          'motion',
+          'click',
+          'live',
+        ],
+      },
+      {
         id: 'import-export-theme',
         title: 'Import / Export theme (.fstheme.json)',
         description:
@@ -961,8 +1013,31 @@ export function appearancePanel(
         id: 'creative-studio',
         title: 'Creative Studio (Backgrounds, Glass, Prism & Click FX)',
         description:
-          'Add Luminous Tide glowing surf, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Digital Rain, Sunset Horizon, Aurora, Silk, Prism sheen, and click effects.',
+          'Add Luminous Tide glowing surf, a Christmas Eve neighborhood under falling snow, a Sweet Shop gumball pile, Rainforest Canopy sunbeams, Coral Lagoon shoreline caustics, Event Horizon black hole, Digital Rain, Sunset Horizon, Aurora, Silk, Prism sheen, and click effects.',
         keywords: [
+          'christmas',
+          'xmas',
+          'holiday',
+          'winter',
+          'snow',
+          'snowy lane',
+          'neighborhood',
+          'houses',
+          'train',
+          'string lights',
+          'frost',
+          'sleigh',
+          'snowcap',
+          'snowflakes',
+          'candy',
+          'sweet shop',
+          'sweets',
+          'penny candy',
+          'gumballs',
+          'lollipop',
+          'candy glaze',
+          'icing',
+          'sprinkles',
           'luminous tide',
           'ocean',
           'moon',

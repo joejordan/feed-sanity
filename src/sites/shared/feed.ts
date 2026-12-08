@@ -8,6 +8,7 @@ import type { PageBridge } from '../../core/bridge';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate, LocatorSpec } from '../../core/locator';
+import type { Watch } from '../../core/page-watcher';
 import { callSafely, Listeners } from '../../core/listeners';
 import { createLogger } from '../../core/log';
 import { isObject } from '../../engines/react';
@@ -17,6 +18,8 @@ export interface SiteFeedItem extends FeedItem {
   readonly isSuggested: boolean;
   readonly pending: boolean;
   readonly readLowerText: () => string;
+  /** Optional MAIN-world structured metadata returned by the site's bridge reader. */
+  readonly meta?: Readonly<Record<string, unknown>>;
 }
 
 export interface SiteFeedConfig {
@@ -33,8 +36,29 @@ export interface SiteFeedConfig {
   /** Optional structured field extractor for custom cross-site Filter Rules. */
   readonly readFields?: (
     element: HTMLElement,
-    signals: { readonly isAd: boolean; readonly isSuggested: boolean },
+    signals: {
+      readonly isAd: boolean;
+      readonly isSuggested: boolean;
+      readonly meta?: Readonly<Record<string, unknown>>;
+    },
   ) => FilterFields;
+}
+
+function sameShallowRecord(
+  a: Readonly<Record<string, unknown>> | undefined,
+  b: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) {
+    return false;
+  }
+  return keysA.every((key) => Object.is(a[key], b[key]));
 }
 
 export class SiteFeed implements FeedCapability {
@@ -54,7 +78,7 @@ export class SiteFeed implements FeedCapability {
   readonly #removeListeners: Listeners<[SiteFeedItem]>;
   readonly #resetListeners: Listeners<[]>;
 
-  #stop: (() => void) | undefined;
+  #stop: Watch | undefined;
   #stopUrl: (() => void) | undefined;
   #started = false;
 
@@ -135,6 +159,11 @@ export class SiteFeed implements FeedCapability {
     };
   }
 
+  /** Re-runs the underlying selector watch to pick up newly revealed or newly hidden-ancestor items. */
+  refresh(): void {
+    this.#stop?.refresh();
+  }
+
   /** Re-runs DOM + bridge classification for items not yet flagged as ad/suggested (e.g. after Network Tap capture). */
   recheck(): void {
     if (!this.#started) {
@@ -194,6 +223,7 @@ export class SiteFeed implements FeedCapability {
       },
     });
     this.#stopUrl = this.#env.onUrlChange(() => {
+      this.#stop?.refresh();
       this.#resetListeners.emit();
     });
   }
@@ -225,9 +255,12 @@ export class SiteFeed implements FeedCapability {
     element: HTMLElement,
     isAd: boolean,
     isSuggested: boolean,
+    meta?: Readonly<Record<string, unknown>>,
   ): (() => FilterFields) | undefined {
     const reader = this.#config.readFields;
-    return reader ? () => reader(element, { isAd, isSuggested }) : undefined;
+    return reader
+      ? () => reader(element, { isAd, isSuggested, ...(meta ? { meta } : {}) })
+      : undefined;
   }
 
   #enter(element: HTMLElement): void {
@@ -293,21 +326,24 @@ export class SiteFeed implements FeedCapability {
     const nextAd = item.isAd || answerAd || dom?.isAd === true;
     const nextSuggested = item.isSuggested || answerSuggested || dom?.isSuggested === true;
     const nextPending = settlePending || nextAd || nextSuggested ? false : item.pending;
+    const nextMeta = answerObj ?? item.meta;
     if (
       nextPending === item.pending &&
       nextId === item.id &&
       nextAd === item.isAd &&
-      nextSuggested === item.isSuggested
+      nextSuggested === item.isSuggested &&
+      sameShallowRecord(nextMeta, item.meta)
     ) {
       return item;
     }
-    const updatedReadFields = this.#makeReadFields(element, nextAd, nextSuggested);
+    const updatedReadFields = this.#makeReadFields(element, nextAd, nextSuggested, nextMeta);
     const updated: SiteFeedItem = {
       ...item,
       id: nextId,
       isAd: nextAd,
       isSuggested: nextSuggested,
       pending: nextPending,
+      ...(nextMeta ? { meta: nextMeta } : {}),
       ...(updatedReadFields ? { readFields: updatedReadFields } : {}),
     };
     this.#tracked.set(element, updated);

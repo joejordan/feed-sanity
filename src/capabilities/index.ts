@@ -65,6 +65,8 @@ export interface MediaItem {
   readonly element: HTMLVideoElement;
   readonly container: HTMLElement;
   readonly surface: string;
+  /** Optional site-provided live-stream detector (handles finite-duration DVR streams like YouTube Live). */
+  readonly isLive?: () => boolean;
   controls?: () => readonly VideoControl[];
   onControls: (listener: () => void) => () => void;
 }

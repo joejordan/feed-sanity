@@ -6,7 +6,7 @@
 // theme. Recolouring the sky for a new palette is then a single cheap pass.
 
 import type { Rgb } from './palette';
-import { clamp, createRandom, degreesToRadians } from '../digital-rain/math';
+import { clamp, createRandom, degreesToRadians, smoothstep } from '../digital-rain/math';
 
 /** Sky texture size. Soft clouds survive the upscale, so it stays far below screen size. */
 export const SKY_WIDTH = 512;
@@ -102,11 +102,6 @@ const FINE = tap(3.3, 9, 0.9, 0.52);
 const DUST = tap(1.6, -66, 0.23, 0.77);
 /** How far the low-frequency warp bends the clouds, in sky heights. */
 const WARP = 0.3;
-
-function smooth(edge0: number, edge1: number, value: number): number {
-  const t = clamp((value - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
 
 /** The build evaluates millions of Gaussians, so `exp(-x²)` comes from a table (`|x| < 4`). */
 const GAUSS_STEPS = 1024;
@@ -266,14 +261,14 @@ export function createSkyBuilder(seed = SKY_SEED): SkyBuilder {
       const wisp = 1 - Math.abs(fine * 2 - 1);
 
       // Dark lanes that cut through every glowing layer.
-      const dust = smooth(0.5, 0.78, dustNoise * 0.7 + detail * 0.3);
+      const dust = smoothstep(0.5, 0.78, dustNoise * 0.7 + detail * 0.3);
 
       // Galaxy band: a ragged river of unresolved stars with a rift down its spine.
       const dist = (v - BAND_OFFSET - BAND_SLOPE * u) * across + (drift - 0.5) * 0.05;
       const width = 0.06 * (0.7 + warpX * 0.75);
       const ridge = gauss(dist / width);
       const halo = gauss(dist / (width * 2.8));
-      const rift = gauss((dist - (billow - 0.5) * 0.09) / 0.026) * smooth(0.34, 0.7, drift);
+      const rift = gauss((dist - (billow - 0.5) * 0.09) / 0.026) * smoothstep(0.34, 0.7, drift);
       const bulge = bulgeAt[px]! * gauss(dist / 0.074);
       const band =
         ((ridge * (0.14 + detail * 0.52) * (1 - rift * 0.7) + halo * 0.08) * reachAt[px]! +
@@ -282,21 +277,21 @@ export function createSkyBuilder(seed = SKY_SEED): SkyBuilder {
         (1 - dust * 0.72);
 
       const cool =
-        (smooth(0.36, 0.86, billow * 0.6 + detail * 0.3 + fine * 0.1) *
+        (smoothstep(0.36, 0.86, billow * 0.6 + detail * 0.3 + fine * 0.1) *
           clamp((coolRow[px]! + halo * 0.16) * (0.55 + billow * 0.9), 0, 1) *
           (0.76 + wisp * 0.3) +
           coolKnotRow[px]! * (0.3 + detail * 0.5)) *
         (1 - dust * 0.85);
 
       const warm =
-        (smooth(0.38, 0.86, drift * 0.58 + detail * 0.3 + fine * 0.12) *
+        (smoothstep(0.38, 0.86, drift * 0.58 + detail * 0.3 + fine * 0.12) *
           clamp((warmRow[px]! + bulge * 0.25) * (0.55 + drift * 0.9), 0, 1) *
           (0.76 + wisp * 0.3) +
           warmKnotRow[px]! * (0.3 + detail * 0.5)) *
         (1 - dust * 0.82);
 
       const veil =
-        (smooth(0.4, 0.9, billow * 0.34 + drift * 0.3 + detail * 0.36) *
+        (smoothstep(0.4, 0.9, billow * 0.34 + drift * 0.3 + detail * 0.36) *
           clamp(veilRow[px]! * (0.5 + detail), 0, 1) +
           wisp * wisp * wisp * (cool + warm) * 0.22) *
         (1 - dust * 0.75);

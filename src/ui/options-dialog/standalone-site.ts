@@ -30,6 +30,9 @@ import {
 import { GMAIL_LOCATOR_OVERRIDES } from '../../sites/gmail/feature';
 import { GMAIL_FILTER_SCHEMA } from '../../sites/gmail/filter-schema';
 import { gmailFeatures } from '../../sites/gmail/index';
+import { HACKERNEWS_LOCATOR_OVERRIDES } from '../../sites/hackernews/feature';
+import { HACKERNEWS_FILTER_SCHEMA } from '../../sites/hackernews/filter-schema';
+import { hackernewsFeatures } from '../../sites/hackernews/index';
 import { IG_LOCATOR_OVERRIDES } from '../../sites/instagram/feature';
 import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
 import { instagramFeatures } from '../../sites/instagram/index';
@@ -37,10 +40,16 @@ import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
 import { REDDIT_LOCATOR_OVERRIDES } from '../../sites/reddit/feature';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { redditFeatures } from '../../sites/reddit/index';
+import { TRUTHSOCIAL_LOCATOR_OVERRIDES } from '../../sites/truthsocial/feature';
+import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
+import { truthSocialFeatures } from '../../sites/truthsocial/index';
 import { X_LOCATOR_OVERRIDES } from '../../sites/x/feature';
 import { readSavedVideoSpeed, X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { xFeatures } from '../../sites/x/index';
+import { YOUTUBE_LOCATOR_OVERRIDES } from '../../sites/youtube/feature';
+import { YOUTUBE_FILTER_SCHEMA } from '../../sites/youtube/filter-schema';
+import { youtubeFeatures } from '../../sites/youtube/index';
 import { connectGlobalThemeSync } from '../appearance';
 import { appearancePanel, readThemeDocument, THEME_DATA_KEY } from '../appearance/appearance-panel';
 import { createFiltersPanel } from '../filters/filters-panel';
@@ -78,6 +87,11 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
       videoSpeed: data.value(X_VIDEO_SPEED_KEY, readSavedVideoSpeed),
     }),
   },
+  youtube: {
+    features: youtubeFeatures,
+    locatorKey: YOUTUBE_LOCATOR_OVERRIDES,
+    createFilterPanels: (data) => [createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA)],
+  },
   instagram: {
     features: instagramFeatures,
     locatorKey: IG_LOCATOR_OVERRIDES,
@@ -94,6 +108,16 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
     createFilterPanels: (data) => [
       createFiltersPanel(data, GMAIL_FILTER_SCHEMA, { section: 'Inbox Filtering' }),
     ],
+  },
+  hackernews: {
+    features: hackernewsFeatures,
+    locatorKey: HACKERNEWS_LOCATOR_OVERRIDES,
+    createFilterPanels: (data) => [createFiltersPanel(data, HACKERNEWS_FILTER_SCHEMA)],
+  },
+  truthsocial: {
+    features: truthSocialFeatures,
+    locatorKey: TRUTHSOCIAL_LOCATOR_OVERRIDES,
+    createFilterPanels: (data) => [createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA)],
   },
 };
 

@@ -21,7 +21,7 @@ function fakeScripting(existingIds: readonly string[] = []): SafariScripting {
 }
 
 describe('ensureSafariPageWorldScripts', () => {
-  it('registers all four site MAIN-world scripts at document_start when none exist', async () => {
+  it('registers all five site MAIN-world scripts at document_start when none exist', async () => {
     const scripting = fakeScripting();
 
     await ensureSafariPageWorldScripts(scripting);
@@ -29,7 +29,7 @@ describe('ensureSafariPageWorldScripts', () => {
     expect(scripting.updateContentScripts).not.toHaveBeenCalled();
     expect(scripting.registerContentScripts).toHaveBeenCalledTimes(1);
     const registered = vi.mocked(scripting.registerContentScripts).mock.calls[0]?.[0];
-    expect(registered).toHaveLength(4);
+    expect(registered).toHaveLength(5);
     for (const entry of registered ?? []) {
       expect(entry.runAt).toBe('document_start');
       expect(entry.world).toBe('MAIN');
@@ -38,6 +38,7 @@ describe('ensureSafariPageWorldScripts', () => {
     expect(registered?.map((entry) => entry.js[0])).toEqual([
       '/safari-facebook-page-world.js',
       '/safari-x-page-world.js',
+      '/safari-youtube-page-world.js',
       '/safari-instagram-page-world.js',
       '/safari-reddit-page-world.js',
     ]);
@@ -58,6 +59,7 @@ describe('ensureSafariPageWorldScripts', () => {
       'feed-sanity-x-page-world',
     ]);
     expect(registered?.map((entry) => entry.id)).toEqual([
+      'feed-sanity-youtube-page-world',
       'feed-sanity-instagram-page-world',
       'feed-sanity-reddit-page-world',
     ]);

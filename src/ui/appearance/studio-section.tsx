@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type {
   EffectParamSpec,
   EffectParamUnit,
   EffectParamValue,
   EffectParamValues,
+  EffectsMode,
   LiveTheme,
   LiveThemeMeta,
   ThemeEffectsConfig,
@@ -12,16 +14,20 @@ import type { ThemeParamSpec } from '../../core/theme-engine/types';
 import {
   BACKDROP_OPTIONS,
   CLICK_EFFECT_OPTIONS,
+  DEFAULT_EFFECTS_MODE,
+  EFFECTS_MODE_OPTIONS,
   getActiveBackdropParamSpecs,
   getBackdropDisplayName,
   getClickEffectLabel,
   getClickParamSpecs,
+  getEffectsModeMeta,
   getSurfaceFinishLabel,
   getSurfaceParamSpecs,
   LIVE_THEMES,
   mergeEffectsPatch,
   resolveEffectParams,
   SURFACE_FINISH_OPTIONS,
+  scaleCalmSpeed,
   THEME_EFFECT_BOUNDS,
   validateEffectParams,
 } from '../../core/theme-effects';
@@ -468,22 +474,40 @@ function useEffectSliderDraft(
 
 export interface LiveThemesCardProps {
   readonly activeLiveTheme: LiveThemeMeta | undefined;
+  readonly effectsActive?: boolean;
+  readonly effectsMode?: EffectsMode;
   readonly hoverPreviewEnabled?: boolean;
   readonly onApplyLiveTheme: (liveTheme: LiveTheme) => void;
   readonly onPreviewLiveTheme?: (liveTheme: LiveTheme | null) => void;
+  readonly onEffectsModeChange?: (mode: EffectsMode) => void;
+  readonly onResetEffects?: () => void;
 }
 
 export function LiveThemesCard({
   activeLiveTheme,
+  effectsActive = false,
+  effectsMode = DEFAULT_EFFECTS_MODE,
   hoverPreviewEnabled = false,
   onApplyLiveTheme,
   onPreviewLiveTheme,
+  onEffectsModeChange,
+  onResetEffects,
 }: LiveThemesCardProps) {
+  let headerAction: ReactNode;
+  if (activeLiveTheme || (effectsActive && onResetEffects)) {
+    headerAction = (
+      <span className="theme-live-head-actions">
+        {effectsActive && onResetEffects && (
+          <button type="button" className="theme-inline-reset" onClick={onResetEffects}>
+            FX off
+          </button>
+        )}
+        {activeLiveTheme && <Badge tone="accent">{activeLiveTheme.name}</Badge>}
+      </span>
+    );
+  }
   return (
-    <SettingCard
-      title="Live Themes"
-      action={activeLiveTheme ? <Badge tone="accent">{activeLiveTheme.name}</Badge> : undefined}
-    >
+    <SettingCard title="Live Themes" action={headerAction}>
       <div className="theme-studio-pad">
         <p className="theme-studio-intro">
           Full-scene looks pairing curated palettes with live backgrounds, surface finishes, and
@@ -526,6 +550,20 @@ export function LiveThemesCard({
           })}
         </div>
       </div>
+      {onEffectsModeChange && (
+        <SettingRow
+          title="Live effects"
+          description={getEffectsModeMeta(effectsMode).summary}
+          jumpId="live-effects-mode"
+        >
+          <SegmentedControl
+            ariaLabel="Live effects intensity"
+            value={effectsMode}
+            options={EFFECTS_MODE_OPTIONS}
+            onChange={onEffectsModeChange}
+          />
+        </SettingRow>
+      )}
     </SettingCard>
   );
 }
@@ -605,9 +643,11 @@ function EngineThemeParamsSection({
 export interface CreativeStudioCardProps {
   readonly effects: ThemeEffectsConfig;
   readonly effectsActive: boolean;
+  readonly effectsMode?: EffectsMode;
   readonly activeLiveTheme?: LiveThemeMeta | undefined;
   readonly engineParams?: EngineThemeParamsProps | undefined;
   readonly jumpId?: string;
+  readonly onEffectsModeChange?: (mode: EffectsMode) => void;
   readonly onPreviewEffects?: (patch: Partial<ThemeEffectsConfig>) => void;
   readonly onUpdateEffects: (patch: Partial<ThemeEffectsConfig>, toastLabel?: string) => void;
   readonly onResetEffects: () => void;
@@ -616,13 +656,16 @@ export interface CreativeStudioCardProps {
 export function CreativeStudioCard({
   effects,
   effectsActive,
+  effectsMode = DEFAULT_EFFECTS_MODE,
   activeLiveTheme,
   engineParams,
   jumpId,
+  onEffectsModeChange,
   onPreviewEffects,
   onUpdateEffects,
   onResetEffects,
 }: CreativeStudioCardProps) {
+  const isCalm = effectsMode === 'calm';
   const reactiveId = useId();
   const pauseMotionId = useId();
   const { displayEffects, handleInput, onDragStart, commitDraft } = useEffectSliderDraft(
@@ -662,6 +705,23 @@ export function CreativeStudioCard({
       }
     >
       <div className="theme-studio-pad">
+        {isCalm && (
+          <div className="theme-calm-banner" role="status">
+            <span>
+              <strong>Calm FX is on</strong> — click effects and pointer reactivity are off, and
+              background motion runs slower.
+            </span>
+            {onEffectsModeChange && (
+              <button
+                type="button"
+                className="theme-inline-reset"
+                onClick={() => onEffectsModeChange('full')}
+              >
+                Switch to Full
+              </button>
+            )}
+          </div>
+        )}
         <div className="theme-studio-subhead">
           <span className="theme-studio-label">Live background</span>
           <span className="theme-studio-hint">
@@ -756,7 +816,11 @@ export function CreativeStudioCard({
                 label="Motion speed"
                 ariaLabel="Motion speed"
                 value={displayEffects.speed}
-                valueText={formatParamNumber(displayEffects.speed, '×')}
+                valueText={
+                  isCalm
+                    ? `${formatParamNumber(displayEffects.speed, '×')} (${formatParamNumber(scaleCalmSpeed(displayEffects.speed), '×')} calm)`
+                    : formatParamNumber(displayEffects.speed, '×')
+                }
                 onInput={(speed) => handleInput({ speed })}
                 onDragStart={onDragStart}
                 onCommit={commitDraft}
@@ -777,7 +841,12 @@ export function CreativeStudioCard({
               />
             </div>
             <div className="theme-tuner-switches">
-              <span className="theme-inline-toggle">
+              <span
+                className={
+                  isCalm ? 'theme-inline-toggle theme-inline-toggle-dimmed' : 'theme-inline-toggle'
+                }
+                title={isCalm ? 'Turned off while Calm FX is active' : undefined}
+              >
                 <label htmlFor={reactiveId}>Pointer reactive</label>
                 <Switch
                   id={reactiveId}
@@ -802,7 +871,7 @@ export function CreativeStudioCard({
 
       <SettingRow
         title="Surface finish"
-        description="Layer frosted glass, gradient sheen, neon rims, pointer-tracked Prism light, Moonlit underglow, sun-dappled canopy light, or Sea Glass caustics across cards and buttons."
+        description="Layer frosted glass, gradient sheen, neon rims, pointer-tracked Prism light, Moonlit underglow, sun-dappled canopy light, Sea Glass caustics, dripping Candy Glaze icing, or a Snowcap of snow and icicles across cards and buttons."
         stacked
       >
         <div className="theme-studio-stack">
@@ -841,7 +910,12 @@ export function CreativeStudioCard({
 
       <SettingRow
         title="Click effects"
-        description="A subtle accent touch on buttons, links, and tabs. Selecting text stays quiet."
+        description={
+          isCalm
+            ? 'Turned off while Calm FX is active. Switch to Full to enable click effects.'
+            : 'A subtle accent touch on buttons, links, and tabs. Selecting text stays quiet.'
+        }
+        {...(isCalm ? { dimmed: true, hint: 'Off in Calm FX' } : {})}
         stacked
       >
         <div className="theme-studio-stack">

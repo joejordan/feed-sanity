@@ -24,7 +24,16 @@ export const MAX_THEME_PARAMS = 16;
 export const MAX_THEME_SIGNALS = 16;
 export const MAX_EMITTER_GROUPS = 3;
 
-export const SITE_IDS = ['facebook', 'x', 'instagram', 'reddit', 'gmail'] as const;
+export const SITE_IDS = [
+  'facebook',
+  'x',
+  'youtube',
+  'instagram',
+  'reddit',
+  'gmail',
+  'hackernews',
+  'truthsocial',
+] as const;
 export type SiteId = (typeof SITE_IDS)[number];
 
 /**
@@ -497,11 +506,28 @@ export interface MaterialGradientStopSpec {
   readonly at?: string;
 }
 
+/**
+ * Repeats a gradient as a small tile instead of stretching it over the whole surface,
+ * which is how a finish draws a shaped trim: a row of icing drips, a snow cap, icicles.
+ */
+export const TILE_REPEATS = ['repeat', 'repeat-x', 'repeat-y', 'no-repeat'] as const;
+export type TileRepeat = (typeof TILE_REPEATS)[number];
+
+export interface MaterialGradientTile {
+  /** Tile width and height as two CSS lengths (`'18px 9px'`). */
+  readonly size: string;
+  /** Direction the tile repeats in (default `'repeat-x'`). */
+  readonly repeat?: TileRepeat;
+  /** Where the first tile sits, as two lengths or percentages (default `'0 0'`). */
+  readonly position?: string;
+}
+
 export interface MaterialLinearGradient {
   readonly kind: 'linear';
   /** Angle in degrees, numeric expr, or CSS var (`'var(--fs-sig-sunAngle, 132deg)'`). */
   readonly angle: number | string;
   readonly stops: readonly MaterialGradientStopSpec[];
+  readonly tile?: MaterialGradientTile;
 }
 
 export interface MaterialRadialGradient {
@@ -509,9 +535,27 @@ export interface MaterialRadialGradient {
   readonly shape: string;
   readonly at: string;
   readonly stops: readonly MaterialGradientStopSpec[];
+  readonly tile?: MaterialGradientTile;
 }
 
-export type MaterialGradientSpec = MaterialLinearGradient | MaterialRadialGradient;
+/**
+ * A sweep around a point, which is how a finish draws something that tapers: with the
+ * point on the bottom edge of a tile, a narrow sweep either side of straight up is an icicle.
+ */
+export interface MaterialConicGradient {
+  readonly kind: 'conic';
+  /** Where the sweep starts, in degrees clockwise from straight up (`0..360`). */
+  readonly from: ScalarExpr;
+  readonly at: string;
+  /** Stops are placed around the sweep, so `at` is an angle (`'12deg'`) or a share of the turn (`'4%'`). */
+  readonly stops: readonly MaterialGradientStopSpec[];
+  readonly tile?: MaterialGradientTile;
+}
+
+export type MaterialGradientSpec =
+  | MaterialLinearGradient
+  | MaterialRadialGradient
+  | MaterialConicGradient;
 
 export interface MaterialShadowSpec {
   readonly inset?: boolean;
@@ -529,7 +573,27 @@ export interface MaterialSlotStyle {
   readonly gradients?: readonly MaterialGradientSpec[];
   readonly background?: ColorExpr;
   readonly border?: ColorExpr;
+  /**
+   * The top edge alone, over `border`. A trim drawn across the top of a surface is cut in
+   * two by the surface's own border, so clear the edge here and set `gradientsUnderBorder`
+   * to let the trim show through it. Painting the edge in the trim's colour only holds for a
+   * colour of the theme's own polarity: the healer takes an opaque light border on a dark
+   * theme (or a dark one on a light theme) for one the site left unthemed, and repaints all
+   * four sides.
+   */
+  readonly borderTop?: ColorExpr;
+  /** Lays the gradients out from the outer edge of the border instead of the inside of it. */
+  readonly gradientsUnderBorder?: boolean;
   readonly shadows?: readonly MaterialShadowSpec[];
+}
+
+export interface MaterialCardStyle extends MaterialSlotStyle {
+  /**
+   * Slides every gradient that repeats along a card this many CSS pixels further on
+   * every second card, and twice as far on every third, so two cards next to each
+   * other do not wear the same stretch of a trim.
+   */
+  readonly tileStagger?: number;
 }
 
 export interface MaterialGlassSpec {
@@ -546,7 +610,7 @@ export interface MaterialSpec {
   readonly glass?: MaterialGlassSpec;
   /** Maps CSS custom property names (`--fs-sig-*`) to signal keys for throttled live updates. */
   readonly reactiveVars?: Readonly<Record<string, string>>;
-  readonly cards?: MaterialSlotStyle;
+  readonly cards?: MaterialCardStyle;
   readonly softSurfaces?: MaterialSlotStyle;
   /** Feed card hover style (enforced inset-only by construction). */
   readonly feedHover?: {
@@ -571,7 +635,18 @@ export type MaterialRef = string | MaterialSpec | null;
 /* Declarative Interaction Emitters (ShadowRoot WAAPI Bursts)                 */
 /* -------------------------------------------------------------------------- */
 
-export const EMITTER_SHAPES = ['ring', 'oval', 'orb', 'spark', 'petal', 'bubble', 'glyph'] as const;
+export const EMITTER_SHAPES = [
+  'ring',
+  'oval',
+  'orb',
+  'spark',
+  'petal',
+  'bubble',
+  'glyph',
+  'sprinkle',
+  'swirl',
+  'flake',
+] as const;
 export type EmitterShape = (typeof EMITTER_SHAPES)[number];
 
 export const EMITTER_LAYOUTS = ['center', 'radial', 'golden-spiral', 'fan'] as const;
@@ -582,8 +657,11 @@ export const EMITTER_MOTIONS = [
   'radiate',
   'rise-wobble',
   'flutter-fall',
+  'drift-fall',
   'orbit',
   'drift-up',
+  'pop-fall',
+  'twirl',
 ] as const;
 export type EmitterMotion = (typeof EMITTER_MOTIONS)[number];
 
@@ -599,6 +677,12 @@ export interface EmitterGroupSpec {
   /** Aspect ratio (`height / width`) for `oval` rings (e.g. `0.62` for shore ripples). */
   readonly aspectRatio?: number;
   readonly spread?: ScalarExpr;
+  /** Optional horizontal origin shift in CSS pixels relative to the click point (`-80..80`). */
+  readonly offsetX?: ScalarExpr;
+  /** Optional vertical origin shift in CSS pixels relative to the click point (`-80..80`). */
+  readonly offsetY?: ScalarExpr;
+  /** When true, re-seeds particle scatter, size, timing, and motion on each burst. */
+  readonly randomize?: boolean;
   readonly duration: number;
   readonly delay?: number;
   readonly stagger?: number;

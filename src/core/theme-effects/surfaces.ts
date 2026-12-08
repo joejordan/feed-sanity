@@ -13,6 +13,7 @@ import type { ThemeEffectsConfig } from './model';
 import { OWN_ATTR, SHELL_ATTR } from '../surface';
 import { CLICK_FX_OWN_VALUE } from '../theme-engine/emitters';
 import {
+  compileFeedCardRadiusRule,
   compileInputFocusRules,
   compileMaterialCss,
   DEFAULT_OVERLAY_SCOPES,
@@ -117,6 +118,10 @@ function compileDeclarativeReveal(
   // (e.g. "What's happening" trends) never paint opaque boxes over frosted cards.
   // Glass `backdrop-filter: blur()` is owned solely by `compileSurfaceFinishCss` in `@layer fs-finish`.
   pushRevealSurface(revealBlocks, surfaces.leafCards, cardBg);
+  const feedCardRadiusRule = compileFeedCardRadiusRule(surfaces);
+  if (feedCardRadiusRule) {
+    revealBlocks.push(feedCardRadiusRule);
+  }
 
   const overlayScopes = resolveOverlayScopes(surfaces);
   const popups = resolvePopups(surfaces);

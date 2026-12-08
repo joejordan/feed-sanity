@@ -40,6 +40,25 @@ export const SUNLIGHT = { dark: '#f4c95d', light: '#c98a1b' } as const;
 /** Sea-glass lagoon aqua highlight shared by the Sea Glass (`caustic`) finish and Shadow DOM UI. */
 export const SEA_GLASS_TINT = { dark: '#67e8f9', light: '#5eead4' } as const;
 
+/**
+ * One sweet of every flavour: raspberry, orange, lemon, mint, blue raspberry, grape. Shared by
+ * the Penny Candy backdrop and the Sprinkles click effect, so a burst matches the shop behind it.
+ */
+export const CANDY_COLORS = [
+  '#ff5c97',
+  '#ff9140',
+  '#ffd23f',
+  '#3ddbb4',
+  '#3fb8ff',
+  '#a56bff',
+] as const;
+
+/**
+ * Snow for the Snowcap finish and Shadow DOM UI: near white on a dark surface, and a cold
+ * blue-white on a light one, where white snow would not show.
+ */
+export const SNOW_TINT = { dark: '#f4f8ff', light: '#cfdcf2' } as const;
+
 export const PALETTE_MOODS = [
   'midnight',
   'soft-dark',
@@ -227,6 +246,84 @@ function parseHexColor(raw: string): RgbaColor | null {
   return { r, g, b, a };
 }
 
+const OKLCH_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+function linearToSrgbChannel(value: number): number {
+  const clamped = clamp01(value);
+  const gamma = clamped <= 0.003_130_8 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  return clamp255(gamma * 255);
+}
+
+function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number] {
+  const rad = (hDeg * Math.PI) / 180;
+  const a = c * Math.cos(rad);
+  const b = c * Math.sin(rad);
+
+  const l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+  const m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+  const s_ = l - 0.089_484_177_5 * a - 1.291_485_548 * b;
+
+  const l3 = l_ * l_ * l_;
+  const m3 = m_ * m_ * m_;
+  const s3 = s_ * s_ * s_;
+
+  const rLin = 4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3;
+  const gLin = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
+  const bLin = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3;
+
+  return [linearToSrgbChannel(rLin), linearToSrgbChannel(gLin), linearToSrgbChannel(bLin)];
+}
+
+function parseAngleDegrees(raw: string): number | null {
+  if (raw === 'none') {
+    return 0;
+  }
+  if (!STRICT_HSL_ANGLE_RE.test(raw)) {
+    return null;
+  }
+  let deg = Number.parseFloat(raw);
+  if (raw.endsWith('turn')) {
+    deg *= 360;
+  } else if (raw.endsWith('rad')) {
+    deg = (deg * 180) / Math.PI;
+  } else if (raw.endsWith('grad')) {
+    deg *= 0.9;
+  }
+  return Number.isFinite(deg) ? deg : null;
+}
+
+function parseOklchComponent(raw: string, percentScale: number): number | null {
+  if (raw === 'none') {
+    return 0;
+  }
+  if (STRICT_PERCENT_RE.test(raw)) {
+    return (Number.parseFloat(raw.slice(0, -1)) / 100) * percentScale;
+  }
+  if (OKLCH_NUMBER_RE.test(raw)) {
+    return Number.parseFloat(raw);
+  }
+  return null;
+}
+
+function parseOklchColor(mainParts: readonly string[], a: number): RgbaColor | null {
+  const l = parseOklchComponent(mainParts[0] ?? '', 1);
+  // CSS Color 4: 100% chroma maps to 0.4 in oklch().
+  const c = parseOklchComponent(mainParts[1] ?? '', 0.4);
+  const h = parseAngleDegrees(mainParts[2] ?? '');
+  if (
+    l === null ||
+    c === null ||
+    !Number.isFinite(l) ||
+    !Number.isFinite(c) ||
+    h === null ||
+    c < 0
+  ) {
+    return null;
+  }
+  const [r, g, b] = oklchToRgb(clamp01(l), c, h);
+  return { r, g, b, a };
+}
+
 function parseColorUncached(input: string): RgbaColor | null {
   const trimmed = input.trim().toLowerCase();
   if (!trimmed || trimmed.includes('var(') || trimmed.includes('calc(')) {
@@ -239,7 +336,7 @@ function parseColorUncached(input: string): RgbaColor | null {
   if (trimmed.startsWith('#')) {
     return parseHexColor(trimmed);
   }
-  const fnMatch = /^(rgba?|hsla?)\(([^)]+)\)$/.exec(trimmed);
+  const fnMatch = /^(rgba?|hsla?|oklch)\(([^)]+)\)$/.exec(trimmed);
   if (!fnMatch) {
     return null;
   }
@@ -264,6 +361,9 @@ function parseColorUncached(input: string): RgbaColor | null {
   if (a === null) {
     return null;
   }
+  if (fn === 'oklch') {
+    return parseOklchColor(mainParts, a);
+  }
   if (fn === 'rgb' || fn === 'rgba') {
     const r = parseRgbChannel(mainParts[0] ?? '');
     const g = parseRgbChannel(mainParts[1] ?? '');
@@ -276,31 +376,20 @@ function parseColorUncached(input: string): RgbaColor | null {
   const hRaw = mainParts[0] ?? '';
   const sRaw = mainParts[1] ?? '';
   const lRaw = mainParts[2] ?? '';
-  if (
-    !STRICT_HSL_ANGLE_RE.test(hRaw) ||
-    !STRICT_PERCENT_RE.test(sRaw) ||
-    !STRICT_PERCENT_RE.test(lRaw)
-  ) {
+  if (!STRICT_PERCENT_RE.test(sRaw) || !STRICT_PERCENT_RE.test(lRaw)) {
     return null;
   }
-  let h = Number.parseFloat(hRaw);
-  if (hRaw.endsWith('turn')) {
-    h *= 360;
-  } else if (hRaw.endsWith('rad')) {
-    h = (h * 180) / Math.PI;
-  } else if (hRaw.endsWith('grad')) {
-    h *= 0.9;
-  }
+  const h = parseAngleDegrees(hRaw);
   const s = Number.parseFloat(sRaw.slice(0, -1)) / 100;
   const l = Number.parseFloat(lRaw.slice(0, -1)) / 100;
-  if (!Number.isFinite(h) || !Number.isFinite(s) || !Number.isFinite(l)) {
+  if (h === null || !Number.isFinite(s) || !Number.isFinite(l)) {
     return null;
   }
   const [r, g, b] = hslToRgb(h, s, l);
   return { r, g, b, a };
 }
 
-/** Parses any standard CSS hex/rgb/rgba/hsl/hsla/named neutral color into RGBA. */
+/** Parses any standard CSS hex/rgb/rgba/hsl/hsla/oklch/named color into RGBA. */
 export function parseCssColor(input: string): RgbaColor | null {
   const cached = parseCache.get(input);
   if (cached !== undefined) {
@@ -608,7 +697,7 @@ export function mapBrandColorToPalette(
   return color.a < 0.99 ? hexWithAlpha(base, color.a) : base;
 }
 
-const SHADOW_COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)/gi;
+const SHADOW_COLOR_TOKEN_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)|oklch\([^)]+\)/gi;
 const SAFE_BOX_SHADOW_RE = /^[a-z0-9\t ,.()%#/+_-]+$/i;
 const UNSAFE_BOX_SHADOW_RE = /\b(?:var|url|expression)\s*\(|\/\*|\*\//i;
 
@@ -848,12 +937,15 @@ export function mapHostNeutralToPalette(
   const lch = oklch ?? rgbToOklch(color);
   const t = hostScheme === 'dark' ? lch.L : 1 - lch.L;
 
+  // Translucent neutral washes (`rgba(255,255,255,0.1)`) and hairline borders (`rgba(255,255,255,0.2)`)
+  // derive their subtlety from alpha over foreground ink; mapping them onto low-contrast
+  // `palette.border` or opaque surfaces with the same low alpha would double-attenuate them.
+  if (kind !== 'text' && color.a < 0.35) {
+    return hexWithAlpha(t > 0.5 ? palette.text : palette.background, color.a);
+  }
+
   let baseHex: string;
   if (kind === 'background') {
-    if (color.a < 0.35) {
-      baseHex = t > 0.5 ? palette.text : palette.background;
-      return hexWithAlpha(baseHex, color.a);
-    }
     const bgCutoff = hostScheme === 'dark' ? CANVAS_BG_CUTOFF_DARK : CANVAS_BG_CUTOFF_LIGHT;
     const surfaceCutoff = hostScheme === 'dark' ? 0.32 : 0.07;
     const surfaceAltCutoff = hostScheme === 'dark' ? 0.55 : 0.25;

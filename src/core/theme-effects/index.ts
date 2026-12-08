@@ -6,6 +6,8 @@ export type { DigitalRainInstance, MountDigitalRainOptions } from './digital-rai
 export type { DigitalRainOptions, RainIntro, RainLookName } from './digital-rain/settings';
 export type {
   BackdropOptionMeta,
+  EffectsMode,
+  EffectsModeOptionMeta,
   LiveTheme,
   LiveThemeMeta,
   ThemeEffectsConfig,
@@ -47,18 +49,25 @@ export { mountDigitalRain } from './digital-rain/mount';
 export { RAIN_PRESETS } from './digital-rain/settings';
 export { LIVE_THEMES } from './live-themes';
 export {
+  applyEffectsMode,
   BACKDROP_OPTIONS,
+  CALM_MOTION_SPEED_SCALE,
   CLICK_EFFECT_OPTIONS,
+  DEFAULT_EFFECTS_MODE,
   DEFAULT_THEME_EFFECTS,
+  EFFECTS_MODE_OPTIONS,
+  EFFECTS_MODES,
   findBackdropOption,
   getBackdropDisplayName,
   getClickEffectLabel,
+  getEffectsModeMeta,
   getSurfaceFinishLabel,
   hasActiveEffects,
   LIVE_THEME_METAS,
   mergeEffectsPatch,
   readThemeEffectsConfig,
   SURFACE_FINISH_OPTIONS,
+  scaleCalmSpeed,
 } from './model';
 export {
   BACKDROP_EFFECT_IDS,

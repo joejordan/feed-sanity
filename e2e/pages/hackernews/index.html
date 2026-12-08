@@ -1,0 +1,184 @@
+<html lang="en" op="news">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hacker News</title>
+    <style>
+      body { font-family: Verdana, Geneva, sans-serif; font-size: 10pt; color: #828282; }
+      td { font-family: Verdana, Geneva, sans-serif; font-size: 10pt; color: #828282; }
+      a:link { color: #000000; text-decoration: none; }
+      a:visited { color: #828282; text-decoration: none; }
+      .pagetop { font-size: 10pt; color: #222222; }
+      .topsel a:link { color: #ffffff; }
+      .subtext { font-size: 7pt; }
+      .comhead { font-size: 8pt; }
+      .c00 { color: #000000; }
+      .c5a { color: #5a5a5a; }
+      .votearrow { width: 10px; height: 10px; margin: 3px 2px 6px; background: #828282; }
+    </style>
+  </head>
+  <body>
+    <center>
+      <table id="hnmain" border="0" cellpadding="0" cellspacing="0" width="85%" bgcolor="#f6f6ef">
+        <tbody>
+          <tr>
+            <td id="hn-header" bgcolor="#ff6600">
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="padding: 2px">
+                <tbody>
+                  <tr>
+                    <td style="line-height: 12pt; height: 10px">
+                      <span class="pagetop">
+                        <b class="hnname"><a href="news">Hacker News</a></b>
+                        <span class="topsel"><a href="newest">new</a></span> |
+                        <a href="front">past</a> |
+                        <a href="ask">ask</a> |
+                        <a href="show">show</a> |
+                        <a href="jobs">jobs</a>
+                      </span>
+                    </td>
+                    <td style="text-align: right; padding-right: 4px">
+                      <span class="pagetop">
+                        <a id="me" href="user?id=e2euser">e2euser</a> (<span id="karma">1337</span>) |
+                        <a id="logout" href="logout?auth=secret">logout</a>
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </td>
+          </tr>
+          <tr style="height: 10px"></tr>
+          <tr id="bigbox">
+            <td>
+              <table border="0" cellpadding="0" cellspacing="0">
+                <tbody>
+                  <tr class="athing submission" id="40001">
+                    <td align="right" valign="top" class="title"><span class="rank">1.</span></td>
+                    <td valign="top" class="votelinks">
+                      <center><a id="up_40001" class="clicky" href="vote?id=40001&amp;how=up"><div class="votearrow"></div></a></center>
+                    </td>
+                    <td class="title">
+                      <span class="titleline">
+                        <a href="https://sqlite.org/internals">SQLite B-Tree Internals</a>
+                        <span class="sitebit comhead"> (<a href="from?site=sqlite.org"><span class="sitestr">sqlite.org</span></a>)</span>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr id="sub_40001">
+                    <td colspan="2"></td>
+                    <td class="subtext">
+                      <span class="subline">
+                        <span class="score" id="score_40001">215 points</span> by
+                        <a href="user?id=alice">alice</a>
+                        <span class="age" title="2026-12-04T10:00:00"><a href="item?id=40001">1 hour ago</a></span> |
+                        <a href="item?id=40001">88 comments</a>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr class="spacer" id="spacer_40001" style="height: 5px"></tr>
+
+                  <tr class="athing submission" id="40002">
+                    <td align="right" valign="top" class="title"><span class="rank">2.</span></td>
+                    <td valign="top" class="votelinks"></td>
+                    <td class="title">
+                      <span class="titleline">
+                        <a href="https://acme.example/careers">Acme (YC S25) Is Hiring Systems Engineers</a>
+                        <span class="sitebit comhead"> (<a href="from?site=acme.example"><span class="sitestr">acme.example</span></a>)</span>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr id="sub_40002">
+                    <td colspan="2"></td>
+                    <td class="subtext">
+                      <span class="age" title="2026-12-04T09:00:00"><a href="item?id=40002">2 hours ago</a></span>
+                    </td>
+                  </tr>
+                  <tr class="spacer" id="spacer_40002" style="height: 5px"></tr>
+
+                  <tr class="athing submission" id="40003">
+                    <td align="right" valign="top" class="title"><span class="rank">3.</span></td>
+                    <td valign="top" class="votelinks">
+                      <center><a id="up_40003" class="clicky" href="vote?id=40003&amp;how=up"><div class="votearrow"></div></a></center>
+                    </td>
+                    <td class="title">
+                      <span class="titleline">
+                        <a href="https://lowscore.example/post">Low score story below threshold</a>
+                        <span class="sitebit comhead"> (<a href="from?site=lowscore.example"><span class="sitestr">lowscore.example</span></a>)</span>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr id="sub_40003">
+                    <td colspan="2"></td>
+                    <td class="subtext">
+                      <span class="subline">
+                        <span class="score" id="score_40003">14 points</span> by
+                        <a href="user?id=bob">bob</a>
+                        <span class="age" title="2026-12-04T10:30:00"><a href="item?id=40003">30 minutes ago</a></span> |
+                        <a href="item?id=40003">2 comments</a>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr class="spacer" id="spacer_40003" style="height: 5px"></tr>
+
+                  <tr class="athing submission" id="40004">
+                    <td align="right" valign="top" class="title"><span class="rank">4.</span></td>
+                    <td valign="top" class="votelinks">
+                      <center><a id="up_40004" class="clicky" href="vote?id=40004&amp;how=up"><div class="votearrow"></div></a></center>
+                    </td>
+                    <td class="title">
+                      <span class="titleline">
+                        <a href="https://hype.example/crypto">Crypto tokenomics manifesto</a>
+                        <span class="sitebit comhead"> (<a href="from?site=hype.example"><span class="sitestr">hype.example</span></a>)</span>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr id="sub_40004">
+                    <td colspan="2"></td>
+                    <td class="subtext">
+                      <span class="subline">
+                        <span class="score" id="score_40004">190 points</span> by
+                        <a href="user?id=carol">carol</a>
+                        <span class="age" title="2026-12-04T10:00:00"><a href="item?id=40004">1 hour ago</a></span> |
+                        <a href="item?id=40004">64 comments</a>
+                      </span>
+                    </td>
+                  </tr>
+                  <tr class="spacer" id="spacer_40004" style="height: 5px"></tr>
+                </tbody>
+              </table>
+            </td>
+          </tr>
+          <tr id="hn-footer-row">
+            <td>
+              <table width="100%" cellspacing="0" cellpadding="1">
+                <tbody>
+                  <tr><td bgcolor="#ff6600"></td></tr>
+                </tbody>
+              </table>
+              <br />
+              <center>
+                <span class="yclinks"><a href="newsguidelines.html">Guidelines</a> | <a href="newsfaq.html">FAQ</a></span>
+                <br /><br />
+                <form method="get" action="//hn.algolia.com/">
+                  Search: <input type="text" name="q" size="17" />
+                </form>
+              </center>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </center>
+    <script>
+      // Mirror HN's hn.js `.clicky` handler calling stopImmediatePropagation().
+      globalThis.__hnClickyHandled = 0;
+      document.addEventListener('click', (ev) => {
+        const el = ev.target && ev.target.closest ? ev.target.closest('.clicky') : null;
+        if (el) {
+          globalThis.__hnClickyHandled++;
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          ev.preventDefault();
+        }
+      });
+    </script>
+  </body>
+</html>

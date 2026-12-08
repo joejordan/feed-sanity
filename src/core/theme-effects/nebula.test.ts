@@ -46,6 +46,7 @@ import {
 } from './renderers/nebula-sky';
 import { resolveScenePalette } from './renderers/palette';
 import { mountScene } from './renderers/scene-host';
+import { countCalls, installCanvasRecorder, installFrameStepper } from './testing';
 
 const deepSpace = LIVE_THEMES.find((vibe) => vibe.id === 'deep-space')!;
 const deepSpacePreset = findThemePreset('deep-space')!;
@@ -321,107 +322,6 @@ describe('Nebula colours', () => {
 /* Scene rendering on a recording Canvas 2D context                           */
 /* -------------------------------------------------------------------------- */
 
-interface Recorder {
-  /** Calls made on the visible scene canvas (offscreen sprites are left out). */
-  readonly main: string[];
-  /** Calls made on any 2D context. */
-  readonly all: string[];
-  /** Composite modes active for each `drawImage` on the scene canvas. */
-  readonly blits: string[];
-}
-
-function installCanvasRecorder(): Recorder {
-  const recorder: Recorder = { main: [], all: [], blits: [] };
-  const gradient = { addColorStop: () => undefined };
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function getContext(
-    this: HTMLCanvasElement,
-    type: string,
-  ) {
-    if (type !== '2d') {
-      return null;
-    }
-    const canvas = this;
-    const state: Record<string | symbol, unknown> = { canvas };
-    return new Proxy(state, {
-      get(target, prop) {
-        if (typeof prop !== 'string' || prop in target) {
-          return target[prop];
-        }
-        return (...args: unknown[]) => {
-          recorder.all.push(prop);
-          if (canvas.isConnected) {
-            recorder.main.push(prop);
-            if (prop === 'drawImage') {
-              recorder.blits.push(String(target.globalCompositeOperation ?? 'source-over'));
-            }
-          }
-          if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
-            return gradient;
-          }
-          if (prop === 'createImageData') {
-            const [w, h] = args as [number, number];
-            return { data: new Uint8ClampedArray(w * h * 4) };
-          }
-        };
-      },
-      set(target, prop, value) {
-        target[prop] = value;
-        return true;
-      },
-    }) as unknown as CanvasRenderingContext2D;
-  } as typeof HTMLCanvasElement.prototype.getContext);
-  return recorder;
-}
-
-interface Frames {
-  /** Animation frames waiting to run. */
-  readonly pending: number;
-  /** Runs `count` frames 50ms apart (the scene's own 20fps pace). */
-  run: (count: number) => void;
-}
-
-/**
- * Drives animation frames by hand. With `ownClock` the page clock follows the frames
- * too, ticking 1ms on every read, so time-sliced work moves on without real waiting.
- */
-function installFrames(ownClock = false): Frames {
-  const pending = new Map<number, FrameRequestCallback>();
-  let nextId = 1;
-  let time = 0;
-  let clock = 0;
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-    const id = nextId++;
-    pending.set(id, cb);
-    return id;
-  });
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => pending.delete(id));
-  if (ownClock) {
-    vi.spyOn(performance, 'now').mockImplementation(() => {
-      clock += 1;
-      return clock;
-    });
-  }
-  return {
-    get pending() {
-      return pending.size;
-    },
-    run(count) {
-      for (let i = 0; i < count; i++) {
-        time += 50;
-        clock += 50;
-        const callbacks = [...pending.values()];
-        pending.clear();
-        for (const cb of callbacks) {
-          cb(time);
-        }
-      }
-    },
-  };
-}
-
-const count = (calls: readonly string[], name: string): number =>
-  calls.filter((call) => call === name).length;
-
 describe('Nebula scene', () => {
   const mounted: BackdropInstance[] = [];
   let container: HTMLDivElement | null = null;
@@ -454,37 +354,37 @@ describe('Nebula scene', () => {
 
   it('paints the whole sky on a single still frame and repaints it only when it changes', () => {
     const recorder = installCanvasRecorder();
-    const frames = installFrames();
+    const frames = installFrameStepper({ stepMs: 50 });
     const scene = mount({ paused: true });
     // Paused: one still frame with the finished sky, and no animation loop.
     expect(frames.pending).toBe(0);
-    expect(count(recorder.all, 'putImageData')).toBe(1);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(1);
     expect(recorder.blits[0]).toBe('copy');
     expect(recorder.main).not.toContain('clearRect');
-    expect(count(recorder.main, 'fillRect')).toBeGreaterThan(300);
+    expect(countCalls(recorder.main, 'fillRect')).toBeGreaterThan(300);
 
     // The same look again costs no repaint of the sky.
     scene.update(context({ paused: true }));
-    expect(count(recorder.all, 'putImageData')).toBe(1);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(1);
     // The glow tuner and a new palette each repaint it once.
     scene.update(context({ paused: true, backdropParams: { nebula: 0.5 } }));
-    expect(count(recorder.all, 'putImageData')).toBe(2);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(2);
     scene.update(context({ paused: true, backdropParams: { nebula: 0.5 } }, crimson));
-    expect(count(recorder.all, 'putImageData')).toBe(3);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(3);
     scene.update(context({ paused: true, backdropParams: { nebula: 0.5 } }, crimson));
-    expect(count(recorder.all, 'putImageData')).toBe(3);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(3);
     // A colour the sky does not use repaints nothing, sprites included.
-    const drawn = recorder.all.length - recorder.main.length;
+    const drawn = recorder.calls.length - recorder.main.length;
     scene.update(
       context({ paused: true, backdropParams: { nebula: 0.5 } }, { ...crimson, border: '#123456' }),
     );
-    expect(count(recorder.all, 'putImageData')).toBe(3);
-    expect(recorder.all.length - recorder.main.length).toBe(drawn);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(3);
+    expect(recorder.calls.length - recorder.main.length).toBe(drawn);
   });
 
   it('honours the density and planet tuners', () => {
     const recorder = installCanvasRecorder();
-    installFrames();
+    installFrameStepper({ stepMs: 50 });
     const frameCalls = (params: Record<string, number | boolean>): string[] => {
       recorder.main.length = 0;
       scene.update(context({ paused: true, backdropParams: params }));
@@ -494,34 +394,36 @@ describe('Nebula scene', () => {
 
     const sparse = frameCalls({ density: 0.4 });
     const dense = frameCalls({ density: 1.8 });
-    expect(count(dense, 'fillRect')).toBeGreaterThan(count(sparse, 'fillRect') * 3);
+    expect(countCalls(dense, 'fillRect')).toBeGreaterThan(countCalls(sparse, 'fillRect') * 3);
     // Going back down draws the same stars as before, not a different handful.
-    expect(count(frameCalls({ density: 0.4 }), 'fillRect')).toBe(count(sparse, 'fillRect'));
+    expect(countCalls(frameCalls({ density: 0.4 }), 'fillRect')).toBe(
+      countCalls(sparse, 'fillRect'),
+    );
 
     // The planet is one sprite plus its rim; switching it off removes both.
     const withPlanet = frameCalls({ planet: true });
     const withoutPlanet = frameCalls({ planet: false });
-    expect(count(withPlanet, 'arc')).toBe(1);
-    expect(count(withoutPlanet, 'arc')).toBe(0);
-    expect(count(withPlanet, 'drawImage')).toBe(count(withoutPlanet, 'drawImage') + 1);
+    expect(countCalls(withPlanet, 'arc')).toBe(1);
+    expect(countCalls(withoutPlanet, 'arc')).toBe(0);
+    expect(countCalls(withPlanet, 'drawImage')).toBe(countCalls(withoutPlanet, 'drawImage') + 1);
   });
 
   it('builds the sky over several frames while animating, then links stars near the pointer', () => {
     const recorder = installCanvasRecorder();
-    const frames = installFrames(true);
+    const frames = installFrameStepper({ stepMs: 50, ownClock: true });
     const params = { planet: false, shootingStars: false };
     const scene = mount({ backdropParams: params });
     expect(frames.pending).toBe(1);
     // The mount never waits for the sky: stars go straight onto a cleared canvas.
     expect(recorder.main).toContain('clearRect');
-    expect(count(recorder.main, 'fillRect')).toBeGreaterThan(300);
+    expect(countCalls(recorder.main, 'fillRect')).toBeGreaterThan(300);
 
     let waited = 0;
-    while (count(recorder.all, 'putImageData') === 0 && waited < 100) {
+    while (countCalls(recorder.calls, 'putImageData') === 0 && waited < 100) {
       frames.run(1);
       waited += 1;
     }
-    expect(count(recorder.all, 'putImageData')).toBe(1);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(1);
     // One slice per frame, so the build is spread out and still done within a second.
     expect(waited).toBeGreaterThan(2);
     expect(waited).toBeLessThan(20);
@@ -534,57 +436,57 @@ describe('Nebula scene', () => {
     document.dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 200 }));
     recorder.main.length = 0;
     frames.run(30);
-    expect(count(recorder.main, 'lineTo')).toBeGreaterThan(0);
-    expect(count(recorder.main, 'clearRect')).toBe(0);
+    expect(countCalls(recorder.main, 'lineTo')).toBeGreaterThan(0);
+    expect(countCalls(recorder.main, 'clearRect')).toBe(0);
 
     // The tuner turns the lines off while the pointer is still on the page.
     scene.update(context({ backdropParams: { ...params, constellations: false } }));
     recorder.main.length = 0;
     frames.run(5);
-    expect(count(recorder.main, 'lineTo')).toBe(0);
+    expect(countCalls(recorder.main, 'lineTo')).toBe(0);
   });
 
   it('spaces sky work out when theme updates arrive faster than frames', () => {
     const recorder = installCanvasRecorder();
-    const frames = installFrames(true);
+    const frames = installFrameStepper({ stepMs: 50, ownClock: true });
     const scene = mount({});
     frames.run(30);
-    expect(count(recorder.all, 'putImageData')).toBe(1);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(1);
 
     // A colour picker being dragged: three updates within a few milliseconds.
     scene.update(context({}, crimson));
     scene.update(context({}, emerald));
     scene.update(context({}, midnight));
-    expect(count(recorder.all, 'putImageData')).toBe(2);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(2);
     // The next frame catches up with the colour the drag ended on.
     frames.run(1);
-    expect(count(recorder.all, 'putImageData')).toBe(3);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(3);
     frames.run(5);
-    expect(count(recorder.all, 'putImageData')).toBe(3);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(3);
   });
 
   it('leaves the sky unbuilt while the tab is hidden and builds it on return', () => {
     const recorder = installCanvasRecorder();
-    installFrames();
+    installFrameStepper({ stepMs: 50 });
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     mount({ paused: true });
-    expect(count(recorder.all, 'putImageData')).toBe(0);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(0);
 
     hidden.mockReturnValue(false);
     document.dispatchEvent(new Event('visibilitychange'));
-    expect(count(recorder.all, 'putImageData')).toBe(1);
+    expect(countCalls(recorder.calls, 'putImageData')).toBe(1);
     expect(recorder.blits.includes('copy')).toBe(true);
   });
 
   it('answers a click with a ring of starlight, then settles', () => {
     const recorder = installCanvasRecorder();
-    const frames = installFrames();
+    const frames = installFrameStepper({ stepMs: 50 });
     const scene = mount({ backdropParams: { planet: false, shootingStars: false } });
     expect(scene.burst).toBeTypeOf('function');
     const arcs = (frameCount: number): number => {
       recorder.main.length = 0;
       frames.run(frameCount);
-      return count(recorder.main, 'arc');
+      return countCalls(recorder.main, 'arc');
     };
     expect(arcs(4)).toBe(0);
     scene.burst?.(0.3, 0.4);

@@ -5,6 +5,7 @@
 import type { GlyphAtlas } from './glyph-atlas';
 import type { LayerDynamics, WarpField } from './rain-layer';
 import type { DigitalRainOptions, RainSettings } from './settings';
+import { isFullscreenSuspended, watchFullscreenSuspension } from '../fullscreen';
 import { splitGlyphs } from './charsets';
 import { buildGlyphAtlas, fontShorthand } from './glyph-atlas';
 import { clamp, createRandom, degreesToRadians, easeFactor, lerp, randomSeed } from './math';
@@ -492,13 +493,47 @@ export function mountDigitalRain(
   const { signal } = listeners;
   const reducedMotion = win.matchMedia?.('(prefers-reduced-motion: reduce)');
   let visible = true;
+  let needsViewportSync = false;
 
   const engineSettings = (): RainSettings =>
     reducedMotion?.matches ? { ...settings, intro: 'filled' } : settings;
   const engine = new RainEngine(canvas, context, engineSettings(), doc);
 
+  let viewportWidth = 0;
+  let viewportHeight = 0;
+  let viewportPixelRatio = 0;
+  const measure = (width: number, height: number, measuredRatio?: number): void => {
+    if (isFullscreenSuspended(doc)) {
+      needsViewportSync = true;
+      return;
+    }
+    const pixelRatio = measuredRatio ?? (win.devicePixelRatio || 1);
+    needsViewportSync = false;
+    if (width === viewportWidth && height === viewportHeight && pixelRatio === viewportPixelRatio) {
+      return;
+    }
+    viewportWidth = width;
+    viewportHeight = height;
+    viewportPixelRatio = pixelRatio;
+    engine.setViewport({ width, height, pixelRatio });
+  };
+
+  const syncViewportSize = (): void => {
+    if (isFullscreenSuspended(doc)) {
+      needsViewportSync = true;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const width = rect.width || win.innerWidth || 0;
+    const height = rect.height || win.innerHeight || 0;
+    measure(width, height);
+  };
+
   const refresh = (): void => {
-    const suspended = doc.hidden || !visible;
+    const suspended = doc.hidden || !visible || isFullscreenSuspended(doc);
+    if (!suspended && needsViewportSync) {
+      syncViewportSize();
+    }
     engine.setRunning(!suspended && !settings.paused && !reducedMotion?.matches, suspended);
   };
   const apply = (): void => {
@@ -548,21 +583,16 @@ export function mountDigitalRain(
   );
   requestFont();
 
-  let viewportWidth = 0;
-  let viewportHeight = 0;
-  const measure = (width: number, height: number, measuredRatio?: number): void => {
-    viewportWidth = width;
-    viewportHeight = height;
-    const pixelRatio = measuredRatio ?? (win.devicePixelRatio || 1);
-    engine.setViewport({ width, height, pixelRatio });
-  };
-
-  const syncViewportSize = (): void => {
-    const rect = canvas.getBoundingClientRect();
-    const width = rect.width || win.innerWidth || 0;
-    const height = rect.height || win.innerHeight || 0;
-    measure(width, height);
-  };
+  const stopFullscreenWatch = watchFullscreenSuspension(doc, (suspended) => {
+    if (!suspended) {
+      if (doc.hidden) {
+        needsViewportSync = true;
+      } else {
+        syncViewportSize();
+      }
+    }
+    refresh();
+  });
 
   let resizeObserver: ResizeObserver | undefined;
   if (typeof ResizeObserver === 'function') {
@@ -603,6 +633,7 @@ export function mountDigitalRain(
       !settings.interactive ||
       settings.paused ||
       doc.hidden ||
+      isFullscreenSuspended(doc) ||
       !visible ||
       reducedMotion?.matches
     ) {
@@ -669,6 +700,7 @@ export function mountDigitalRain(
       engine.cascade(x, y);
     },
     destroy() {
+      stopFullscreenWatch();
       listeners.abort();
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();

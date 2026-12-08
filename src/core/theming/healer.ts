@@ -13,8 +13,13 @@ import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
 import type { OklchColor, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
-import { parentAcrossShadows } from '../dom';
+import { closestAcrossShadows, parentAcrossShadows } from '../dom';
 import { addStyleAcrossRoots, isOwnUiElement, OWN_ATTR, OWN_UI_TAG, SHELL_ATTR } from '../surface';
+import {
+  DEFAULT_OVERLAY_SCOPES,
+  DEFAULT_POPUPS,
+  DEFAULT_SHELL_LANDMARKS,
+} from '../theme-effects/surfaces';
 import {
   colorSchemeOf,
   compositeOver,
@@ -139,6 +144,25 @@ const BRAND_RECHECK_ATTRS = [
 ];
 const BRAND_CONTROL_SELECTOR =
   '[role="switch"], [role="tab"], [role="radio"], [role="option"], button';
+const NON_BG_HEAL_ATTRS = [HEAL_FG_ATTR, HEAL_SVG_ATTR, HEAL_BORDER_ATTR, HEAL_RING_ATTR] as const;
+const CANVAS_WASH_TAGS = new Set(['div', 'section', 'main']);
+const CANVAS_WASH_EXCLUDED_ANCESTOR_SELECTOR = [
+  ...DEFAULT_OVERLAY_SCOPES,
+  ...DEFAULT_POPUPS,
+  '[role="article"]',
+  'article',
+  '[role="banner"]',
+  'header',
+  '[role="navigation"]',
+  'nav',
+  '[role="complementary"]',
+  'aside',
+].join(', ');
+const MAIN_LANDMARK_SELECTOR = DEFAULT_SHELL_LANDMARKS.join(', ');
+const INLINE_BG_STYLE_RE =
+  /(?:^|[;\s])(?:background(?:-color)?|--[a-z0-9_-]*(?:background|bg|wash|surface|canvas)[a-z0-9_-]*)\s*:/i;
+const MIN_CANVAS_WASH_HEIGHT_PX = 200;
+const MIN_CANVAS_WASH_WIDTH_RATIO = 0.9;
 
 export interface ThemeHealerOptions {
   readonly mediaPreserveSelectors?: readonly string[];
@@ -151,6 +175,8 @@ export interface ThemeHealer {
   readonly setPalette: (palette: ThemePalette | null, hostScheme?: ThemeColorScheme) => void;
   /** Suppresses opaque background healing on transparent page-shell wrappers while a Studio backdrop is active. */
   readonly setBackdropActive: (active: boolean) => void;
+  /** Strips stale background heals from newly marked transparent backdrop shells. */
+  readonly clearBgHeals: (elements: Iterable<Element>) => void;
   /** Runs an immediate bounded healing pass across the current document + open Shadow Roots. */
   readonly healNow: () => number;
   readonly dispose: () => void;
@@ -169,6 +195,60 @@ export function hasDirectText(el: Element): boolean {
     }
   }
   return false;
+}
+
+function isZeroCornerRadius(raw: string): boolean {
+  if (!raw || raw === '0px') {
+    return true;
+  }
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n <= 0;
+}
+
+/**
+ * True when `el` is a full-width, unrounded, shadowless layout wash container
+ * (e.g. a per-section or per-group page wash wrapper inside `[role="main"]`)
+ * rather than a card, modal, banner, or navigation surface. Healing such
+ * wrappers to `'canvas'` preserves canvas/card contrast on static themes and
+ * lets Studio backdrops shine through via `--fs-reveal-canvas`.
+ */
+function isCanvasWashContainer(
+  el: Element,
+  style: CSSStyleDeclaration,
+  view: Pick<Window, 'innerWidth'>,
+): boolean {
+  if (!CANVAS_WASH_TAGS.has(el.localName) || el.childElementCount === 0) {
+    return false;
+  }
+  const role = el.getAttribute('role');
+  if (role && role !== 'main') {
+    return false;
+  }
+  if (style.position === 'fixed' || (style.boxShadow && style.boxShadow !== 'none')) {
+    return false;
+  }
+  if (
+    !isZeroCornerRadius(style.borderTopLeftRadius) ||
+    !isZeroCornerRadius(style.borderTopRightRadius) ||
+    !isZeroCornerRadius(style.borderBottomLeftRadius) ||
+    !isZeroCornerRadius(style.borderBottomRightRadius)
+  ) {
+    return false;
+  }
+  if (hasDirectText(el)) {
+    return false;
+  }
+  const parent = parentAcrossShadows(el);
+  if (parent && closestAcrossShadows(parent, CANVAS_WASH_EXCLUDED_ANCESTOR_SELECTOR)) {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.height < MIN_CANVAS_WASH_HEIGHT_PX || rect.width <= 0) {
+    return false;
+  }
+  const landmark = parent ? closestAcrossShadows(parent, MAIN_LANDMARK_SELECTOR) : null;
+  const containerWidth = landmark ? landmark.getBoundingClientRect().width : view.innerWidth || 0;
+  return containerWidth > 0 && rect.width >= containerWidth * MIN_CANVAS_WASH_WIDTH_RATIO;
 }
 
 /** WCAG 2.1 AA minimum contrast ratio for `style` (3.0 for large text, 4.5 otherwise). */
@@ -942,6 +1022,16 @@ export function createThemeHealer(
     el.removeAttribute(HEAL_RING_ATTR);
   };
 
+  const stripBgHeal = (el: Element): void => {
+    if (!el.hasAttribute(HEAL_BG_ATTR)) {
+      return;
+    }
+    el.removeAttribute(HEAL_BG_ATTR);
+    if (!NON_BG_HEAL_ATTRS.some((attr) => el.hasAttribute(attr))) {
+      healedElements.delete(el);
+    }
+  };
+
   const resetBrandObserver = (): void => {
     brandAttrObserver?.disconnect();
     brandAttrObserver = undefined;
@@ -1217,10 +1307,13 @@ export function createThemeHealer(
         !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view)
       ) {
         const role = el.getAttribute('role') ?? '';
-        desiredBgRole =
-          INPUT_TAGS.has(el.localName) || role === 'searchbox' || role === 'combobox'
-            ? 'surface-alt'
-            : 'surface';
+        if (INPUT_TAGS.has(el.localName) || role === 'searchbox' || role === 'combobox') {
+          desiredBgRole = 'surface-alt';
+        } else if (bg.a >= 0.95 && isCanvasWashContainer(el, style, view)) {
+          desiredBgRole = 'canvas';
+        } else {
+          desiredBgRole = 'surface';
+        }
       } else if (
         activeHostScheme !== undefined &&
         activeHostScheme !== palette.colorScheme &&
@@ -1259,24 +1352,38 @@ export function createThemeHealer(
           activeHostScheme === palette.colorScheme &&
           bg.a >= 0.95 &&
           el.hasAttribute('style') &&
-          isNeutralColor(bg, 0.045, bgOklch) &&
-          !isPaletteSurfaceBg(bg, 10)
+          isNeutralColor(bg, 0.045, bgOklch)
         ) {
           // Same-polarity inline neutral surfaces (e.g. raw `#000` / `#fff` inline styles under a
           // tinted theme) remap via `mapHostNeutralToPalette` without touching themed elements.
-          const mapped = mapHostNeutralToPalette(
-            bg,
-            activeHostScheme,
-            'background',
-            palette,
-            bgOklch,
-          );
-          if (mapped === palette.background) {
-            desiredBgRole = 'canvas';
-          } else if (mapped === palette.surface) {
-            desiredBgRole = 'surface';
-          } else if (mapped === palette.surfaceAlt) {
-            desiredBgRole = 'surface-alt';
+          // Under a Studio backdrop, full-width opaque wash containers with an inline background
+          // or background custom property still map to `canvas` (`--fs-reveal-canvas: transparent`)
+          // even when their RGB happens to match the palette.
+          const matchesPalette = isPaletteSurfaceBg(bg, 6);
+          const allowBackdropWash =
+            matchesPalette &&
+            backdropActive &&
+            existingBgRole !== 'canvas' &&
+            INLINE_BG_STYLE_RE.test(el.getAttribute('style') ?? '');
+          if (!matchesPalette || allowBackdropWash) {
+            const mapped = mapHostNeutralToPalette(
+              bg,
+              activeHostScheme,
+              'background',
+              palette,
+              bgOklch,
+            );
+            if (mapped === palette.background) {
+              if (!matchesPalette || isCanvasWashContainer(el, style, view)) {
+                desiredBgRole = 'canvas';
+              }
+            } else if (mapped === palette.surface || mapped === palette.surfaceAlt) {
+              if (isCanvasWashContainer(el, style, view)) {
+                desiredBgRole = 'canvas';
+              } else if (!matchesPalette) {
+                desiredBgRole = mapped === palette.surface ? 'surface' : 'surface-alt';
+              }
+            }
           }
         }
       }
@@ -1941,12 +2048,21 @@ export function createThemeHealer(
       backdropActive = active;
       if (active) {
         for (const el of healedElements) {
-          if (el.isConnected && el.hasAttribute(HEAL_BG_ATTR) && isTransparentShell(el)) {
-            el.removeAttribute(HEAL_BG_ATTR);
+          if (el.isConnected && isTransparentShell(el)) {
+            stripBgHeal(el);
           }
         }
-      } else if (activePalette && env.doc.body) {
+      }
+      if (activePalette && env.doc.body) {
         enqueueDocumentPrioritized();
+      }
+    },
+    clearBgHeals(elements) {
+      if (disposed) {
+        return;
+      }
+      for (const el of elements) {
+        stripBgHeal(el);
       }
     },
     healNow,
