@@ -7,7 +7,11 @@ import type {
 } from './types';
 import { OWN_ATTR } from '../surface';
 import { DEFAULT_THEME_EFFECTS } from '../theme-effects/model';
-import { compileBackdropRevealCss, compileSurfaceFinishCss } from '../theme-effects/surfaces';
+import {
+  compileBackdropRevealCss,
+  compileShadowBackdropRevealCss,
+  compileSurfaceFinishCss,
+} from '../theme-effects/surfaces';
 import { compileLayoutCss, compileMaterialCss, expandSemanticCss } from '../theme-engine/materials';
 import { splitSelectorList } from './adaptive-compiler';
 import {
@@ -553,6 +557,12 @@ export function compileShadowThemeCss(
     if (brandAttrCss) {
       layers.push(wrapThemeLayer('fs-brand', brandAttrCss));
     }
+  }
+  const hasBackdrop =
+    Boolean(theme.effects && theme.effects.backdrop !== 'none') ||
+    Boolean(theme.engineTheme?.capabilities.hasBackdrop);
+  if (hasBackdrop) {
+    layers.push(compileShadowBackdropRevealCss(theme.palette, hostScheme, mapping.surfaces));
   }
   const userCss = compileCombinedUserCss(theme, mapping);
   if (userCss) {

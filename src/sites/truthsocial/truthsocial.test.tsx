@@ -998,6 +998,18 @@ describe('truthSocialSite adapter', () => {
     watchVideo.setAttribute('data-testid', 'video-container');
     dialogCard.append(watchVideo);
     expect(dialogCard.matches(modalCardSelector)).toBe(false);
+
+    // Live theme backdrop reveal binds `--fs-reveal-canvas: transparent` cleanly on `:root`
+    // without `!important` (never on `.dark` portal children) and re-binds it to opaque surface
+    // color on universal portal scopes and runtime-detected `[data-fs-overlay]` floating menus.
+    expect(liveCss).toContain(':root {\n  --fs-reveal-canvas: transparent;\n}');
+    expect(liveCss).not.toMatch(/\.dark\s*\{[^}]*--fs-reveal-canvas:\s*transparent/);
+    expect(liveCss).toContain('[data-radix-popper-content-wrapper]');
+    expect(liveCss).toContain('reach-portal');
+    expect(liveCss).toContain('[data-popper-placement]');
+    expect(liveCss).toContain('[data-fs-overlay]');
+    expect(liveCss).toMatch(/--fs-reveal-canvas: rgb\(\d+ \d+ \d+ \/ 100%\);/);
+
     expect(truthSocialSite.id).toBe('truthsocial');
   });
 

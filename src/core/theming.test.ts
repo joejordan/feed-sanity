@@ -1328,8 +1328,12 @@ describe('first-class multi-site theming engine', () => {
       'html:not([data-fs-fb-theater="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *),\nhtml.__fb-dark-mode[data-fs-fb-mode-sync="dark"]:not([data-fs-fb-stories="1"]):not([data-fs-fb-theater="1"]) [role="dialog"],\nhtml[data-fs-fb-stories="1"] [role="dialog"]:not([role="main"], [role="main"] *) {\n  --card-background:',
     );
     expect(css).toContain(
-      '[role="dialog"],\n[role="alertdialog"],\ndialog {\n  --fs-reveal-canvas:',
+      '[role="dialog"],\n[role="alertdialog"],\n[role="tooltip"],\n[aria-modal="true"],\ndialog,',
     );
+    expect(css).toContain('[data-radix-popper-content-wrapper]');
+    expect(css).toContain('reach-portal');
+    expect(css).toContain('[data-fs-overlay]');
+    expect(css).toContain('--fs-reveal-canvas: rgb(253 250 244 / 100%);');
     expect(css).not.toMatch(/\[role="dialog"\]\s*\{[^}]*background-color:/);
     // Light themes keep Facebook Reels/lightbox/Stories-stage dark theaters and on-video
     // controls crisp while allowing `/stories/` chrome & sidebar to theme freely.
@@ -1345,6 +1349,30 @@ describe('first-class multi-site theming engine', () => {
       '[data-video-id],\nhtml[data-fs-fb-stories="1"] [role="main"] [data-id] {',
     );
     expect(css).toContain('--filter-primary-icon: invert(100%) !important;');
+
+    // Shadow DOM theme CSS also re-binds `--fs-reveal-canvas` for overlay scopes & `[data-fs-overlay]`
+    // when a live backdrop is active, and omits `@layer fs-reveal` when backdrop is off.
+    const shadowLiveCss = compileShadowThemeCss(
+      {
+        palette: lightPalette,
+        effects: {
+          ...DEFAULT_THEME_EFFECTS,
+          backdrop: 'jungle-canopy',
+          surface: 'dappled',
+        },
+      },
+      facebookThemeMapping,
+    );
+    expect(shadowLiveCss).toContain('@layer fs-reveal');
+    expect(shadowLiveCss).toContain('[data-fs-overlay]');
+    expect(shadowLiveCss).toContain('--fs-reveal-canvas: rgb(253 250 244 / 100%);');
+    expect(shadowLiveCss).not.toContain('--fs-reveal-canvas: transparent');
+
+    const shadowStaticCss = compileShadowThemeCss(
+      { palette: lightPalette, effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'none' } },
+      facebookThemeMapping,
+    );
+    expect(shadowStaticCss).not.toContain('@layer fs-reveal');
   });
 
   it('themes Facebook same-mode layer wrappers (popups, comments) on light pages, and on dark pages once aligned to a dark theme', () => {

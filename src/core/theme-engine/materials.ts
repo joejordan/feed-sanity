@@ -25,6 +25,7 @@ import type {
   MaterialSpec,
   SignalSpec,
 } from './types';
+import { OVERLAY_ATTR } from '../surface';
 import { clamp } from '../theme-effects/digital-rain/math';
 import {
   getSurfaceParamSpecs,
@@ -45,7 +46,17 @@ export const PRISM_ANGLE_VAR = '--fs-ptr-angle';
 export const DEFAULT_OVERLAY_SCOPES: readonly string[] = [
   '[role="dialog"]',
   '[role="alertdialog"]',
+  '[role="tooltip"]',
+  '[aria-modal="true"]',
   'dialog',
+  '[popover]',
+  '[data-radix-popper-content-wrapper]',
+  '[data-floating-ui-portal]',
+  '[data-headlessui-portal]',
+  'reach-portal',
+  '[data-popper-placement]',
+  '[data-tippy-root]',
+  `[${OVERLAY_ATTR}]`,
 ];
 /** Default confirmed floating popup cards (bare `[role="dialog"]` excluded so full-viewport centering frames stay transparent). */
 export const DEFAULT_POPUPS: readonly string[] = ['[role="menu"]', '[role="listbox"]'];

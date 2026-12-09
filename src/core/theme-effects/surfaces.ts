@@ -69,6 +69,42 @@ function compileTransparentShellCss(extraShell?: readonly string[]): string {
   return blocks.join('\n\n');
 }
 
+function compileOverlayRevealBlocks(
+  surfaces: SurfaceSelectors | undefined,
+  popBg: string,
+  separator = ',\n',
+): readonly string[] {
+  const overlayScopes = resolveOverlayScopes(surfaces);
+  const popups = resolvePopups(surfaces);
+  // Re-bind `--fs-reveal-canvas` to opaque `popBg` on modal/portal/floating scopes without
+  // painting `background-color` directly onto potentially full-viewport centering frames.
+  return [
+    `${overlayScopes.join(separator)} {\n  --fs-reveal-canvas: ${popBg};\n}`,
+    `${popups.join(separator)} {\n  --fs-reveal-canvas: ${popBg};\n  background-color: ${popBg} !important;\n}`,
+  ];
+}
+
+function resolveRevealSurfaceBg(
+  palette: ThemePalette | null,
+  hostScheme: ThemeColorScheme,
+): string {
+  return palette?.surface ?? (hostScheme === 'light' ? '#ffffff' : '#111622');
+}
+
+/**
+ * Compiles `@layer fs-reveal` overlay/popup `--fs-reveal-canvas` re-binding rules for open
+ * host `ShadowRoot`s so shadow-dom dialogs, popovers, and `[data-fs-overlay]` menus stay
+ * opaque when `:root { --fs-reveal-canvas: transparent; }` inherits across shadow boundaries.
+ */
+export function compileShadowBackdropRevealCss(
+  palette: ThemePalette | null,
+  hostScheme: ThemeColorScheme,
+  surfaces?: SurfaceSelectors,
+): string {
+  const popBg = hexWithAlpha(resolveRevealSurfaceBg(palette, hostScheme), 1);
+  return wrapThemeLayer('fs-reveal', compileOverlayRevealBlocks(surfaces, popBg).join('\n\n'));
+}
+
 function compileDeclarativeReveal(
   rootSelectors: readonly string[],
   surfaces: SurfaceSelectors,
@@ -84,16 +120,13 @@ function compileDeclarativeReveal(
   const fullMetrics = { ...metrics, popupAlpha, hostScheme, surfaceBg };
   const revealBlocks: string[] = [];
 
-  // Bind `--fs-reveal-canvas` to transparent at the document root so Layer 1
-  // canvas-tier backgrounds automatically reveal the Studio backdrop without
-  // needing per-site RNW class blacklists or deep `:has()` chains.
-  const rootSel = formatRootSelectors(rootSelectors);
-  const rootVars: Record<string, string> = {
-    '--fs-reveal-canvas': 'transparent',
-    ...(surfaces.revealCssVars ? surfaces.revealCssVars(palette, fullMetrics) : {}),
-  };
-  const varDecls = Object.entries(rootVars).map(([name, val]) => `  ${name}: ${val} !important;`);
-  revealBlocks.push(`${rootSel} {\n${varDecls.join('\n')}\n}`);
+  const revealVars = surfaces.revealCssVars?.(palette, fullMetrics);
+  const revealVarEntries = revealVars ? Object.entries(revealVars) : [];
+  if (revealVarEntries.length > 0) {
+    const rootSel = formatRootSelectors(rootSelectors);
+    const varDecls = revealVarEntries.map(([name, val]) => `  ${name}: ${val} !important;`);
+    revealBlocks.push(`${rootSel} {\n${varDecls.join('\n')}\n}`);
+  }
 
   // Universal ancestor shell markers stamped dynamically by `ThemeController`
   // replace per-site `> div > div` ladders across every current and future site.
@@ -123,15 +156,8 @@ function compileDeclarativeReveal(
     revealBlocks.push(feedCardRadiusRule);
   }
 
-  const overlayScopes = resolveOverlayScopes(surfaces);
-  const popups = resolvePopups(surfaces);
   const popBg = hexWithAlpha(surfaceBg, popupAlpha);
-  // Re-bind `--fs-reveal-canvas` to opaque `popBg` on modal/portal scopes without painting
-  // opaque `background-color` directly onto potentially full-viewport centering frames.
-  revealBlocks.push(`${overlayScopes.join(',\n')} {\n  --fs-reveal-canvas: ${popBg};\n}`);
-  revealBlocks.push(
-    `${popups.join(',\n')} {\n  --fs-reveal-canvas: ${popBg};\n  background-color: ${popBg} !important;\n}`,
-  );
+  revealBlocks.push(...compileOverlayRevealBlocks(surfaces, popBg));
 
   return {
     shellCss,
@@ -156,9 +182,15 @@ export function compileBackdropRevealCss(
   }
   const metrics = resolveGlassMetrics(effects.glassStrength);
   const baseBg = palette?.background ?? (hostScheme === 'light' ? '#f8fafc' : '#06090f');
-  const surfaceBg = palette?.surface ?? (hostScheme === 'light' ? '#ffffff' : '#111622');
+  const surfaceBg = resolveRevealSurfaceBg(palette, hostScheme);
 
+  // Bind Feed Sanity's private `--fs-reveal-canvas` to transparent on `:root` ONLY (without
+  // `!important` and never on `.dark` / mode mirror selectors) so normal CSS inheritance and
+  // overlay scopes cleanly re-bind it to opaque surfaces with zero `!important` overrides.
   const genericReveal = `
+:root {
+  --fs-reveal-canvas: transparent;
+}
 html {
   background-color: ${baseBg} !important;
 }

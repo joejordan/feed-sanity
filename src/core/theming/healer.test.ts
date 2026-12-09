@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDomEnvironment } from '../dom-env';
 import { Scope } from '../scope';
-import { SHELL_ATTR } from '../surface';
+import { OVERLAY_ATTR, SHELL_ATTR } from '../surface';
 import {
   createThemeHealer,
   HEAL_BG_ATTR,
@@ -22,6 +22,7 @@ describe('core/theming/healer', () => {
     document.head.replaceChildren();
     document.body.replaceChildren();
     document.body.style.backgroundColor = '';
+    document.documentElement.style.removeProperty('--fs-reveal-canvas');
   });
 
   it('heals inline dark surfaces and light-on-light text in real time, preserves compact CTAs, and reverts cleanly', () => {
@@ -1075,6 +1076,214 @@ describe('core/theming/healer', () => {
     expect(outside.hasAttribute(HEAL_BG_ATTR)).toBe(false);
 
     document.documentElement.removeAttribute('data-theater');
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
+
+  it('stamps data-fs-overlay on transparent elevated floating panels under a live backdrop and clears it on disable', async () => {
+    document.documentElement.style.setProperty('--fs-reveal-canvas', 'transparent');
+    const mockRect = (el: Element, width: number, height: number): void => {
+      el.getBoundingClientRect = () => new DOMRect(20, 20, width, height);
+    };
+
+    // 1. Floating shadowed dropdown with zero ARIA/library attributes -> marked `data-fs-overlay`.
+    const dropdown = document.createElement('div');
+    dropdown.style.position = 'absolute';
+    dropdown.style.backgroundColor = 'transparent';
+    dropdown.style.boxShadow = '0 10px 24px rgba(0, 0, 0, 0.25)';
+    const dropdownItem = document.createElement('button');
+    dropdownItem.style.color = 'rgb(245, 240, 232)';
+    dropdownItem.textContent = 'Post to Public';
+    dropdown.append(dropdownItem);
+    mockRect(dropdown, 220, 140);
+
+    // 2. Floating rounded-border menu without box-shadow -> marked `data-fs-overlay`.
+    // Dark border also triggers `HEAL_BORDER_ATTR` so multi-attr retention is exercised.
+    const borderedPopover = document.createElement('div');
+    borderedPopover.style.position = 'fixed';
+    borderedPopover.style.backgroundColor = 'transparent';
+    borderedPopover.style.borderRadius = '12px';
+    borderedPopover.style.border = '1px solid rgb(24, 24, 28)';
+    borderedPopover.append(document.createElement('button'));
+    mockRect(borderedPopover, 200, 100);
+
+    // 3. Flat "Show More" gradient fade mask -> NOT marked.
+    const fadeMask = document.createElement('div');
+    fadeMask.style.position = 'absolute';
+    fadeMask.style.backgroundColor = 'transparent';
+    fadeMask.style.backgroundImage = 'linear-gradient(transparent, white)';
+    fadeMask.style.boxShadow = '0 4px 8px rgba(0, 0, 0, 0.1)';
+    fadeMask.append(document.createElement('span'));
+    mockRect(fadeMask, 400, 80);
+
+    // 4. Full-viewport scrim -> NOT marked.
+    const scrim = document.createElement('div');
+    scrim.style.position = 'fixed';
+    scrim.style.backgroundColor = 'transparent';
+    scrim.style.boxShadow = '0 4px 8px rgba(0, 0, 0, 0.1)';
+    scrim.append(document.createElement('div'));
+    mockRect(scrim, globalThis.innerWidth || 1280, globalThis.innerHeight || 720);
+
+    // 5a. Floating dropdown already inside a semantic overlay scope (`role="dialog"`) -> NOT marked.
+    const dialogScope = document.createElement('div');
+    dialogScope.setAttribute('role', 'dialog');
+    const nestedDialogDropdown = document.createElement('div');
+    nestedDialogDropdown.style.position = 'absolute';
+    nestedDialogDropdown.style.backgroundColor = 'transparent';
+    nestedDialogDropdown.style.boxShadow = '0 8px 16px rgba(0, 0, 0, 0.2)';
+    nestedDialogDropdown.append(document.createElement('button'));
+    mockRect(nestedDialogDropdown, 200, 120);
+    dialogScope.append(nestedDialogDropdown);
+
+    // 5b. Floating dropdown with non-transparent `--fs-reveal-canvas` (site overlay scope) -> NOT marked.
+    const customScopedDropdown = document.createElement('div');
+    customScopedDropdown.style.position = 'absolute';
+    customScopedDropdown.style.backgroundColor = 'transparent';
+    customScopedDropdown.style.boxShadow = '0 8px 16px rgba(0, 0, 0, 0.2)';
+    customScopedDropdown.style.setProperty('--fs-reveal-canvas', 'rgb(24, 24, 37)');
+    customScopedDropdown.append(document.createElement('button'));
+    mockRect(customScopedDropdown, 200, 120);
+
+    // 6. Transparent positioned interactive outline button over a dark banner -> NOT marked
+    //    and its white text over the dark banner must not be corrupted to dark ink.
+    const darkBanner = document.createElement('div');
+    darkBanner.style.backgroundColor = 'rgb(16, 18, 22)';
+    const outlinePill = document.createElement('button');
+    outlinePill.style.position = 'absolute';
+    outlinePill.style.backgroundColor = 'transparent';
+    outlinePill.style.borderRadius = '999px';
+    outlinePill.style.border = '1px solid rgb(255, 255, 255)';
+    const pillLabel = document.createElement('span');
+    pillLabel.style.color = 'rgb(255, 255, 255)';
+    pillLabel.textContent = 'Watch';
+    outlinePill.append(pillLabel);
+    mockRect(outlinePill, 110, 36);
+    darkBanner.append(outlinePill);
+
+    // 7. Positioned box with invisible (`transparent`) rounded border and no shadow -> NOT marked.
+    const transparentBorderBox = document.createElement('div');
+    transparentBorderBox.style.position = 'absolute';
+    transparentBorderBox.style.backgroundColor = 'transparent';
+    transparentBorderBox.style.borderRadius = '12px';
+    transparentBorderBox.style.border = '1px solid transparent';
+    transparentBorderBox.append(document.createElement('span'));
+    mockRect(transparentBorderBox, 180, 90);
+
+    // 8. Marked transparent page shell (`SHELL_ATTR`) -> NOT marked.
+    const shell = document.createElement('div');
+    shell.setAttribute(SHELL_ATTR, '');
+    shell.style.position = 'fixed';
+    shell.style.backgroundColor = 'transparent';
+    shell.style.boxShadow = '0 6px 14px rgba(0, 0, 0, 0.15)';
+    shell.append(document.createElement('div'));
+    mockRect(shell, 240, 120);
+
+    // 9. Pre-mounted empty positioned container populated lazily via childList mutation.
+    const lazyMenu = document.createElement('div');
+    lazyMenu.style.position = 'absolute';
+    lazyMenu.style.backgroundColor = 'transparent';
+    lazyMenu.style.boxShadow = '0 10px 24px rgba(0, 0, 0, 0.25)';
+    mockRect(lazyMenu, 220, 140);
+
+    document.body.append(
+      dropdown,
+      borderedPopover,
+      fadeMask,
+      scrim,
+      dialogScope,
+      customScopedDropdown,
+      darkBanner,
+      transparentBorderBox,
+      shell,
+      lazyMenu,
+    );
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope);
+    healer.setBackdropActive(true);
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+
+    expect(dropdown.hasAttribute(OVERLAY_ATTR)).toBe(true);
+    expect(dropdownItem.getAttribute(HEAL_FG_ATTR)).toBe('text');
+    expect(borderedPopover.hasAttribute(OVERLAY_ATTR)).toBe(true);
+    expect(borderedPopover.hasAttribute(HEAL_BORDER_ATTR)).toBe(true);
+    expect(fadeMask.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(scrim.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(nestedDialogDropdown.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(customScopedDropdown.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(outlinePill.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(transparentBorderBox.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(shell.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(lazyMenu.hasAttribute(OVERLAY_ATTR)).toBe(false);
+
+    // Populating an already-mounted empty positioned container or dynamically inserting a new
+    // floating dropdown both receive `data-fs-overlay` automatically via PageWatcher.
+    const dynamicMenu = document.createElement('div');
+    dynamicMenu.style.position = 'absolute';
+    dynamicMenu.style.backgroundColor = 'transparent';
+    dynamicMenu.style.boxShadow = '0 8px 20px rgba(0, 0, 0, 0.2)';
+    dynamicMenu.append(document.createElement('button'));
+    mockRect(dynamicMenu, 200, 120);
+    lazyMenu.append(document.createElement('button'));
+    document.body.append(dynamicMenu);
+
+    await vi.waitFor(
+      () => {
+        expect(lazyMenu.hasAttribute(OVERLAY_ATTR)).toBe(true);
+        expect(dynamicMenu.hasAttribute(OVERLAY_ATTR)).toBe(true);
+      },
+      { timeout: 1000 },
+    );
+
+    // Turning the live backdrop off strips `OVERLAY_ATTR` while preserving other heal attrs
+    // (`HEAL_BORDER_ATTR`) and keeping the element tracked so `setPalette(null)` clears it.
+    healer.setBackdropActive(false);
+    expect(dropdown.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(borderedPopover.hasAttribute(OVERLAY_ATTR)).toBe(false);
+    expect(borderedPopover.hasAttribute(HEAL_BORDER_ATTR)).toBe(true);
+
+    healer.setPalette(null);
+    expect(borderedPopover.hasAttribute(HEAL_BORDER_ATTR)).toBe(false);
+
+    // Site Default + Live Backdrop (`palette === null`, `backdropActive === true`) still stamps
+    // `OVERLAY_ATTR` without injecting `HEALER_STYLE_ID` or color heals, and clears cleanly on off.
+    healer.setBackdropActive(true);
+    healer.healNow();
+    expect(document.querySelector(`#${HEALER_STYLE_ID}`)).toBeNull();
+    expect(dropdown.hasAttribute(OVERLAY_ATTR)).toBe(true);
+    expect(dropdownItem.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+
+    healer.setBackdropActive(false);
+    expect(dropdown.hasAttribute(OVERLAY_ATTR)).toBe(false);
+
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
+
+  it('promotes same-polarity inline canvas-colored floating overlays to opaque surface + data-fs-overlay under a live backdrop', () => {
+    document.documentElement.style.setProperty('--fs-reveal-canvas', 'transparent');
+    const inlineMenu = document.createElement('div');
+    inlineMenu.style.position = 'absolute';
+    inlineMenu.style.backgroundColor = 'rgb(0, 0, 0)';
+    inlineMenu.style.boxShadow = '0 10px 24px rgba(0, 0, 0, 0.35)';
+    inlineMenu.append(document.createElement('button'));
+    inlineMenu.getBoundingClientRect = () => new DOMRect(20, 20, 220, 140);
+    document.body.append(inlineMenu);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope);
+    healer.setBackdropActive(true);
+    healer.setPalette(midnight, 'dark');
+    healer.healNow();
+
+    expect(inlineMenu.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(inlineMenu.hasAttribute(OVERLAY_ATTR)).toBe(true);
+
     healer.dispose();
     scope.dispose();
     env.dispose();

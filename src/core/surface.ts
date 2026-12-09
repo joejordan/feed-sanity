@@ -8,6 +8,8 @@ import { OWN_ATTR, pageWatcher } from './page-watcher';
 export const HIDDEN_ATTR = 'data-feed-sanity-hidden';
 /** Attribute marking an outer host layout wrapper made transparent while a Studio backdrop runs. */
 export const SHELL_ATTR = 'data-fs-shell';
+/** Attribute marking a floating overlay/popover detected at runtime so `--fs-reveal-canvas` stays opaque. */
+export const OVERLAY_ATTR = 'data-fs-overlay';
 /** Attribute marking an element this project inserted into the host DOM. */
 export { OWN_ATTR };
 /** Custom element tag hosting Feed Sanity's own Shadow DOM UI. */

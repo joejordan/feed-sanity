@@ -14,7 +14,14 @@ import type { Scope } from '../scope';
 import type { OklchColor, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { closestAcrossShadows, parentAcrossShadows } from '../dom';
-import { addStyleAcrossRoots, isOwnUiElement, OWN_ATTR, OWN_UI_TAG, SHELL_ATTR } from '../surface';
+import {
+  addStyleAcrossRoots,
+  isOwnUiElement,
+  OVERLAY_ATTR,
+  OWN_ATTR,
+  OWN_UI_TAG,
+  SHELL_ATTR,
+} from '../surface';
 import {
   DEFAULT_OVERLAY_SCOPES,
   DEFAULT_POPUPS,
@@ -147,11 +154,18 @@ const BRAND_RECHECK_ATTRS = [
 ];
 const BRAND_CONTROL_SELECTOR =
   '[role="switch"], [role="tab"], [role="radio"], [role="option"], button';
-const NON_BG_HEAL_ATTRS = [HEAL_FG_ATTR, HEAL_SVG_ATTR, HEAL_BORDER_ATTR, HEAL_RING_ATTR] as const;
+const ALL_HEAL_ATTRS = [
+  HEAL_BG_ATTR,
+  HEAL_FG_ATTR,
+  HEAL_SVG_ATTR,
+  HEAL_BORDER_ATTR,
+  HEAL_RING_ATTR,
+  OVERLAY_ATTR,
+] as const;
 const CANVAS_WASH_TAGS = new Set(['div', 'section', 'main']);
+const OVERLAY_ANCESTOR_SELECTOR = [...DEFAULT_OVERLAY_SCOPES, ...DEFAULT_POPUPS].join(', ');
 const CANVAS_WASH_EXCLUDED_ANCESTOR_SELECTOR = [
-  ...DEFAULT_OVERLAY_SCOPES,
-  ...DEFAULT_POPUPS,
+  OVERLAY_ANCESTOR_SELECTOR,
   '[role="article"]',
   'article',
   '[role="banner"]',
@@ -177,7 +191,7 @@ export interface ThemeHealerOptions {
 export interface ThemeHealer {
   /** Updates the active palette (or clears all healing when `null`) and optional native host polarity. */
   readonly setPalette: (palette: ThemePalette | null, hostScheme?: ThemeColorScheme) => void;
-  /** Suppresses opaque background healing on transparent page-shell wrappers while a Studio backdrop is active. */
+  /** Suppresses opaque background healing on transparent page-shell wrappers and manages runtime `data-fs-overlay` markers while a Studio backdrop is active. */
   readonly setBackdropActive: (active: boolean) => void;
   /** Strips stale background heals from newly marked transparent backdrop shells. */
   readonly clearBgHeals: (elements: Iterable<Element>) => void;
@@ -253,6 +267,18 @@ function isZeroCornerRadius(raw: string): boolean {
   return Number.isFinite(n) && n <= 0;
 }
 
+function hasPositiveCssPx(raw: string): boolean {
+  if (!raw || raw === '0px') {
+    return false;
+  }
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) && n > 0;
+}
+
+function hasBoxShadow(style: CSSStyleDeclaration): boolean {
+  return style.boxShadow !== '' && style.boxShadow !== 'none';
+}
+
 /**
  * True when `el` is a full-width, unrounded, shadowless layout wash container
  * (e.g. a per-section or per-group page wash wrapper inside `[role="main"]`)
@@ -272,7 +298,7 @@ function isCanvasWashContainer(
   if (role && role !== 'main') {
     return false;
   }
-  if (style.position === 'fixed' || (style.boxShadow && style.boxShadow !== 'none')) {
+  if (style.position === 'fixed' || hasBoxShadow(style)) {
     return false;
   }
   if (
@@ -297,6 +323,68 @@ function isCanvasWashContainer(
   const landmark = parent ? closestAcrossShadows(parent, MAIN_LANDMARK_SELECTOR) : null;
   const containerWidth = landmark ? landmark.getBoundingClientRect().width : view.innerWidth || 0;
   return containerWidth > 0 && rect.width >= containerWidth * MIN_CANVAS_WASH_WIDTH_RATIO;
+}
+
+const MIN_FLOATING_OVERLAY_WIDTH_PX = 60;
+const MIN_FLOATING_OVERLAY_HEIGHT_PX = 28;
+const MAX_FLOATING_OVERLAY_VIEWPORT_RATIO = 0.92;
+
+/**
+ * True when `el` is a bounded, elevated floating panel (`position: absolute|fixed`
+ * with a drop shadow or rounded border) whose background currently resolves to
+ * transparent and is not already inside an opaque overlay scope (`--fs-reveal-canvas`
+ * unset or `'transparent'`, and no matching overlay ancestor). Stamping `OVERLAY_ATTR`
+ * re-binds `--fs-reveal-canvas` to the opaque popup surface without forcing
+ * `background-color` on naturally transparent frames.
+ */
+function isFloatingOverlaySurface(
+  el: Element,
+  style: CSSStyleDeclaration,
+  view: Pick<Window, 'innerWidth' | 'innerHeight'>,
+): boolean {
+  if (el.childElementCount === 0 || isDirectInteractiveControl(el)) {
+    return false;
+  }
+  const hasShadow = hasBoxShadow(style);
+  let hasRoundedBorder = false;
+  if (
+    !hasShadow &&
+    style.borderTopStyle !== '' &&
+    style.borderTopStyle !== 'none' &&
+    hasPositiveCssPx(style.borderTopWidth) &&
+    !isZeroCornerRadius(style.borderTopLeftRadius)
+  ) {
+    const borderCol = parseCssColor(style.borderTopColor);
+    hasRoundedBorder = borderCol !== null && borderCol.a >= 0.05;
+  }
+  if (!hasShadow && !hasRoundedBorder) {
+    return false;
+  }
+  if (style.backgroundImage !== '' && style.backgroundImage !== 'none') {
+    return false;
+  }
+  const revealCanvas = style.getPropertyValue('--fs-reveal-canvas').trim();
+  if (revealCanvas && revealCanvas !== 'transparent') {
+    return false;
+  }
+  if (closestAcrossShadows(el, OVERLAY_ANCESTOR_SELECTOR)) {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width < MIN_FLOATING_OVERLAY_WIDTH_PX || rect.height < MIN_FLOATING_OVERLAY_HEIGHT_PX) {
+    return false;
+  }
+  const vw = view.innerWidth || 0;
+  const vh = view.innerHeight || 0;
+  if (
+    vw > 0 &&
+    vh > 0 &&
+    rect.width >= vw * MAX_FLOATING_OVERLAY_VIEWPORT_RATIO &&
+    rect.height >= vh * MAX_FLOATING_OVERLAY_VIEWPORT_RATIO
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** WCAG 2.1 AA minimum contrast ratio for `style` (3.0 for large text, 4.5 otherwise). */
@@ -968,6 +1056,7 @@ interface PlannedHeal {
   readonly brandSvgShapes?: readonly BrandSvgShapeHeal[];
   readonly borderRole?: HealBorderRole;
   readonly ringShadow?: string;
+  readonly markOverlay?: boolean;
   readonly clear?: boolean;
 }
 
@@ -1126,19 +1215,17 @@ export function createThemeHealer(
   };
 
   const clearElementHeal = (el: Element): void => {
-    el.removeAttribute(HEAL_BG_ATTR);
-    el.removeAttribute(HEAL_FG_ATTR);
-    el.removeAttribute(HEAL_SVG_ATTR);
-    el.removeAttribute(HEAL_BORDER_ATTR);
-    el.removeAttribute(HEAL_RING_ATTR);
+    for (const attr of ALL_HEAL_ATTRS) {
+      el.removeAttribute(attr);
+    }
   };
 
-  const stripBgHeal = (el: Element): void => {
-    if (!el.hasAttribute(HEAL_BG_ATTR)) {
+  const stripHealAttr = (el: Element, attr: (typeof ALL_HEAL_ATTRS)[number]): void => {
+    if (!el.hasAttribute(attr)) {
       return;
     }
-    el.removeAttribute(HEAL_BG_ATTR);
-    if (!NON_BG_HEAL_ATTRS.some((attr) => el.hasAttribute(attr))) {
+    el.removeAttribute(attr);
+    if (!ALL_HEAL_ATTRS.some((other) => other !== attr && el.hasAttribute(other))) {
       healedElements.delete(el);
     }
   };
@@ -1273,8 +1360,7 @@ export function createThemeHealer(
     let hasBrandBorder = false;
     let lastColorStr = '';
     for (const [widthProp, colorProp] of BORDER_SIDES) {
-      const rawWidth = style[widthProp];
-      if (!rawWidth || rawWidth === '0px' || Number.parseFloat(rawWidth) <= 0) {
+      if (!hasPositiveCssPx(style[widthProp])) {
         continue;
       }
       const rawColor = style[colorProp];
@@ -1304,8 +1390,7 @@ export function createThemeHealer(
     if (
       brandOklch.length > 0 &&
       style.outlineStyle !== 'none' &&
-      style.outlineWidth !== '0px' &&
-      Number.parseFloat(style.outlineWidth || '0') > 0
+      hasPositiveCssPx(style.outlineWidth)
     ) {
       const outlineCol = parseCssColor(style.outlineColor);
       if (outlineCol && outlineCol.a >= 0.35 && matchBrand(outlineCol)) {
@@ -1325,6 +1410,8 @@ export function createThemeHealer(
     return hasNeutralBorder ? '1' : undefined;
   };
 
+  const isHealerActive = (): boolean => activePalette !== null || backdropActive;
+
   // Pure read phase: computes needed attribute writes without mutating the DOM.
   const planElementHeal = (
     el: Element,
@@ -1332,7 +1419,7 @@ export function createThemeHealer(
     checkAncestors: boolean,
   ): PlannedHeal | null => {
     const palette = activePalette;
-    if (!palette || !el.isConnected) {
+    if ((!palette && !backdropActive) || !el.isConnected) {
       return null;
     }
     if (checkAncestors ? isEntryExcluded(el) : isSelfExcluded(el)) {
@@ -1342,6 +1429,22 @@ export function createThemeHealer(
     const style = view.getComputedStyle(el);
     if (isStyleHidden(style)) {
       return null;
+    }
+
+    // Site Default + Live Backdrop (`palette === null`): run lightweight floating-overlay
+    // detection only without injecting healer CSS or modifying any host colors.
+    if (!palette) {
+      if (el.localName === 'svg' || el.hasAttribute(OVERLAY_ATTR)) {
+        return null;
+      }
+      const isPositioned = style.position === 'absolute' || style.position === 'fixed';
+      if (!isPositioned || isTransparentShell(el)) {
+        return null;
+      }
+      const bg = parseCssColor(style.backgroundColor);
+      return (!bg || bg.a < 0.05) && isFloatingOverlaySurface(el, style, view)
+        ? { el, markOverlay: true }
+        : null;
     }
 
     // `<svg>` icons & compact brand-colored meters/spinners: never touch backgrounds/borders
@@ -1395,6 +1498,14 @@ export function createThemeHealer(
 
     const existingBgRole = el.getAttribute(HEAL_BG_ATTR);
     let bgRole: HealBgRole | undefined;
+    const isPositioned = style.position === 'absolute' || style.position === 'fixed';
+    let markOverlay =
+      backdropActive &&
+      isPositioned &&
+      (!bg || bg.a < 0.05) &&
+      !el.hasAttribute(OVERLAY_ATTR) &&
+      !isTransparentShell(el) &&
+      isFloatingOverlaySurface(el, style, view);
     if (bg && bg.a >= 0.35 && !isTransparentShell(el)) {
       const bgOklch = rgbToOklch(bg);
       let desiredBgRole: HealBgRole | undefined;
@@ -1508,6 +1619,19 @@ export function createThemeHealer(
           }
         }
       }
+      // Never turn a same-polarity inline-styled floating overlay transparent by
+      // healing it to `'canvas'` under a live backdrop; promote it to opaque
+      // `'surface'` and mark `OVERLAY_ATTR` so nested canvas-tier children stay opaque too.
+      if (
+        desiredBgRole === 'canvas' &&
+        backdropActive &&
+        isPositioned &&
+        !el.hasAttribute(OVERLAY_ATTR) &&
+        isFloatingOverlaySurface(el, style, view)
+      ) {
+        desiredBgRole = 'surface';
+        markOverlay = true;
+      }
       // Only treat as a pending background change when not already stamped with the
       // same role; if the role is already present yet the computed background is still
       // opposite-polarity (e.g. inline `!important`), leave `plannedBg` unset so text
@@ -1569,7 +1693,7 @@ export function createThemeHealer(
 
     const borderRole = resolveBorderRole(style, palette.colorScheme);
     const ringShadow =
-      brandOklch.length > 0 && style.boxShadow && style.boxShadow !== 'none'
+      brandOklch.length > 0 && hasBoxShadow(style)
         ? (remapBrandBoxShadow(
             style.boxShadow,
             brandOklch,
@@ -1580,7 +1704,7 @@ export function createThemeHealer(
           ) ?? undefined)
         : undefined;
 
-    if (!bgRole && !fgRole && !borderRole && !ringShadow) {
+    if (!bgRole && !fgRole && !borderRole && !ringShadow && !markOverlay) {
       return null;
     }
     return {
@@ -1589,6 +1713,7 @@ export function createThemeHealer(
       ...(fgRole ? { fgRole } : {}),
       ...(borderRole ? { borderRole } : {}),
       ...(ringShadow ? { ringShadow } : {}),
+      ...(markOverlay ? { markOverlay: true } : {}),
     };
   };
 
@@ -1797,6 +1922,10 @@ export function createThemeHealer(
           }
         }
       }
+      if (plan.markOverlay && !plan.el.hasAttribute(OVERLAY_ATTR)) {
+        plan.el.setAttribute(OVERLAY_ATTR, '');
+        touched = true;
+      }
       if (touched) {
         healedElements.add(plan.el);
         if (isBrandHeal) {
@@ -1822,7 +1951,7 @@ export function createThemeHealer(
       readonly skipHealed?: boolean;
     },
   ): boolean => {
-    if (!activePalette || disposed || pendingQueue.size >= MAX_PENDING_QUEUE) {
+    if (!isHealerActive() || disposed || pendingQueue.size >= MAX_PENDING_QUEUE) {
       return false;
     }
     const visitedShadows = opts?.visitedShadows;
@@ -1878,7 +2007,7 @@ export function createThemeHealer(
 
   const flushSlice = (deadline?: IdleDeadline): void => {
     scheduledHandle = undefined;
-    if (!activePalette || disposed || pendingQueue.size === 0) {
+    if (!isHealerActive() || disposed || pendingQueue.size === 0) {
       return;
     }
     const started = performance.now();
@@ -1908,7 +2037,7 @@ export function createThemeHealer(
   };
 
   const scheduleFlush = (delayMs = 0): void => {
-    if (scheduledHandle !== undefined || disposed || !activePalette || pendingQueue.size === 0) {
+    if (scheduledHandle !== undefined || disposed || !isHealerActive() || pendingQueue.size === 0) {
       return;
     }
     if (delayMs > 0) {
@@ -1935,7 +2064,7 @@ export function createThemeHealer(
 
   const enqueueAddedElement = (el: Element): void => {
     if (
-      !activePalette ||
+      !isHealerActive() ||
       disposed ||
       pendingQueue.size >= MAX_PENDING_QUEUE ||
       isEntryExcluded(el)
@@ -1952,6 +2081,25 @@ export function createThemeHealer(
     }
   };
 
+  // Re-evaluate already-mounted containers whose children are populated lazily (e.g., an empty
+  // pre-mounted floating dropdown root receiving menu items on click) so they still get `OVERLAY_ATTR`.
+  const enqueueMutatedParent = (parent: Element): void => {
+    if (
+      !backdropActive ||
+      disposed ||
+      !parent.isConnected ||
+      parent.localName === 'body' ||
+      parent.localName === 'html' ||
+      parent.hasAttribute(OVERLAY_ATTR) ||
+      pendingQueue.size >= MAX_PENDING_QUEUE ||
+      isEntryExcluded(parent)
+    ) {
+      return;
+    }
+    pendingQueue.add(parent);
+    scheduleFlush(MUTATION_HEAL_DELAY_MS);
+  };
+
   let watcherScope: Scope | undefined;
 
   const setWatchersActive = (active: boolean): void => {
@@ -1965,7 +2113,7 @@ export function createThemeHealer(
     }
     const ws = scope.child();
     watcherScope = ws;
-    ws.add(env.watcher.watchTree({ added: enqueueAddedElement }));
+    ws.add(env.watcher.watchTree({ added: enqueueAddedElement, mutated: enqueueMutatedParent }));
     if (hasMediaPreserve && hasRootScopedMediaPreserve) {
       let urlRecheckQueued = false;
       let routeRequeueTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1983,7 +2131,7 @@ export function createThemeHealer(
           urlRecheckQueued = true;
           queueMicrotask(() => {
             urlRecheckQueued = false;
-            if (disposed || !activePalette) {
+            if (disposed || !isHealerActive()) {
               return;
             }
             for (const el of healedElements) {
@@ -2003,7 +2151,7 @@ export function createThemeHealer(
             }
             routeRequeueTimer = setTimeout(() => {
               routeRequeueTimer = undefined;
-              if (!disposed && activePalette) {
+              if (!disposed && isHealerActive()) {
                 enqueueDocumentPrioritized({ skipHealed: true });
               }
             }, MUTATION_HEAL_DELAY_MS);
@@ -2019,7 +2167,7 @@ export function createThemeHealer(
         }
         // Existing ShadowRoots are already walked in `enqueueDocumentPrioritized()`;
         // only queue newly arriving ShadowRoots to avoid duplicate walks and priority inversion.
-        if (activePalette && !replaying) {
+        if (isHealerActive() && !replaying) {
           enqueueSubtree(shadow, 100);
         }
         // Reuse DomEnvironment's existing per-ShadowRoot PageWatcher instead of creating
@@ -2028,7 +2176,10 @@ export function createThemeHealer(
         if (!shadowWatcher) {
           return;
         }
-        const stopShadowWatch = shadowWatcher.watchTree({ added: enqueueAddedElement });
+        const stopShadowWatch = shadowWatcher.watchTree({
+          added: enqueueAddedElement,
+          mutated: enqueueMutatedParent,
+        });
         // Bi-directionally chain disposers so clearing either the ShadowRoot or the active
         // theme removes the entry from the opposite scope without retaining closures.
         let unbindFromRoot: (() => void) | undefined;
@@ -2049,7 +2200,7 @@ export function createThemeHealer(
   };
 
   const healNow = (): number => {
-    if (!activePalette || disposed) {
+    if (!isHealerActive() || disposed) {
       return 0;
     }
     const bgCache = new Map<Element, RgbaColor>();
@@ -2176,7 +2327,10 @@ export function createThemeHealer(
       activePalette = palette;
       activeHostScheme = nextHostScheme;
       if (!palette) {
-        setWatchersActive(false);
+        setWatchersActive(backdropActive);
+        if (backdropActive && env.doc.body) {
+          enqueueDocumentPrioritized();
+        }
         return;
       }
       setWatchersActive(true);
@@ -2202,12 +2356,22 @@ export function createThemeHealer(
       if (active) {
         for (const el of healedElements) {
           if (el.isConnected && isTransparentShell(el)) {
-            stripBgHeal(el);
+            stripHealAttr(el, HEAL_BG_ATTR);
           }
         }
+      } else {
+        for (const el of healedElements) {
+          stripHealAttr(el, OVERLAY_ATTR);
+        }
       }
-      if (activePalette && env.doc.body) {
-        enqueueDocumentPrioritized();
+      setWatchersActive(isHealerActive());
+      if (isHealerActive()) {
+        if (env.doc.body) {
+          enqueueDocumentPrioritized();
+        }
+      } else {
+        cancelScheduled();
+        pendingQueue.clear();
       }
     },
     clearBgHeals(elements) {
@@ -2215,7 +2379,7 @@ export function createThemeHealer(
         return;
       }
       for (const el of elements) {
-        stripBgHeal(el);
+        stripHealAttr(el, HEAL_BG_ATTR);
       }
     },
     healNow,

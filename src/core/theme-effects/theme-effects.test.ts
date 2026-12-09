@@ -1228,7 +1228,7 @@ describe('Creative Theme & Effects Studio engine', () => {
     // zero unbounded `:has()`, and zero 5x attr hacks).
     expect(xCss).toContain('@layer fs-reveal-shell');
     expect(xCss).toContain('[data-fs-shell]');
-    expect(xCss).toContain('--fs-reveal-canvas: transparent !important;');
+    expect(xCss).toContain('--fs-reveal-canvas: transparent;');
     expect(xCss).not.toContain('#react-root > div > div');
     expect(xCss).not.toContain('#react-root div:has(');
     expect(xCss).not.toContain('[data-testid="sidebarColumn"] > div > div');
@@ -1247,6 +1247,16 @@ describe('Creative Theme & Effects Studio engine', () => {
     );
     expect(defaultSurfaceReveal).not.toContain('backdrop-filter');
     expect(resolveGlassMetrics(1).blurPx).toBeLessThanOrEqual(10);
+
+    // Fallback reveal (no `mapping.surfaces`) also binds `--fs-reveal-canvas: transparent` cleanly
+    // on `:root` without `!important` and re-binds opaque surface on `[data-fs-overlay]`.
+    const fallbackReveal = compileBackdropRevealCss(resolved.palette, 'dark', {
+      ...DEFAULT_THEME_EFFECTS,
+      backdrop: 'aurora',
+    });
+    expect(fallbackReveal).toContain(':root {\n  --fs-reveal-canvas: transparent;\n}');
+    expect(fallbackReveal).not.toMatch(/--fs-reveal-canvas:\s*transparent\s*!important/);
+    expect(fallbackReveal).toContain('[data-fs-overlay]');
 
     // Site-agnostic surface finish slots handle comma-separated `feedCards` (each selector
     // receives `:hover`), `primaryCtas`, `searchContainers`, and `glass` without `leafCards`.
@@ -1401,6 +1411,16 @@ describe('Creative Theme & Effects Studio engine', () => {
 
         // Invariant 1: Never inject a body-child stacking/position trap.
         expect(css, `${siteName}/${vibe.id}`).not.toContain('body > :not(');
+
+        // Invariant 1b: `--fs-reveal-canvas: transparent` is bound cleanly on `:root` without
+        // `!important` (never on mode mirrors) and re-bound to opaque surface on `[data-fs-overlay]`.
+        expect(css, `${siteName}/${vibe.id}`).toContain(
+          ':root {\n  --fs-reveal-canvas: transparent;\n}',
+        );
+        expect(css, `${siteName}/${vibe.id}`).not.toMatch(
+          /--fs-reveal-canvas:\s*transparent\s*!important/,
+        );
+        expect(css, `${siteName}/${vibe.id}`).toContain('[data-fs-overlay]');
 
         const rules = parseRules(css);
 

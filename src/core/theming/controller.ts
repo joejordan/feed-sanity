@@ -123,6 +123,7 @@ function sameShadowRelevantTheme(prev: ResolvedTheme | null, next: ResolvedTheme
   return (
     prev === next ||
     (samePalette(prev?.palette ?? null, next?.palette ?? null) &&
+      hasActiveBackdrop(prev) === hasActiveBackdrop(next) &&
       (prev?.fontFamily ?? '') === (next?.fontFamily ?? '') &&
       (prev?.customCss ?? '') === (next?.customCss ?? '') &&
       (prev?.engineTheme?.css?.global ?? '') === (next?.engineTheme?.css?.global ?? '') &&
