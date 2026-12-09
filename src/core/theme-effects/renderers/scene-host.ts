@@ -212,8 +212,14 @@ const STALE_RAF_MS = 2000;
 const WATCHDOG_MAX_GAP_MS = 250;
 /** Cap automatic context-loss recoveries to avoid thrashing on permanently unstable GPUs. */
 const RECOVERY_WINDOW_MS = 60_000;
-const RECOVERY_COOLDOWN_MS = 2000;
+export const RECOVERY_COOLDOWN_MS = 2000;
 const MAX_RECOVERIES_PER_WINDOW = 3;
+/**
+ * Grace window (ms) after a tab returns to visibility or focus before recreating a
+ * background-released or lost WebGL context, letting Windows DWM / DirectComposition
+ * finish screensaver and display-wake transitions cleanly.
+ */
+export const WAKE_RECOVERY_SETTLE_MS = 300;
 /** Proactively release WebGL contexts after a tab stays hidden this long to preserve browser GPU slots. */
 export const BACKGROUND_WEBGL_RELEASE_MS = 60_000;
 
@@ -285,6 +291,8 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
   let needsPrimaryRecovery = false;
   let releasedForBackground = false;
   let bgReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recoveryRaf = 0;
   let recoveryWindowStart = 0;
   let recoveryAttempts = 0;
   let recoveryEarliestAt = 0;
@@ -599,22 +607,39 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     }
   };
 
-  const tryRecoverPrimary = (ignoreCooldown = false): boolean => {
-    if (
-      destroyed ||
-      doc.hidden ||
-      isFullscreenSuspended(doc) ||
-      !needsPrimaryRecovery ||
-      spec.factories.length === 0
-    ) {
+  const canRecoverPrimary = (): boolean =>
+    !destroyed &&
+    !doc.hidden &&
+    !isFullscreenSuspended(doc) &&
+    needsPrimaryRecovery &&
+    spec.factories.length > 0;
+
+  const recoveryPending = (): boolean => recoveryTimer !== undefined || recoveryRaf !== 0;
+
+  const clearRecoverySchedule = (): void => {
+    if (recoveryTimer !== undefined) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+    }
+    if (recoveryRaf !== 0) {
+      cancelRaf(recoveryRaf);
+      recoveryRaf = 0;
+    }
+  };
+
+  const armRecoverableLoss = (): void => {
+    clearRecoverySchedule();
+    needsPrimaryRecovery = true;
+    recoveryEarliestAt = performance.now() + RECOVERY_COOLDOWN_MS;
+  };
+
+  const tryRecoverPrimary = (): boolean => {
+    if (!canRecoverPrimary()) {
       return false;
     }
     const now = performance.now();
     const fromBackground = releasedForBackground;
     if (!fromBackground) {
-      if (!ignoreCooldown && now < recoveryEarliestAt) {
-        return false;
-      }
       if (recoveryWindowStart === 0 || now - recoveryWindowStart > RECOVERY_WINDOW_MS) {
         recoveryWindowStart = now;
         recoveryAttempts = 0;
@@ -646,11 +671,36 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     return true;
   };
 
-  const recoverIfNeeded = (check2dContext: boolean, ignoreCooldown = false): boolean => {
-    if (check2dContext && cachedCtx2d?.isContextLost?.() === true) {
-      needsPrimaryRecovery = true;
+  const schedulePrimaryRecovery = (): void => {
+    if (!canRecoverPrimary() || recoveryPending()) {
+      return;
     }
-    return needsPrimaryRecovery && tryRecoverPrimary(ignoreCooldown);
+    const now = performance.now();
+    const targetAt = releasedForBackground
+      ? now + WAKE_RECOVERY_SETTLE_MS
+      : Math.max(now + WAKE_RECOVERY_SETTLE_MS, recoveryEarliestAt);
+    const delayMs = Math.max(0, Math.ceil(targetAt - now));
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined;
+      if (!canRecoverPrimary()) {
+        return;
+      }
+      const run = (): void => {
+        recoveryRaf = 0;
+        if (!canRecoverPrimary()) {
+          return;
+        }
+        const beforeFrame = frameIndex;
+        if (tryRecoverPrimary()) {
+          sync(frameIndex > beforeFrame);
+        }
+      };
+      if (typeof win.requestAnimationFrame === 'function') {
+        recoveryRaf = win.requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    }, delayMs);
   };
 
   const isRafStale = (): boolean =>
@@ -665,16 +715,14 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
 
   const wakeIfNeeded = (): void => {
     const stale = isRafStale();
-    if (raf !== 0 && !needsPrimaryRecovery && !stale) {
+    if (raf !== 0 && (!needsPrimaryRecovery || recoveryPending()) && !stale) {
       return;
     }
     if (destroyed || !animating()) {
       return;
     }
-    const beforeFrame = frameIndex;
-    if (recoverIfNeeded(false)) {
-      sync(frameIndex > beforeFrame);
-      return;
+    if (needsPrimaryRecovery) {
+      schedulePrimaryRecovery();
     }
     if (!scene || cachedCtx2d?.isContextLost?.() === true || (spec.onDemand && demandSettled())) {
       return;
@@ -690,11 +738,10 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       return;
     }
     const fullscreenSuspended = isFullscreenSuspended(doc);
-    let painted = alreadyPainted;
-    if (!doc.hidden && !fullscreenSuspended && releasedForBackground) {
-      const beforeFrame = frameIndex;
-      tryRecoverPrimary(true);
-      painted = painted || frameIndex > beforeFrame;
+    if (doc.hidden || fullscreenSuspended) {
+      clearRecoverySchedule();
+    } else if (releasedForBackground) {
+      schedulePrimaryRecovery();
     }
     if (cssLayer) {
       cssLayer.style.background = spec.cssFallback(palette);
@@ -708,7 +755,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     }
     clearBgReleaseTimer();
     if (animating()) {
-      if (!painted) {
+      if (!alreadyPainted) {
         paint(0, false);
       }
       if (!spec.onDemand || !demandSettled()) {
@@ -717,7 +764,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       return;
     }
     stop();
-    if (!painted) {
+    if (!alreadyPainted) {
       paint(0, true);
     }
   };
@@ -806,6 +853,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     cssLayer = doc.createElement('div');
     cssLayer.dataset.fsRenderer = 'css';
     cssLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
+    cssLayer.style.background = spec.cssFallback(palette);
     container.append(cssLayer);
   };
 
@@ -822,8 +870,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
           return;
         }
         if (options?.recoverable) {
-          needsPrimaryRecovery = true;
-          recoveryEarliestAt = performance.now() + RECOVERY_COOLDOWN_MS;
+          armRecoverableLoss();
         }
         // Defer so a scene never disposes itself in the middle of a render.
         queueMicrotask(() => {
@@ -866,8 +913,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
             'contextlost',
             (event) => {
               event.preventDefault();
-              needsPrimaryRecovery = true;
-              recoveryEarliestAt = performance.now() + RECOVERY_COOLDOWN_MS;
+              armRecoverableLoss();
               stop();
             },
             { signal: sceneAbort.signal },
@@ -876,9 +922,10 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
             'contextrestored',
             () => {
               if (!destroyed && current === generation) {
+                clearRecoverySchedule();
                 needsPrimaryRecovery = true;
                 if (!doc.hidden && !isFullscreenSuspended(doc)) {
-                  tryRecoverPrimary(true);
+                  tryRecoverPrimary();
                   sync();
                 }
               }
@@ -946,8 +993,13 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     }
     clearBgReleaseTimer();
     const beforeFrame = frameIndex;
-    const recovered = recoverIfNeeded(true, true);
-    if ((remeasure || needsMeasure) && !recovered) {
+    if (cachedCtx2d?.isContextLost?.() === true) {
+      needsPrimaryRecovery = true;
+    }
+    if (needsPrimaryRecovery) {
+      schedulePrimaryRecovery();
+    }
+    if (remeasure || needsMeasure) {
       measure();
     }
     clearStaleRaf();
@@ -961,6 +1013,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       return;
     }
     if (suspended) {
+      clearRecoverySchedule();
       stop();
       return;
     }
@@ -1060,6 +1113,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
       destroyed = true;
       stopFullscreenWatch();
       clearBgReleaseTimer();
+      clearRecoverySchedule();
       clearTimeout(settleTimer);
       abort.abort();
       resizeObserver?.disconnect();

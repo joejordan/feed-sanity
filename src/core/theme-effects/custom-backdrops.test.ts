@@ -9,11 +9,16 @@ import { BUILTIN_THEMES, findThemePreset } from '../theming/presets';
 import { THEME_LAYER_ORDER } from '../theming/types';
 import { createEffectsLayerController } from './controller';
 import { EVENT_HORIZON_SHADER } from './event-horizon-shader';
+import { FULLSCREEN_EXIT_SETTLE_MS } from './fullscreen';
 import { LIVE_THEMES } from './live-themes';
 import { LUMINOUS_TIDE_SHADER } from './luminous-tide-shader';
 import { DEFAULT_THEME_EFFECTS } from './model';
 import { buildCustomFragmentSource } from './renderers/custom-shader';
-import { BACKGROUND_WEBGL_RELEASE_MS } from './renderers/scene-host';
+import {
+  BACKGROUND_WEBGL_RELEASE_MS,
+  RECOVERY_COOLDOWN_MS,
+  WAKE_RECOVERY_SETTLE_MS,
+} from './renderers/scene-host';
 import {
   MAX_CUSTOM_SHADER_BYTES,
   MAX_CUSTOM_SHADER_PARAMS,
@@ -225,11 +230,25 @@ function mockCanvasSize(width: number, height: number): void {
 /** Swaps `requestAnimationFrame` for a manual queue so a test can run frames at chosen times. */
 function stubAnimationFrames(): FrameRequestCallback[] {
   const queue: FrameRequestCallback[] = [];
+  const entries = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    const id = nextId++;
+    entries.set(id, cb);
     queue.push(cb);
-    return queue.length;
+    return id;
   });
-  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    const cb = entries.get(id);
+    if (!cb) {
+      return;
+    }
+    entries.delete(id);
+    const idx = queue.indexOf(cb);
+    if (idx !== -1) {
+      queue.splice(idx, 1);
+    }
+  });
   return queue;
 }
 
@@ -485,6 +504,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
   });
 
   it('recovers WebGL after background context loss, ignores throttled tab gaps in the watchdog, and revives stalled Canvas 2D scenes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     const shader: CustomShaderSpec = {
       fragment: 'void main() { gl_FragColor = vec4(u_accent, 1.0); }',
       renderScale: 0.5,
@@ -499,6 +519,7 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
     mockCanvasSize(1000, 600);
 
     const controller = createEffectsLayerController(document);
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     try {
       controller.sync(
         {
@@ -525,27 +546,30 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
       expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
       expect(initialCanvas!.width).toBe(initialWidth);
 
-      // 2. Background tab loses WebGL context -> recovers to live WebGL when returning to foreground.
-      const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      // 2. Background tab loses WebGL context -> defers recovery past cooldown + 1 rAF when returning.
+      hiddenSpy.mockReturnValue(true);
       document.dispatchEvent(new Event('visibilitychange'));
       live.setLost(true);
       initialCanvas!.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await Promise.resolve();
 
       live.setLost(false);
       hiddenSpy.mockReturnValue(false);
       document.dispatchEvent(new Event('visibilitychange'));
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+      vi.advanceTimersByTime(RECOVERY_COOLDOWN_MS - 1);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+      rafQueue.shift()?.(t);
       expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
       expect(document.querySelector('div[data-fs-renderer="css"]')).toBeNull();
-      hiddenSpy.mockRestore();
 
       // 3. A dropped/stale rAF handle self-heals on pointermove or focus.
-      const futureMs = performance.now() + 10_000;
-      const perfSpy = vi.spyOn(performance, 'now').mockReturnValue(futureMs);
+      vi.advanceTimersByTime(10_000);
       rafQueue.length = 0;
       document.dispatchEvent(new PointerEvent('pointermove', { clientX: 300, clientY: 200 }));
       expect(rafQueue.length).toBeGreaterThan(0);
-      perfSpy.mockRestore();
 
       // 4. Canvas 2D scenes pause on contextlost and remount on contextrestored / wake.
       let ctx2dLost = false;
@@ -598,6 +622,8 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
       expect(rafQueue.length).toBeGreaterThan(0);
     } finally {
       controller.dispose();
+      hiddenSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 
@@ -1248,10 +1274,15 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
       expect(document.querySelector('[data-fs-renderer="css"]')).toBeNull();
       expect(fake.loseContext).toHaveBeenCalledTimes(1);
 
-      // Returning to visibility remounts WebGL cleanly (repeat 4 cycles to prove error budget isn't spent).
+      // Returning to visibility defers WebGL remount past WAKE_RECOVERY_SETTLE_MS + 1 rAF
+      // (repeat 4 cycles to prove error budget isn't spent).
       for (let cycle = 0; cycle < 4; cycle++) {
         hidden = false;
         document.dispatchEvent(new Event('visibilitychange'));
+        expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+        vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS - 1);
+        expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+        vi.advanceTimersByTime(40);
         expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
         hidden = true;
         document.dispatchEvent(new Event('visibilitychange'));
@@ -1260,7 +1291,247 @@ describe('Tier 2 custom-scene & Tier 3 custom-shader runtime renderers', () => {
       }
       hidden = false;
       document.dispatchEvent(new Event('visibilitychange'));
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS + 40);
       expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
+    } finally {
+      controller.dispose();
+      hiddenSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces post-wake WebGL recovery bursts, cancels on re-hide/dispose, respects context-loss cooldown, and restores paused scenes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+    const rafQueue = stubAnimationFrames();
+    const fake = makeFakeWebGLContext({ compileOk: true });
+    let glAcquisitions = 0;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) => {
+      if (kind === 'webgl') {
+        glAcquisitions += 1;
+        return fake.gl;
+      }
+      return null;
+    }) as HTMLCanvasElement['getContext']);
+    mockCanvasSize(1280, 720);
+
+    let hidden = false;
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+
+    const shader: CustomShaderSpec = {
+      fragment: 'void main() { gl_FragColor = vec4(u_accent, 1.0); }',
+    };
+    const controller = createEffectsLayerController(document);
+    try {
+      controller.sync(
+        {
+          ...DEFAULT_THEME_EFFECTS,
+          backdrop: 'custom-shader',
+          customShader: shader,
+          paused: false,
+        },
+        DARK_PALETTE,
+        'dark',
+      );
+      expect(glAcquisitions).toBe(1);
+
+      // 1. Background release -> wake event burst coalesces into a single deferred recovery after settle + 1 rAF.
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(BACKGROUND_WEBGL_RELEASE_MS);
+      expect(document.querySelector('canvas')).toBeNull();
+
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      globalThis.dispatchEvent(new Event('focus'));
+      globalThis.dispatchEvent(new Event('pageshow'));
+      document.dispatchEvent(new Event('resume'));
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 200, clientY: 160 }));
+      // Nothing allocated synchronously during the wake burst.
+      expect(glAcquisitions).toBe(1);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+
+      // Re-hiding before the settle window expires cancels recovery cleanly (zero wasted GPU alloc).
+      vi.advanceTimersByTime(Math.floor(WAKE_RECOVERY_SETTLE_MS / 2));
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS * 2);
+      rafQueue.splice(0).forEach((cb) => cb(performance.now()));
+      expect(glAcquisitions).toBe(1);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).toBeNull();
+
+      // Returning again and staying visible recovers once after WAKE_RECOVERY_SETTLE_MS + 1 rAF.
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      globalThis.dispatchEvent(new Event('focus'));
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS - 1);
+      expect(glAcquisitions).toBe(1);
+      vi.advanceTimersByTime(1);
+      // Waiting on the post-settle rAF before allocating WebGL; extra wake events coalesce cleanly.
+      expect(glAcquisitions).toBe(1);
+      expect(rafQueue.length).toBe(1);
+      globalThis.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new PointerEvent('pointermove', { clientX: 220, clientY: 180 }));
+      expect(rafQueue.length).toBe(1);
+      rafQueue.shift()?.(performance.now());
+      expect(glAcquisitions).toBe(2);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
+
+      // Entering DOM fullscreen during stage-2 recoveryRaf cancels recovery; exiting fullscreen resumes it.
+      let fsElement: Element | null = null;
+      const prevFsDesc = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
+      Object.defineProperty(document, 'fullscreenElement', {
+        configurable: true,
+        get: () => fsElement,
+      });
+      try {
+        hidden = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        vi.advanceTimersByTime(BACKGROUND_WEBGL_RELEASE_MS);
+        hidden = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+        vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS);
+        expect(rafQueue.length).toBe(1);
+        fsElement = document.body;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        expect(rafQueue.length).toBe(0);
+        vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS * 2);
+        expect(glAcquisitions).toBe(2);
+
+        fsElement = null;
+        document.dispatchEvent(new Event('fullscreenchange'));
+        vi.advanceTimersByTime(FULLSCREEN_EXIT_SETTLE_MS);
+        rafQueue.shift()?.(performance.now());
+        vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS);
+        rafQueue.shift()?.(performance.now());
+        expect(glAcquisitions).toBe(3);
+        expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
+      } finally {
+        if (prevFsDesc) {
+          Object.defineProperty(document, 'fullscreenElement', prevFsDesc);
+        } else {
+          Reflect.deleteProperty(document, 'fullscreenElement');
+        }
+      }
+
+      // 2. Context loss while hidden: wake bursts immediately after loss honor RECOVERY_COOLDOWN_MS,
+      // while losses older than RECOVERY_COOLDOWN_MS wait only WAKE_RECOVERY_SETTLE_MS + 1 rAF.
+      const canvasAfterBg = document.querySelector<HTMLCanvasElement>(
+        'canvas[data-fs-renderer="webgl"]',
+      )!;
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      fake.setLost(true);
+      canvasAfterBg.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      await Promise.resolve();
+      fake.setLost(false);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      globalThis.dispatchEvent(new Event('focus'));
+      globalThis.dispatchEvent(new Event('pageshow'));
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS + 50);
+      expect(glAcquisitions).toBe(3);
+      vi.advanceTimersByTime(RECOVERY_COOLDOWN_MS - WAKE_RECOVERY_SETTLE_MS - 50);
+      expect(glAcquisitions).toBe(3);
+      rafQueue.shift()?.(performance.now());
+      expect(glAcquisitions).toBe(4);
+
+      const canvasAfterCooldown = document.querySelector<HTMLCanvasElement>(
+        'canvas[data-fs-renderer="webgl"]',
+      )!;
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      fake.setLost(true);
+      canvasAfterCooldown.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+      await Promise.resolve();
+      vi.advanceTimersByTime(RECOVERY_COOLDOWN_MS + 500);
+      fake.setLost(false);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      globalThis.dispatchEvent(new Event('focus'));
+      expect(glAcquisitions).toBe(4);
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS);
+      expect(glAcquisitions).toBe(4);
+      rafQueue.shift()?.(performance.now());
+      expect(glAcquisitions).toBe(5);
+
+      // 3. Paused WebGL scene still restores its still frame after background release without starting rAF loop.
+      controller.sync(
+        {
+          ...DEFAULT_THEME_EFFECTS,
+          backdrop: 'custom-shader',
+          customShader: shader,
+          paused: true,
+        },
+        DARK_PALETTE,
+        'dark',
+      );
+      rafQueue.length = 0;
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(BACKGROUND_WEBGL_RELEASE_MS);
+      expect(document.querySelector('canvas')).toBeNull();
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS);
+      rafQueue.shift()?.(performance.now());
+      expect(glAcquisitions).toBe(6);
+      expect(document.querySelector('canvas[data-fs-renderer="webgl"]')).not.toBeNull();
+      expect(rafQueue.length).toBe(0);
+
+      // 4. Exhausting the recovery retry budget after hidden context loss mounts a styled CSS fallback.
+      const triggerHiddenLossAndRecover = async (): Promise<void> => {
+        const current = document.querySelector<HTMLCanvasElement>(
+          'canvas[data-fs-renderer="webgl"]',
+        )!;
+        hidden = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        fake.setLost(true);
+        current.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+        await Promise.resolve();
+        fake.setLost(false);
+        hidden = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+        vi.advanceTimersByTime(RECOVERY_COOLDOWN_MS);
+        rafQueue.shift()?.(performance.now());
+      };
+      // Step 3 elapsed BACKGROUND_WEBGL_RELEASE_MS (60s), resetting the 60s recovery window.
+      // 3 consecutive hidden losses consume the budget; the 4th falls back to styled CSS.
+      await triggerHiddenLossAndRecover();
+      await triggerHiddenLossAndRecover();
+      await triggerHiddenLossAndRecover();
+      expect(glAcquisitions).toBe(9);
+      await triggerHiddenLossAndRecover();
+      expect(glAcquisitions).toBe(9);
+      const cssFallback = document.querySelector<HTMLDivElement>('div[data-fs-renderer="css"]');
+      expect(cssFallback).not.toBeNull();
+      expect(cssFallback?.style.background).not.toBe('');
+
+      // 5. Disposing during a pending stage-2 recoveryRaf cancels rAF with zero late allocations.
+      controller.sync(
+        {
+          ...DEFAULT_THEME_EFFECTS,
+          backdrop: 'custom-shader',
+          customShader: { fragment: 'void main() { gl_FragColor = vec4(u_bg, 1.0); }' },
+          paused: false,
+        },
+        DARK_PALETTE,
+        'dark',
+      );
+      expect(glAcquisitions).toBe(10);
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(BACKGROUND_WEBGL_RELEASE_MS);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS);
+      expect(rafQueue.length).toBe(1);
+      controller.dispose();
+      expect(rafQueue.length).toBe(0);
+      vi.advanceTimersByTime(WAKE_RECOVERY_SETTLE_MS + 100);
+      rafQueue.splice(0).forEach((cb) => cb(performance.now()));
+      expect(glAcquisitions).toBe(10);
+      expect(document.querySelector('canvas')).toBeNull();
     } finally {
       controller.dispose();
       hiddenSpy.mockRestore();
