@@ -31,6 +31,114 @@ import { DEFAULT_MAX_TALLY_IDS, normalizeScopeHideReason, ScopeLedger } from './
 const EMPTY_MATCHES: readonly Filter[] = [];
 const EMPTY_FIELDS: FilterFields = { get: () => null };
 const log = createLogger('item-filters');
+const DEFAULT_GUARD_MAX_BURST_HIDDEN = 30;
+const DEFAULT_GUARD_WINDOW_MS = 8000;
+const DEFAULT_GUARD_MIN_VISIBLE = 3;
+const SCROLL_INTENT_KEYS: ReadonlySet<string> = new Set([
+  'ArrowDown',
+  'PageDown',
+  ' ',
+  'End',
+  'j',
+  'J',
+]);
+
+export interface RunawayFilterGuardConfig {
+  /**
+   * Maximum newly hidden items within `windowMs` without user scroll input or at least
+   * `minVisibleItems` surviving visible items before auto-pausing to stop virtualized /
+   * infinite-scroll pagination fetch storms (default `30`).
+   */
+  readonly maxBurstHidden?: number;
+  /** Rolling burst window in ms (default `8000`). */
+  readonly windowMs?: number;
+  /** Minimum surviving visible items in the burst that confirm the feed fills the viewport (default `3`). */
+  readonly minVisibleItems?: number;
+  /** Document whose window resets the burst on passive user scroll input (defaults to `globalThis.document`). */
+  readonly doc?: Document;
+}
+
+interface RunawayGuard {
+  readonly attach: (subScope: Scope) => void;
+  readonly reset: () => void;
+  readonly record: (
+    itemId: string | null,
+    hidden: boolean,
+    wasHidden: boolean,
+    prevId: string | null,
+  ) => void;
+}
+
+function createRunawayGuard(config: RunawayFilterGuardConfig, onTrip: () => void): RunawayGuard {
+  const maxBurst = Math.max(1, config.maxBurstHidden ?? DEFAULT_GUARD_MAX_BURST_HIDDEN);
+  const windowMs = Math.max(1000, config.windowMs ?? DEFAULT_GUARD_WINDOW_MS);
+  const minVisible = Math.max(1, config.minVisibleItems ?? DEFAULT_GUARD_MIN_VISIBLE);
+  const burstIds = new Set<string>();
+  let burstHidden = 0;
+  let burstVisible = 0;
+  let burstStartMs = 0;
+
+  const reset = (): void => {
+    burstHidden = 0;
+    burstVisible = 0;
+    burstStartMs = 0;
+    burstIds.clear();
+  };
+
+  return {
+    reset,
+    attach(subScope) {
+      reset();
+      const guardDoc = config.doc ?? globalThis.document;
+      const guardView = guardDoc?.defaultView ?? globalThis;
+      const onKeyScrollIntent = (event: KeyboardEvent): void => {
+        if (SCROLL_INTENT_KEYS.has(event.key)) {
+          reset();
+        }
+      };
+      guardView.addEventListener('wheel', reset, { passive: true });
+      guardView.addEventListener('touchmove', reset, { passive: true });
+      guardView.addEventListener('keydown', onKeyScrollIntent, { passive: true });
+      subScope.add(() => {
+        guardView.removeEventListener('wheel', reset);
+        guardView.removeEventListener('touchmove', reset);
+        guardView.removeEventListener('keydown', onKeyScrollIntent);
+        reset();
+      });
+    },
+    record(itemId, hidden, wasHidden, prevId) {
+      if (itemId !== null && burstIds.has(itemId)) {
+        return;
+      }
+      const now = Date.now();
+      if (burstStartMs === 0 || now - burstStartMs > windowMs) {
+        reset();
+        burstStartMs = now;
+      }
+      if (hidden) {
+        if (wasHidden && (itemId === null || prevId === itemId)) {
+          return;
+        }
+        if (itemId !== null) {
+          burstIds.add(itemId);
+        }
+        burstHidden++;
+        if (burstHidden >= maxBurst) {
+          reset();
+          onTrip();
+        }
+        return;
+      }
+      if (itemId !== null) {
+        burstIds.add(itemId);
+      }
+      burstVisible++;
+      if (burstVisible >= minVisible) {
+        reset();
+      }
+    },
+  };
+}
 
 export interface FilterableItem {
   readonly element: HTMLElement;
@@ -131,6 +239,12 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
    * means the item left the view.
    */
   readonly persistAcrossUnmount?: boolean;
+  /**
+   * Optional circuit breaker for virtualized / infinite-scroll feeds: auto-pauses filtering
+   * if too many consecutive newly arrived items are hidden without user scroll input or
+   * surviving visible content, preventing host infinite-scroll fetch storms & 429 rate limits.
+   */
+  readonly runawayGuard?: RunawayFilterGuardConfig;
 }
 
 /**
@@ -240,8 +354,10 @@ export interface ItemFilterController {
   readonly onFlush: (listener: () => void) => () => void;
   /** True when at least one built-in rule or runnable custom filter is active. */
   readonly hasActiveRules: () => boolean;
-  /** True when filtering is currently paused via `setPaused(true)`. */
+  /** True when filtering is currently paused via `setPaused(true)` or auto-paused by `runawayGuard`. */
   readonly isPaused: () => boolean;
+  /** True when the active pause was triggered automatically by `runawayGuard`. */
+  readonly isGuardTripped: () => boolean;
   /** Updates controller pause state, fires `onPauseChange`, syncs filtering, and flushes UI. */
   readonly setPaused: (paused: boolean) => void;
   readonly togglePaused: () => void;
@@ -283,6 +399,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   skipPermalink = true,
   maxTallyIds = DEFAULT_MAX_TALLY_IDS,
   persistAcrossUnmount = true,
+  runawayGuard,
 }: ItemFilterControllerConfig<Item, BuiltIn>): ItemFilterController {
   const customSaved = useCustomFilters ? savedFilters(data) : undefined;
   const hitTracker = getFilterHitTracker(data);
@@ -298,7 +415,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   let customFilters: readonly Filter[] = customSaved ? customSaved.get().filter(isRunnable) : [];
   let customUsesSignalFields = filtersUseContentSignals(customFilters);
   let paused = false;
+  let guardTripped = false;
   let activeScope: Scope | undefined;
+  const guard = runawayGuard
+    ? createRunawayGuard(runawayGuard, () => {
+        guardTripped = true;
+        setPaused(true);
+      })
+    : undefined;
   let reevaluateActive: (() => void) | undefined;
   let lastBadge = -1;
   let lastShieldCount = -1;
@@ -407,6 +531,8 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         );
       }
 
+      guard?.attach(subScope);
+
       subScope.add(() => {
         if (activeScope === subScope) {
           activeScope = undefined;
@@ -422,13 +548,15 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         }
       });
 
-      const clearApplied = (element: HTMLElement): void => {
+      const clearApplied = (element: HTMLElement): boolean => {
         const prev = applied.get(element);
         if (!prev) {
-          return;
+          return false;
         }
+        const wasHidden = prev.hidden;
         prev.dispose();
         applied.delete(element);
+        return wasHidden;
       };
 
       const markChecked = (element: HTMLElement): void => {
@@ -437,11 +565,17 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         }
       };
 
-      const evaluateOne = (item: Item, ephemeral = false): void => {
+      const evaluateOne = (
+        item: Item,
+        ephemeral = false,
+        trackGuard = false,
+        prevId: string | null = null,
+      ): void => {
         // Dispose prior DOM mutations (such as `replace` text redactions) before
         // re-evaluating rules so text-matching filters stay idempotent.
-        clearApplied(item.element);
-        const tallyId = ephemeral || !persistAcrossUnmount ? null : item.id;
+        const wasHidden = clearApplied(item.element);
+        const itemId = item.id ?? null;
+        const tallyId = ephemeral || !persistAcrossUnmount ? null : itemId;
 
         // Never hide the focal item on a single-item permalink route.
         if (skipPermalink && item.permalink === true) {
@@ -533,6 +667,10 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (next) {
           applied.set(item.element, next);
         }
+
+        if (trackGuard && guard && !ephemeral && !initializing && !paused && settled) {
+          guard.record(itemId, hidden, wasHidden, prevId);
+        }
       };
 
       const forgetOne = (item: Item): void => {
@@ -561,10 +699,13 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (!ensureStillActive()) {
           return;
         }
+        const prevId = tracked.get(item.element)?.id ?? null;
         ephemeralElements.delete(item.element);
         tracked.set(item.element, item);
-        evaluateOne(item, false);
-        scheduleFlush();
+        evaluateOne(item, false, true, prevId);
+        if (!subScope.disposed) {
+          scheduleFlush();
+        }
       };
 
       const onUpdateItem = (item: Item): void => {
@@ -572,6 +713,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           return;
         }
         const prev = tracked.get(item.element);
+        const prevId = prev?.id ?? null;
         // Pre-reset nodes awaiting SPA unmount stay ephemeral across late in-flight updates
         // unless recycled in-place to a brand-new item ID.
         let ephemeral = ephemeralElements.has(item.element);
@@ -580,8 +722,10 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           ephemeral = false;
         }
         tracked.set(item.element, item);
-        evaluateOne(item, ephemeral);
-        scheduleFlush();
+        evaluateOne(item, ephemeral, true, prevId);
+        if (!subScope.disposed) {
+          scheduleFlush();
+        }
       };
 
       subScope.add(source.onAdd(onAddItem));
@@ -605,6 +749,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
             // so SPA unmounts occurring a frame later never contaminate the new page's tally.
             ledger.clearItems();
             ephemeralElements.clear();
+            guard?.reset();
             for (const item of tracked.values()) {
               if (item.element.isConnected) {
                 ephemeralElements.add(item.element);
@@ -623,6 +768,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         // configuration, so reset the tally and re-evaluate all mounted items freshly.
         ledger.clearItems();
         ephemeralElements.clear();
+        guard?.reset();
         for (const item of tracked.values()) {
           evaluateOne(item, false);
         }
@@ -667,6 +813,10 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       return;
     }
     paused = nextPaused;
+    if (!paused) {
+      guardTripped = false;
+      guard?.reset();
+    }
     if (paused && onRouteChange && !stopRouteWatch) {
       stopRouteWatch = onRouteChange(() => {
         if (!paused) {
@@ -712,6 +862,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     onFlush: (listener) => flushListeners.add(listener),
     hasActiveRules,
     isPaused: () => paused,
+    isGuardTripped: () => paused && guardTripped,
     setPaused,
     togglePaused: () => setPaused(!paused),
     setAuxCount,

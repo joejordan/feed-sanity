@@ -78,6 +78,7 @@ export default defineTruthSocialFeature({
       hideMode: 'collapse',
       pierceShadow: false,
       onRouteChange: routeChange,
+      runawayGuard: { doc: page.doc },
       shieldScope: {
         scopeId: 'replies',
         isShieldReason: (reason) => reason !== 'custom',

@@ -328,6 +328,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           itemSelector: config.itemSelector,
           maxMs: 300,
         },
+        runawayGuard: { doc: page.doc },
       });
 
       const patchFeedShields = shieldBinding
@@ -367,7 +368,9 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
                 (controller.isPaused() || controller.ledger.totalCount > 0)
               );
             },
-            canSchedule: () => showDock,
+            canSchedule: () =>
+              showDock &&
+              (dockConfig.shouldShowOnRoute ? dockConfig.shouldShowOnRoute(page) : true),
             getExtraState: () => ({
               ...(shieldsConfig ? { shields: currentShieldState() } : {}),
               extraToggles: toggles.dockItems(),

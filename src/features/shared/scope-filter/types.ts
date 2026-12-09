@@ -20,6 +20,8 @@ export interface ScopeFilterInstrumentState {
   readonly extraAdCount?: number;
   readonly hasHideRule: boolean;
   readonly revealAllActive: boolean;
+  /** True when `revealAllActive` was tripped automatically by `runawayGuard` to stop fetch loops. */
+  readonly guardTripped?: boolean;
   readonly matchPrimary?: boolean;
   readonly shields?: ContentShieldState;
   readonly extraToggles?: readonly ScopeExtraToggleItem[];
@@ -94,5 +96,6 @@ export type ScopeFilterHostController = Pick<
   ItemFilterController,
   'ledger' | 'hasActiveRules' | 'isPaused' | 'setPaused' | 'togglePaused'
 > & {
+  readonly isGuardTripped?: ItemFilterController['isGuardTripped'];
   readonly onFlush?: ItemFilterController['onFlush'];
 };

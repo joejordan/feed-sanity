@@ -618,6 +618,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       onFlush: () => () => undefined,
       hasActiveRules: () => false,
       isPaused: () => paused,
+      isGuardTripped: () => false,
       setPaused,
       togglePaused: () => setPaused(!paused),
       setAuxCount: () => undefined,
@@ -1088,5 +1089,99 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
       globalThis.requestAnimationFrame = origRaf;
     }
+  });
+
+  it('renders the auto-paused Guard badge and rate-limit notice when guardTripped is active', () => {
+    const inst = mountScopeFilterInstrument(
+      document,
+      {
+        mode: 'floating',
+        tagPrefix: 'guard-ui',
+        popoverId: 'fs-guard-ui-popover',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        scopeTitle: 'Feed',
+      },
+      { toggleReveal: () => undefined },
+    );
+    expect(inst).not.toBeNull();
+    try {
+      inst!.update({
+        hasHideRule: true,
+        revealAllActive: true,
+        guardTripped: true,
+      });
+      const trigger = inst!.dock.querySelector<HTMLButtonElement>(
+        `[${OWN_ATTR}="guard-ui-dock-trigger"]`,
+      )!;
+      expect(trigger.textContent).toContain('Paused');
+      expect(trigger.textContent).toContain('Guard');
+      expect(trigger.title).toContain('rate-limiting');
+
+      trigger.click();
+      const popover = document.querySelector<HTMLDivElement>('#fs-guard-ui-popover')!;
+      const note = popover.querySelector<HTMLParagraphElement>('.fs-rf-popover-note--paused')!;
+      expect(note.hidden).toBe(false);
+      expect(note.getAttribute('data-guard')).toBe('true');
+      expect(note.textContent).toContain('Auto-paused to prevent rate-limiting');
+
+      // Manual pause switches back to regular paused copy without `data-guard`.
+      inst!.update({
+        hasHideRule: true,
+        revealAllActive: true,
+        guardTripped: false,
+      });
+      expect(trigger.textContent).toContain('All');
+      expect(note.hasAttribute('data-guard')).toBe(false);
+      expect(note.textContent).toContain('Paused — showing all posts');
+    } finally {
+      inst!.dispose();
+    }
+  });
+
+  it('createScopeFilterHost preserves runawayGuard auto-pause when the dock is suppressed on a route', () => {
+    const scope = new Scope();
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    let paused = true;
+    let guardTripped = true;
+    const setPaused = vi.fn((next: boolean) => {
+      paused = next;
+      if (!next) {
+        guardTripped = false;
+      }
+    });
+    const host = createScopeFilterHost({
+      doc: document,
+      scope,
+      controller: {
+        ledger,
+        hasActiveRules: () => true,
+        isPaused: () => paused,
+        isGuardTripped: () => paused && guardTripped,
+        setPaused,
+        togglePaused: () => setPaused(!paused),
+      },
+      config: {
+        mode: 'floating',
+        tagPrefix: 'guard-suppressed',
+        popoverId: 'fs-guard-suppressed-popover',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        scopeTitle: 'Feed',
+      },
+      shouldMount: () => false,
+    });
+
+    // Guard-tripped pause must NOT be cancelled when `shouldMount()` is false (e.g. Watch sidebar or dock disabled).
+    host.flush();
+    expect(setPaused).not.toHaveBeenCalled();
+    expect(paused).toBe(true);
+
+    // Manual pause (`guardTripped = false`) still auto-resumes when the dock unmounts.
+    guardTripped = false;
+    host.flush();
+    expect(setPaused).toHaveBeenCalledWith(false);
+    expect(paused).toBe(false);
+    scope.dispose();
   });
 });

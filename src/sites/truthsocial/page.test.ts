@@ -77,6 +77,7 @@ describe('truthsocial/page', () => {
     expect(truthSocialPageType({ pathname: '/groups/discover', search: '' })).toBe(
       'groups-discover',
     );
+    expect(truthSocialPageType({ pathname: '/groups', search: '' })).toBe('groups-discover');
     expect(truthSocialPageType({ pathname: '/group/woodworking', search: '' })).toBe('group');
     expect(truthSocialPageType({ pathname: '/feeds', search: '' })).toBe('feeds');
     expect(truthSocialPageType({ pathname: '/bookmarks', search: '' })).toBe('bookmarks');

@@ -42,6 +42,26 @@ import {
 import { filterStatusSource } from '../statuses';
 
 const AD_HIDE_STYLE_ID = 'feed_sanity_ts_hide_ads';
+const TS_HOME_TAB_SELECTOR = 'main [role="tablist"] [role="tab"]';
+
+/**
+ * True only when browsing main feeds (`Home` / `Discover`) where cross-posted
+ * group posts are unwanted — never inside `/groups`, `/groups/discover`,
+ * `/group/<slug>`, profiles, bookmarks, or the Home "Groups" tab.
+ */
+function shouldHideGroupPostsOnCurrentFeed(doc: Document): boolean {
+  const kind = truthSocialPageType();
+  if (kind !== 'home' && kind !== 'discover') {
+    return false;
+  }
+  if (kind === 'home') {
+    const activeTab = doc.querySelector(`${TS_HOME_TAB_SELECTOR}[aria-selected="true"]`);
+    if (activeTab?.textContent?.trim().toLowerCase() === 'groups') {
+      return false;
+    }
+  }
+  return true;
+}
 // Collapse Virtuoso ad wrappers to 1 px instead of `display: none` so
 // `react-virtuoso` never logs "Zero-sized element, this should not happen".
 const AD_HIDE_CSS = [
@@ -92,7 +112,8 @@ const TS_FEED_TOGGLES: readonly QuickToggleSpec<TruthSocialStatus>[] = [
     description: 'Hide posts cross-posted from Groups while browsing Home or Discover.',
     keywords: ['group', 'groups', 'community'],
     reason: 'group',
-    matches: (status) => status.isGroup && truthSocialPageType() !== 'group',
+    matches: (status) =>
+      status.isGroup && shouldHideGroupPostsOnCurrentFeed(status.element.ownerDocument ?? document),
   },
 ];
 
@@ -127,6 +148,7 @@ export default defineTruthSocialFeature({
 
     const syncAll = (): void => {
       syncAdSlots();
+      syncHomeGroupTabWatch();
       controller.sync();
       dockHost.flush();
     };
@@ -231,6 +253,41 @@ export default defineTruthSocialFeature({
       }
     };
 
+    let groupTabScope: Scope | undefined;
+    const syncHomeGroupTabWatch = (): void => {
+      const wantWatch = toggles.isEnabled('ts_hide_group_posts');
+      if (wantWatch && !groupTabScope && !scope.disposed) {
+        groupTabScope = scope.child();
+        let lastAllowHide = shouldHideGroupPostsOnCurrentFeed(page.doc);
+        const onTabStateChange = (): void => {
+          const nextAllowHide = shouldHideGroupPostsOnCurrentFeed(page.doc);
+          if (nextAllowHide === lastAllowHide) {
+            return;
+          }
+          lastAllowHide = nextAllowHide;
+          if (truthSocialPageType() === 'home') {
+            controller.sync();
+            dockHost.flush();
+          }
+        };
+        groupTabScope.add(
+          page.watch(
+            TS_HOME_TAB_SELECTOR,
+            { added: onTabStateChange, changed: onTabStateChange },
+            { attributes: ['aria-selected'] },
+          ),
+        );
+        groupTabScope.add(
+          routeChange(() => {
+            lastAllowHide = shouldHideGroupPostsOnCurrentFeed(page.doc);
+          }),
+        );
+      } else if (!wantWatch && groupTabScope) {
+        groupTabScope.dispose();
+        groupTabScope = undefined;
+      }
+    };
+
     const controller = createItemFilterController<TruthSocialStatus, ScopeHideReason | null>({
       source: filterStatusSource(page.statuses, (status) => !status.isReply),
       data,
@@ -241,6 +298,7 @@ export default defineTruthSocialFeature({
       pierceShadow: false,
       onRouteChange: routeChange,
       onPauseChange: () => syncAdSlots(),
+      runawayGuard: { doc: page.doc },
       shieldScope: {
         scopeId: 'posts',
         isShieldReason: (reason) => isContentShieldReason(reason, true),

@@ -344,6 +344,9 @@ html[style*="color-scheme: dark"] .fs-rf-popover {
   border: 1px solid var(--fs-rf-accent);
   color: var(--fs-rf-text);
 }
+.fs-rf-popover-note--paused[data-guard="true"] {
+  border-color: #d97706;
+}
 .fs-rf-popover-section {
   margin-bottom: 10px;
   padding-bottom: 10px;

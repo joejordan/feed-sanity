@@ -77,7 +77,7 @@ const PATH_PREFIX_PAGES: readonly (readonly [prefix: string, page: TruthSocialPa
   ['/alerts', 'alerts'],
   ['/ai-search', 'ai-search'],
   ['/chats', 'chats'],
-  ['/groups/discover', 'groups-discover'],
+  ['/groups', 'groups-discover'],
   ['/feeds', 'feeds'],
   ['/bookmarks', 'bookmarks'],
   ['/settings/boosts', 'boosts'],

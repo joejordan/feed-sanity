@@ -87,6 +87,7 @@ export default defineXFeature({
       skipPermalink: true,
       isActive: isOnStatusRoute,
       onRouteChange: page.onUrlChange,
+      runawayGuard: { doc: page.doc },
       shieldScope: {
         scopeId: 'replies',
         isShieldReason: (reason) => isContentShieldReason(reason, true),

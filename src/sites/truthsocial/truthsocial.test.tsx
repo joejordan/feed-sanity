@@ -2344,4 +2344,117 @@ describe('truthSocialSite adapter', () => {
       vi.useRealTimers();
     }
   });
+
+  it('exempts /groups/discover, /groups, and the Home Groups tab from ts_hide_group_posts and auto-pauses runaway hidden bursts', async () => {
+    const main = document.createElement('main');
+    const tablist = document.createElement('div');
+    tablist.setAttribute('role', 'tablist');
+    const followingTab = document.createElement('button');
+    followingTab.setAttribute('role', 'tab');
+    followingTab.setAttribute('aria-selected', 'true');
+    followingTab.textContent = 'Following';
+    const groupsTab = document.createElement('button');
+    groupsTab.setAttribute('role', 'tab');
+    groupsTab.setAttribute('aria-selected', 'false');
+    groupsTab.textContent = 'Groups';
+    tablist.append(followingTab, groupsTab);
+
+    const list = document.createElement('div');
+    list.dataset.testid = 'virtuoso-item-list';
+    main.append(tablist, list);
+    document.body.append(main);
+
+    const groupPost = buildStatusItem({
+      index: 0,
+      id: '95001',
+      author: 'group_member',
+      bodyHtml: 'Woodworking tips from the group',
+      isGroup: true,
+    });
+    const discoverSentinel = buildStatusItem({
+      index: 1,
+      id: '95000',
+      author: 'spammer',
+      bodyHtml: 'Early spam-burst sentinel on groups discover',
+    });
+    list.append(groupPost, discoverSentinel);
+
+    // 1. On `/groups/discover`, filtering runs (hiding the keyword sentinel) while `ts_hide_group_posts`
+    //    must NEVER hide group posts.
+    history.replaceState({}, '', '/groups/discover');
+    const session = await bootTruthSocial({
+      'v2/truthsocial/test/options': {
+        ts_hide_group_posts: true,
+        ts_keywords: 'spam-burst',
+        ts_posts_show_filter_dock: true,
+      },
+    });
+    cleanups.push(session.dispose);
+
+    await vi.waitFor(() => {
+      expect(discoverSentinel.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    });
+    expect(groupPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // 2. Navigating to Home (`/`) with Following tab hides cross-posted group posts.
+    history.pushState({}, '', '/');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(groupPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    });
+
+    // 3. Switching to the Home "Groups" tab re-evaluates existing posts AND exempts newly appended
+    //    group posts (proved non-vacuously via a co-appended keyword sentinel).
+    followingTab.setAttribute('aria-selected', 'false');
+    groupsTab.setAttribute('aria-selected', 'true');
+    const homeGroupTabPost = buildStatusItem({
+      index: 2,
+      id: '95002',
+      author: 'group_member_2',
+      bodyHtml: 'Another group discussion',
+      isGroup: true,
+    });
+    const groupsTabSentinel = buildStatusItem({
+      index: 3,
+      id: '95003',
+      author: 'spammer_2',
+      bodyHtml: 'Active spam-burst sentinel on Groups tab',
+    });
+    list.append(homeGroupTabPost, groupsTabSentinel);
+    await vi.waitFor(() => {
+      expect(groupsTabSentinel.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+      expect(groupPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    });
+    expect(homeGroupTabPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // Switching back to Following tab re-hides group posts immediately.
+    groupsTab.setAttribute('aria-selected', 'false');
+    followingTab.setAttribute('aria-selected', 'true');
+    await vi.waitFor(() => {
+      expect(groupPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+      expect(homeGroupTabPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    });
+
+    // 4. Streaming 30+ consecutive hidden posts with 0 surviving visible posts trips the runaway guard
+    //    and auto-pauses filtering (surfacing `Paused · Guard` on the floating dock) to prevent 429s.
+    for (let i = 0; i < 32; i++) {
+      list.append(
+        buildStatusItem({
+          index: 10 + i,
+          id: `960${i}`,
+          author: `bot_${i}`,
+          bodyHtml: `Auto paginated spam-burst post ${i}`,
+        }),
+      );
+    }
+
+    await vi.waitFor(() => {
+      const dock = document.querySelector<HTMLDivElement>('[data-feed-sanity="ts-feed-dock"]');
+      expect(dock).not.toBeNull();
+      expect(dock!.textContent).toContain('Paused');
+      expect(dock!.textContent).toContain('Guard');
+    });
+    // Revealed immediately so Virtuoso regains full list height and stops firing `endReached`.
+    expect(groupPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+  });
 });

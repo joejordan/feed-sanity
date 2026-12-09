@@ -787,4 +787,107 @@ describe('Phase 1 shared filtering primitives', () => {
     scope.dispose();
     data.dispose();
   });
+
+  it('runawayGuard auto-pauses consecutive hidden bursts without user scroll, resets on visible items or scroll intent, and clears on resume', () => {
+    interface GuardItem {
+      readonly element: HTMLElement;
+      readonly id: string;
+      readonly hide: boolean;
+    }
+    const base = createFakeItemSource<GuardItem>();
+    const scope = new Scope();
+    const store = inMemoryStore();
+    const data = new SavedData(store, 'test');
+
+    const controller = createItemFilterController<GuardItem, 'keyword' | null>({
+      source: base.source,
+      data,
+      scope,
+      badge: () => undefined,
+      itemNoun: 'post',
+      useCustomFilters: false,
+      hasBuiltInRules: () => true,
+      shouldBuiltInHide: (item) => (item.hide ? 'keyword' : null),
+      runawayGuard: {
+        maxBurstHidden: 5,
+        minVisibleItems: 2,
+        windowMs: 8000,
+        doc: document,
+      },
+    });
+    controller.sync();
+
+    const makeItem = (id: string, hide: boolean): GuardItem => {
+      const el = document.createElement('article');
+      document.body.append(el);
+      return { element: el, id, hide };
+    };
+
+    try {
+      // 1. 4 hidden + 2 visible resets the burst (feed is populating normally).
+      const batch1 = [
+        makeItem('a1', true),
+        makeItem('a2', true),
+        makeItem('a3', true),
+        makeItem('a4', true),
+        makeItem('a5', false),
+        makeItem('a6', false),
+      ];
+      for (const item of batch1) {
+        base.emitAdd(item);
+      }
+      expect(controller.isPaused()).toBe(false);
+      expect(controller.isGuardTripped()).toBe(false);
+
+      // 2. 4 hidden -> user wheels -> 4 more hidden does NOT trip (user is actively scrolling).
+      for (let i = 1; i <= 4; i++) {
+        base.emitAdd(makeItem(`b${i}`, true));
+      }
+      globalThis.dispatchEvent(new Event('wheel'));
+      for (let i = 5; i <= 8; i++) {
+        base.emitAdd(makeItem(`b${i}`, true));
+      }
+      expect(controller.isPaused()).toBe(false);
+      expect(controller.isGuardTripped()).toBe(false);
+
+      // 3. One more newly hidden item completes the burst of 5 (`b5..b8` + `c-trip`) and trips immediately.
+      const lastHidden = makeItem('c-trip', true);
+      base.emitAdd(lastHidden);
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(true);
+      // Auto-pause immediately reveals all hidden items so virtualized lists restore height.
+      expect(lastHidden.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+      // 4. Resuming clears `isGuardTripped` and restores filtering; manual pause does NOT set `isGuardTripped`.
+      controller.setPaused(false);
+      expect(controller.isPaused()).toBe(false);
+      expect(controller.isGuardTripped()).toBe(false);
+
+      controller.setPaused(true);
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(false);
+      controller.setPaused(false);
+
+      // 5. Same-ID re-evaluation (6 updates > maxBurstHidden=5) never double-counts, while recycling
+      //    the same DOM node to 5 distinct hidden IDs trips strictly on the 5th unique ID.
+      const recycledEl = document.createElement('article');
+      document.body.append(recycledEl);
+      base.emitAdd({ element: recycledEl, id: 'r1', hide: true });
+      for (let repeat = 0; repeat < 6; repeat++) {
+        base.emitUpdate({ element: recycledEl, id: 'r1', hide: true });
+      }
+      expect(controller.isPaused()).toBe(false);
+      for (let i = 2; i <= 4; i++) {
+        base.emitUpdate({ element: recycledEl, id: `r${i}`, hide: true });
+      }
+      expect(controller.isPaused()).toBe(false);
+      base.emitUpdate({ element: recycledEl, id: 'r5', hide: true });
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(true);
+    } finally {
+      scope.dispose();
+      data.dispose();
+      document.body.replaceChildren();
+    }
+  });
 });

@@ -359,11 +359,14 @@ export function mountScopeFilterInstrument(
     popHead.append(popRevealBtn);
   }
 
-  const popPausedNote = doc.createElement('p');
-  popPausedNote.className = 'fs-rf-popover-note fs-rf-popover-note--paused';
-  popPausedNote.textContent = patchShields
+  const manualPausedNoteText = patchShields
     ? `Paused — showing all ${nounPlural}. Pick a preset or toggle any shield to resume.`
     : `Paused — showing all ${nounPlural}. Toggle any filter or click Resume.`;
+  const guardPausedNoteText = `Auto-paused to prevent rate-limiting — too many consecutive ${nounPlural} matched your filters with none left visible. Adjust filters below or click Resume.`;
+
+  const popPausedNote = doc.createElement('p');
+  popPausedNote.className = 'fs-rf-popover-note fs-rf-popover-note--paused';
+  popPausedNote.textContent = manualPausedNoteText;
   popPausedNote.hidden = true;
 
   const popMatchNote = doc.createElement('p');
@@ -562,6 +565,11 @@ export function mountScopeFilterInstrument(
     syncRevealButton(popRevealBtn, !state.revealAllActive && total === 0, state.revealAllActive);
 
     popPausedNote.hidden = !state.revealAllActive;
+    if (state.revealAllActive) {
+      const isGuard = state.guardTripped === true;
+      setTextIfChanged(popPausedNote, isGuard ? guardPausedNoteText : manualPausedNoteText);
+      setPresenceAttr(popPausedNote, 'data-guard', isGuard);
+    }
     popMatchNote.hidden = !state.matchPrimary;
     syncExtraToggles(state.extraToggles);
     setPresenceAttr(extraTogglesRows, 'data-paused', state.revealAllActive);
@@ -902,7 +910,14 @@ export function mountScopeFilterInstrument(
     let badgeMuted: boolean;
     let tooltipText: string;
 
-    if (state.revealAllActive) {
+    if (state.revealAllActive && state.guardTripped) {
+      leadText = 'Paused';
+      badgeText = 'Guard';
+      badgeMuted = false;
+      latestPopTitle = `${scopeTitle} filters auto-paused`;
+      latestPopSub = 'Stopped rapid re-fetching';
+      tooltipText = `${scopeTitle} filters auto-paused to prevent rate-limiting — click to adjust or resume`;
+    } else if (state.revealAllActive) {
       leadText = 'Paused';
       badgeText = 'All';
       badgeMuted = true;

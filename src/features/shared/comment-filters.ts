@@ -111,6 +111,7 @@ export function createCommentFiltersFeature<
         pierceShadow: config.pierceShadow,
         isActive: config.isOnRoute,
         onRouteChange: page.onUrlChange,
+        runawayGuard: { doc: page.doc },
         shieldScope: {
           scopeId: 'comments',
           isShieldReason: (reason) => reason !== 'custom',

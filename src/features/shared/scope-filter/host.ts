@@ -83,6 +83,7 @@ export function createScopeFilterHost(opts: {
   let flushQueued = false;
   let lastRenderedVersion = -1;
   let lastRenderedPaused = false;
+  let lastRenderedGuard = false;
   let lastRenderedActive = false;
 
   const isConnected = (): boolean => Boolean(instrument?.root.isConnected);
@@ -109,7 +110,8 @@ export function createScopeFilterHost(opts: {
     }
     if (!opts.shouldMount()) {
       remove();
-      if (opts.controller.isPaused()) {
+      // Preserve automatic `runawayGuard` pauses even when the dock is suppressed on this route.
+      if (opts.controller.isPaused() && !opts.controller.isGuardTripped?.()) {
         opts.controller.setPaused(false);
       }
       return;
@@ -123,14 +125,17 @@ export function createScopeFilterHost(opts: {
       return;
     }
     const paused = opts.controller.isPaused();
+    const guardTripped = opts.controller.isGuardTripped?.() === true;
     const active = opts.controller.hasActiveRules();
     lastRenderedVersion = opts.controller.ledger.version;
     lastRenderedPaused = paused;
+    lastRenderedGuard = guardTripped;
     lastRenderedActive = active;
     instrument.update({
       ledger: opts.controller.ledger,
       hasHideRule: active,
       revealAllActive: paused,
+      guardTripped,
       ...opts.getExtraState?.(),
     });
   };
@@ -154,6 +159,7 @@ export function createScopeFilterHost(opts: {
     if (
       opts.controller.ledger.version !== lastRenderedVersion ||
       opts.controller.isPaused() !== lastRenderedPaused ||
+      (opts.controller.isGuardTripped?.() === true) !== lastRenderedGuard ||
       opts.controller.hasActiveRules() !== lastRenderedActive ||
       (opts.controller.ledger.totalCount > 0 && !isConnected())
     ) {
