@@ -64,8 +64,8 @@ const REPLY_FILTER_OPTIONS: Record<string, OptionSpec> = {
     group: 'Thread Reading Aids',
     title: 'Show inline thread filter bar',
     description:
-      'Display a compact bar above post replies showing how many replies were filtered with one-click Reveal all and quick shield toggles.',
-    keywords: ['bar', 'banner', 'reveal', 'toggle', 'replies', 'toolbar'],
+      'Display a unified reply filter bar above post replies that morphs into a compact lower-right dock on scroll with presets, live counts, and shield controls.',
+    keywords: ['bar', 'banner', 'reveal', 'toggle', 'replies', 'toolbar', 'dock'],
     default: true,
   },
 };
@@ -159,11 +159,11 @@ export default defineTruthSocialFeature({
 
     /** Updates reply shields from the top bar or floating dock, detaching cleanly from `matchPosts` if needed. */
     const updateReplyShieldsFromBar = (
-      patch: (current: ContentShieldState, wasRevealed: boolean) => ContentShieldState,
+      patch: (current: ContentShieldState) => ContentShieldState,
     ): void => {
       const wasRevealed = revealAllActive;
       const cur = effectiveShields();
-      const next = patch(cur, wasRevealed);
+      const next = patch(cur);
       if (!wasRevealed && sameContentShieldState(cur, next)) {
         return;
       }

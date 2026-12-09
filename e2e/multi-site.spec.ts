@@ -1649,10 +1649,12 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
 
       const replyBar = page.locator('[data-feed-sanity="ts-reply-bar"]');
       await expect(replyBar).toBeVisible();
-      await expect(replyBar).toContainText('Filtered 3 replies');
+      await expect(replyBar.locator('[data-feed-sanity="ts-reply-bar-badge"]')).toHaveText('3');
+      await expect(replyBar).toContainText('short');
+      await expect(replyBar).not.toContainText('other');
 
       // Scrolling down past the permanent top bar morphs it into the lower-right floating
-      // filter dock with the accurate count and interactive settings popover; scrolling back
+      // filter dock with the accurate count and shared settings popover; scrolling back
       // up hides the dock cleanly.
       const replyDock = page.locator('[data-feed-sanity="ts-reply-dock"]');
       await expect(replyDock).toBeHidden();
@@ -1664,12 +1666,13 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       const replyPopover = page.locator('[data-feed-sanity="ts-reply-popover"]');
       await expect(replyPopover).toBeVisible();
       await expect(replyPopover).toContainText('Filtered 3 replies');
+      await expect(replyPopover).toContainText('Anti-Spam');
 
       await page.evaluate(() => window.scrollTo(0, 0));
       await expect(replyDock).toBeHidden();
 
-      // Reveal all restores hidden replies cleanly.
-      await replyBar.getByRole('button', { name: 'Reveal all' }).click();
+      // Show all restores hidden replies cleanly.
+      await replyBar.getByRole('button', { name: 'Show all' }).click();
       await expect
         .poll(() =>
           page.evaluate(

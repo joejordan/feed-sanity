@@ -1,30 +1,100 @@
-// Truth Social inline thread filter bar + floating lower-right filter dock &
-// settings popover with whimsical FLIP morph animations between the top of the
-// post and the bottom-right corner on scroll.
+// Unified Truth Social reply filter instrument:
+// - Expanded inline toolbar above the reply list (`.fs-ts-reply-bar`)
+// - Compact floating lower-right pill on scroll (`.fs-ts-reply-dock`)
+// - One shared settings popover (`.fs-ts-reply-popover`) opening downward from
+//   the top bar or upward from the floating dock, with 1-click Presets
+//   (`Off` | `Anti-Spam` | `Text-First`), named breakdown chips (zero "other"),
+//   and full fine-tune controls that preserve saved selections while paused.
 //
 // Strictly Trusted Types safe (pure DOM + createElementNS APIs, zero innerHTML),
-// zero scroll-event layout polling (driven by IntersectionObserver), GPU-composited
+// zero scroll-event layout polling (IntersectionObserver), GPU-composited FLIP
 // WAAPI transforms (`transform` + `opacity`), and respects `prefers-reduced-motion`.
 
 import type {
   ContentHideReason,
+  ContentShieldPresetId,
   ContentShieldState,
   EmojiFilterMode,
   LinkFilterMode,
   MediaFilterMode,
 } from '../../../core/content-signals';
-import { OWN_ATTR } from '../../../core/surface';
+import type { ModeChoice } from '../../../features/shared/content-shields';
 import {
-  EMOJI_MODE_CHOICES,
-  LINK_MODE_CHOICES,
-  MAX_MIN_WORDS_CAP,
-  MEDIA_MODE_CHOICES,
-} from '../../../features/shared/content-shields';
+  CONTENT_SHIELD_PRESETS,
+  countActiveContentShields,
+  detectContentShieldPreset,
+} from '../../../core/content-signals';
+import { OWN_ATTR } from '../../../core/surface';
+import { EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from '../../../features/shared/content-shields';
 import { TS_MESSAGES_TRIGGER_SELECTOR, TS_VIRTUOSO_LIST_SELECTOR } from '../selectors';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const POPOVER_ID = 'fs-ts-reply-popover';
+const MAX_INLINE_CHIPS = 3;
+
+const POPOVER_MEDIA_CHOICES: readonly ModeChoice<MediaFilterMode>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'media-only', label: 'Media-only' },
+  { value: 'all', label: 'Hide all' },
+];
+
+const POPOVER_LINK_CHOICES: readonly ModeChoice<LinkFilterMode>[] = [
+  { value: 'allow', label: 'Allow' },
+  { value: 'external', label: 'External' },
+  { value: 'all', label: 'Hide all' },
+];
+
+const PRESET_BAR_LABELS: Readonly<Record<ContentShieldPresetId, string>> = {
+  clean: 'Off',
+  'anti-spam': 'Anti-Spam',
+  'text-first': 'Text-First',
+};
+
+const PRESET_STATE_BY_ID: ReadonlyMap<ContentShieldPresetId, ContentShieldState> = new Map(
+  CONTENT_SHIELD_PRESETS.map((p) => [p.id, p.state]),
+);
+
+const PRESET_CHOICES: readonly (ModeChoice<ContentShieldPresetId> & {
+  readonly title: string;
+})[] = CONTENT_SHIELD_PRESETS.map((p) => ({
+  value: p.id,
+  label: PRESET_BAR_LABELS[p.id],
+  title: p.description,
+}));
 
 export type ReplyBarHideReason = ContentHideReason | 'keyword' | 'custom';
+
+// Exhaustive compile-time mapping from every hide reason to its plain-English chip label (zero "other").
+const REASON_BUCKET_LABEL: Readonly<Record<ReplyBarHideReason, string>> = {
+  'media-only': 'media',
+  media: 'media',
+  'tag-only': 'tags',
+  'mention-spam': 'tags',
+  'external-link': 'links',
+  'internal-link': 'links',
+  'emoji-only': 'emoji',
+  'emoji-spam': 'emoji',
+  short: 'short',
+  keyword: 'muted',
+  custom: 'rules',
+};
+
+interface ReasonBucket {
+  readonly label: string;
+  readonly count: number;
+}
+
+interface HiddenSummary {
+  readonly total: number;
+  readonly buckets: readonly ReasonBucket[];
+  readonly breakdownText: string;
+}
+
+const EMPTY_HIDDEN_SUMMARY: HiddenSummary = {
+  total: 0,
+  buckets: [],
+  breakdownText: '',
+};
 
 export interface ReplyFilterBarState {
   readonly hiddenReasons: ReadonlyMap<string | HTMLElement, ReplyBarHideReason>;
@@ -36,9 +106,7 @@ export interface ReplyFilterBarState {
 
 export interface ReplyFilterBarHandlers {
   readonly toggleReveal: () => void;
-  readonly patchShields: (
-    patch: (current: ContentShieldState, wasRevealed: boolean) => ContentShieldState,
-  ) => void;
+  readonly patchShields: (patch: (current: ContentShieldState) => ContentShieldState) => void;
 }
 
 export interface ReplyFilterBarController {
@@ -50,102 +118,209 @@ export interface ReplyFilterBarController {
 export const REPLY_BAR_STYLE_ID = 'feed_sanity_ts_reply_bar';
 
 export const REPLY_BAR_CSS = `
+/* Shared visual tokens across expanded inline bar, floating dock, and shared popover */
+.fs-ts-reply-bar,
+.fs-ts-reply-dock,
+.fs-ts-reply-popover {
+  --fs-rf-bg: var(--fs-host-surface, #ffffff);
+  --fs-rf-surface-alt: var(--fs-host-surface-alt, #f1f3f8);
+  --fs-rf-text: var(--fs-host-text, #161822);
+  --fs-rf-muted: var(--fs-host-muted, #5c6375);
+  --fs-rf-border: var(--fs-host-border, rgba(100, 110, 140, 0.28));
+  --fs-rf-accent: var(--fs-host-accent, #5448ee);
+  --fs-rf-accent-text: var(--fs-host-accent-text, #ffffff);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--fs-rf-text);
+}
+.dark .fs-ts-reply-bar,
+[data-theme="dark"] .fs-ts-reply-bar,
+.dark .fs-ts-reply-dock,
+[data-theme="dark"] .fs-ts-reply-dock,
+.dark .fs-ts-reply-popover,
+[data-theme="dark"] .fs-ts-reply-popover {
+  --fs-rf-bg: var(--fs-host-surface, #181a24);
+  --fs-rf-surface-alt: var(--fs-host-surface-alt, #232635);
+  --fs-rf-text: var(--fs-host-text, #f2f4fa);
+  --fs-rf-muted: var(--fs-host-muted, #9aa3ba);
+  --fs-rf-border: var(--fs-host-border, rgba(160, 170, 200, 0.24));
+}
+
+.fs-ts-reply-chips[hidden],
+.fs-ts-reply-ghost[hidden],
+.fs-ts-reply-dock[hidden],
+.fs-ts-reply-popover[hidden],
+.fs-ts-reply-popover-sub[hidden],
+.fs-ts-reply-popover-note[hidden] {
+  display: none !important;
+}
+
+/* 1. Expanded inline toolbar at top of replies */
 .fs-ts-reply-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
+  gap: 8px 10px;
+  padding: 7px 12px;
   margin: 4px 0 8px;
-  border: 1px solid var(--fs-host-border, rgba(128, 128, 160, 0.28));
-  border-radius: 12px;
-  background: var(--fs-host-surface, rgba(128, 128, 160, 0.08));
-  color: var(--fs-host-text, inherit);
-  font-size: 12.5px;
-  line-height: 1.35;
+  border: 1px solid var(--fs-rf-border);
+  border-radius: 14px;
+  background: var(--fs-rf-bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   transform-origin: center center;
   transition: opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .fs-ts-reply-bar--docked {
-  opacity: 0.22;
+  opacity: 0.2;
   transform: scale(0.96);
   pointer-events: none;
 }
-.fs-ts-reply-bar-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-.fs-ts-reply-bar-pills {
+.fs-ts-reply-bar-lead {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
 }
-.fs-ts-reply-pill {
-  appearance: none;
-  border: 1px solid var(--fs-host-border, rgba(128, 128, 160, 0.34));
+.fs-ts-reply-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fs-ts-reply-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--fs-rf-accent);
+}
+.fs-ts-reply-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 7px;
   border-radius: 999px;
-  padding: 3px 10px;
+  background: var(--fs-rf-accent);
+  color: var(--fs-rf-accent-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.fs-ts-reply-badge[data-muted="true"] {
+  background: var(--fs-rf-surface-alt);
+  color: var(--fs-rf-muted);
+}
+.fs-ts-reply-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.fs-ts-reply-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--fs-rf-surface-alt);
+  color: var(--fs-rf-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.fs-ts-reply-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.fs-ts-reply-ghost {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 4px 10px;
   background: transparent;
-  color: inherit;
+  color: var(--fs-rf-muted);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-.fs-ts-reply-pill:hover {
-  border-color: var(--fs-host-accent, #5448ee);
+.fs-ts-reply-ghost:hover {
+  background: var(--fs-rf-surface-alt);
+  color: var(--fs-rf-text);
 }
-.fs-ts-reply-pill[aria-pressed="true"] {
-  background: var(--fs-host-accent, #5448ee);
-  border-color: var(--fs-host-accent, #5448ee);
-  color: var(--fs-host-accent-text, #ffffff);
+.fs-ts-reply-ghost[data-active="true"] {
+  background: var(--fs-rf-surface-alt);
+  border-color: var(--fs-rf-accent);
+  color: var(--fs-rf-text);
+}
+.fs-ts-reply-ghost:focus-visible,
+.fs-ts-reply-mode-btn:focus-visible,
+.fs-ts-reply-dock-trigger:focus-visible,
+.fs-ts-reply-seg-btn:focus-visible,
+.fs-ts-reply-switch:focus-visible,
+.fs-ts-reply-step-btn:focus-visible {
+  outline: 2px solid var(--fs-rf-accent);
+  outline-offset: 2px;
+}
+.fs-ts-reply-mode-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--fs-rf-border);
+  border-radius: 999px;
+  background: var(--fs-rf-surface-alt);
+  color: var(--fs-rf-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.fs-ts-reply-mode-btn:hover,
+.fs-ts-reply-mode-btn[aria-expanded="true"] {
+  border-color: var(--fs-rf-accent);
+}
+.fs-ts-reply-chevron {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--fs-rf-muted);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fs-ts-reply-mode-btn[aria-expanded="true"] .fs-ts-reply-chevron,
+.fs-ts-reply-dock-trigger[aria-expanded="true"] .fs-ts-reply-chevron {
+  transform: rotate(180deg);
 }
 
-/* Floating lower-right reply filter dock + settings popover */
+/* 2. Compact floating lower-right dock (morphed twin of the top bar's lead anchor) */
 .fs-ts-reply-dock {
-  --fs-dock-bg: var(--fs-host-surface, #ffffff);
-  --fs-dock-surface-alt: var(--fs-host-surface-alt, #f1f3f8);
-  --fs-dock-text: var(--fs-host-text, #161822);
-  --fs-dock-muted: var(--fs-host-muted, #5c6375);
-  --fs-dock-border: var(--fs-host-border, rgba(100, 110, 140, 0.28));
-  --fs-dock-accent: var(--fs-host-accent, #5448ee);
-  --fs-dock-accent-text: var(--fs-host-accent-text, #ffffff);
   position: fixed;
   right: 20px;
   bottom: 20px;
   z-index: 2147483000;
-  font-family: inherit;
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--fs-dock-text);
   transform-origin: center center;
-}
-.dark .fs-ts-reply-dock,
-[data-theme="dark"] .fs-ts-reply-dock {
-  --fs-dock-bg: var(--fs-host-surface, #181a24);
-  --fs-dock-surface-alt: var(--fs-host-surface-alt, #232635);
-  --fs-dock-text: var(--fs-host-text, #f2f4fa);
-  --fs-dock-muted: var(--fs-host-muted, #9aa3ba);
-  --fs-dock-border: var(--fs-host-border, rgba(160, 170, 200, 0.24));
-}
-.fs-ts-reply-dock[hidden] {
-  display: none !important;
 }
 .fs-ts-reply-dock-trigger {
   appearance: none;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 13px;
-  border: 1px solid var(--fs-dock-border);
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid var(--fs-rf-border);
   border-radius: 999px;
-  background: var(--fs-dock-bg);
-  color: var(--fs-dock-text);
+  background: var(--fs-rf-bg);
+  color: var(--fs-rf-text);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -153,73 +328,52 @@ export const REPLY_BAR_CSS = `
   transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 140ms ease, box-shadow 160ms ease;
 }
 .fs-ts-reply-dock-trigger:hover {
-  border-color: var(--fs-dock-accent);
+  border-color: var(--fs-rf-accent);
   transform: translateY(-2px);
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.26), 0 3px 8px rgba(0, 0, 0, 0.14);
 }
 .fs-ts-reply-dock-trigger:active {
   transform: translateY(0) scale(0.98);
 }
-.fs-ts-reply-dock-trigger:focus-visible {
-  outline: 2px solid var(--fs-dock-accent);
-  outline-offset: 2px;
-}
-.fs-ts-reply-dock-icon {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  color: var(--fs-dock-accent);
-}
-.fs-ts-reply-dock-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--fs-dock-accent);
-  color: var(--fs-dock-accent-text);
-  font-size: 11.5px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.fs-ts-reply-dock-badge[data-muted="true"] {
-  background: var(--fs-dock-surface-alt);
-  color: var(--fs-dock-muted);
-}
-.fs-ts-reply-dock-chevron {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  color: var(--fs-dock-muted);
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.fs-ts-reply-dock-trigger[aria-expanded="true"] .fs-ts-reply-dock-chevron {
-  transform: rotate(180deg);
-}
 
+/* 3. Shared viewport-level settings popover (never clipped by Virtuoso overflow or stacking contexts) */
 .fs-ts-reply-popover {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 10px);
-  width: 296px;
+  position: fixed;
+  right: 20px;
+  z-index: 2147483001;
+  width: 304px;
   max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   padding: 12px;
-  border: 1px solid var(--fs-dock-border);
+  border: 1px solid var(--fs-rf-border);
   border-radius: 14px;
-  background: var(--fs-dock-bg);
-  color: var(--fs-dock-text);
+  background: var(--fs-rf-bg);
+  color: var(--fs-rf-text);
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28), 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+.fs-ts-reply-popover[data-placement="down"] {
+  transform-origin: top right;
+  animation: fs-ts-popover-down 190ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.fs-ts-reply-popover[data-placement="up"] {
   transform-origin: bottom right;
-  animation: fs-ts-popover-in 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: fs-ts-popover-up 190ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
-.fs-ts-reply-popover[hidden] {
-  display: none !important;
-}
-@keyframes fs-ts-popover-in {
+@keyframes fs-ts-popover-down {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.94);
+    transform: translateY(-6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes fs-ts-popover-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.95);
   }
   to {
     opacity: 1;
@@ -233,7 +387,7 @@ export const REPLY_BAR_CSS = `
   gap: 8px;
   padding-bottom: 10px;
   margin-bottom: 10px;
-  border-bottom: 1px solid var(--fs-dock-border);
+  border-bottom: 1px solid var(--fs-rf-border);
 }
 .fs-ts-reply-popover-title {
   font-size: 13px;
@@ -241,22 +395,38 @@ export const REPLY_BAR_CSS = `
   font-variant-numeric: tabular-nums;
 }
 .fs-ts-reply-popover-sub {
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: 11.5px;
-  color: var(--fs-dock-muted);
+  color: var(--fs-rf-muted);
+}
+.fs-ts-reply-popover-chips {
+  margin-top: 5px;
 }
 .fs-ts-reply-popover-note {
   margin: 0 0 10px;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
-  background: var(--fs-dock-surface-alt);
-  color: var(--fs-dock-muted);
+  background: var(--fs-rf-surface-alt);
+  color: var(--fs-rf-muted);
   font-size: 11px;
+}
+.fs-ts-reply-popover-note--paused {
+  border: 1px solid var(--fs-rf-accent);
+  color: var(--fs-rf-text);
+}
+.fs-ts-reply-popover-section {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--fs-rf-border);
 }
 .fs-ts-reply-popover-rows {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  transition: opacity 150ms ease;
+}
+.fs-ts-reply-popover-rows[data-paused="true"] {
+  opacity: 0.58;
 }
 .fs-ts-reply-row {
   display: flex;
@@ -272,7 +442,7 @@ export const REPLY_BAR_CSS = `
 .fs-ts-reply-row-label {
   font-size: 12px;
   font-weight: 600;
-  color: var(--fs-dock-text);
+  color: var(--fs-rf-text);
 }
 .fs-ts-reply-segmented {
   display: grid;
@@ -280,7 +450,7 @@ export const REPLY_BAR_CSS = `
   gap: 3px;
   padding: 3px;
   border-radius: 9px;
-  background: var(--fs-dock-surface-alt);
+  background: var(--fs-rf-surface-alt);
 }
 .fs-ts-reply-seg-btn {
   appearance: none;
@@ -288,7 +458,7 @@ export const REPLY_BAR_CSS = `
   border-radius: 6px;
   padding: 4px 6px;
   background: transparent;
-  color: var(--fs-dock-muted);
+  color: var(--fs-rf-muted);
   font: inherit;
   font-size: 11.5px;
   font-weight: 600;
@@ -296,11 +466,12 @@ export const REPLY_BAR_CSS = `
   transition: background 120ms ease, color 120ms ease;
 }
 .fs-ts-reply-seg-btn:hover {
-  color: var(--fs-dock-text);
+  color: var(--fs-rf-text);
 }
-.fs-ts-reply-seg-btn[aria-pressed="true"] {
-  background: var(--fs-dock-accent);
-  color: var(--fs-dock-accent-text);
+.fs-ts-reply-seg-btn[aria-pressed="true"],
+.fs-ts-reply-seg-btn[aria-checked="true"] {
+  background: var(--fs-rf-accent);
+  color: var(--fs-rf-accent-text);
 }
 .fs-ts-reply-switch {
   appearance: none;
@@ -308,9 +479,9 @@ export const REPLY_BAR_CSS = `
   width: 34px;
   height: 20px;
   padding: 0;
-  border: 1px solid var(--fs-dock-border);
+  border: 1px solid var(--fs-rf-border);
   border-radius: 999px;
-  background: var(--fs-dock-surface-alt);
+  background: var(--fs-rf-surface-alt);
   cursor: pointer;
   flex-shrink: 0;
   transition: background 150ms ease, border-color 150ms ease;
@@ -323,25 +494,25 @@ export const REPLY_BAR_CSS = `
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--fs-dock-muted);
+  background: var(--fs-rf-muted);
   transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), background 150ms ease;
 }
 .fs-ts-reply-switch[aria-checked="true"] {
-  background: var(--fs-dock-accent);
-  border-color: var(--fs-dock-accent);
+  background: var(--fs-rf-accent);
+  border-color: var(--fs-rf-accent);
 }
 .fs-ts-reply-switch[aria-checked="true"]::after {
   transform: translateX(14px);
-  background: var(--fs-dock-accent-text);
+  background: var(--fs-rf-accent-text);
 }
 .fs-ts-reply-stepper {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 2px;
-  border: 1px solid var(--fs-dock-border);
+  border: 1px solid var(--fs-rf-border);
   border-radius: 8px;
-  background: var(--fs-dock-surface-alt);
+  background: var(--fs-rf-surface-alt);
 }
 .fs-ts-reply-step-btn {
   appearance: none;
@@ -350,7 +521,7 @@ export const REPLY_BAR_CSS = `
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--fs-dock-text);
+  color: var(--fs-rf-text);
   font: inherit;
   font-size: 14px;
   font-weight: 700;
@@ -358,7 +529,7 @@ export const REPLY_BAR_CSS = `
   cursor: pointer;
 }
 .fs-ts-reply-step-btn:hover:not(:disabled) {
-  background: var(--fs-dock-bg);
+  background: var(--fs-rf-bg);
 }
 .fs-ts-reply-step-btn:disabled {
   opacity: 0.4;
@@ -373,9 +544,12 @@ export const REPLY_BAR_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .fs-ts-reply-bar,
+  .fs-ts-reply-ghost,
+  .fs-ts-reply-mode-btn,
   .fs-ts-reply-dock-trigger,
-  .fs-ts-reply-dock-chevron,
+  .fs-ts-reply-chevron,
   .fs-ts-reply-popover,
+  .fs-ts-reply-popover-rows,
   .fs-ts-reply-switch,
   .fs-ts-reply-switch::after {
     animation: none !important;
@@ -394,10 +568,21 @@ function setTextIfChanged(el: HTMLElement, next: string): void {
   }
 }
 
-function setBoolAttr(el: HTMLElement, attr: string, value: boolean): void {
-  const next = value ? 'true' : 'false';
+function setAttrIfChanged(el: HTMLElement, attr: string, next: string): void {
   if (el.getAttribute(attr) !== next) {
     el.setAttribute(attr, next);
+  }
+}
+
+function setBoolAttr(el: HTMLElement, attr: string, value: boolean): void {
+  setAttrIfChanged(el, attr, value ? 'true' : 'false');
+}
+
+function setPresenceAttr(el: HTMLElement, attr: string, present: boolean): void {
+  if (present) {
+    setAttrIfChanged(el, attr, 'true');
+  } else if (el.hasAttribute(attr)) {
+    el.removeAttribute(attr);
   }
 }
 
@@ -471,41 +656,91 @@ function createSvgIcon(doc: Document, className: string, pathData: string): SVGS
   return svg;
 }
 
-function createSegmentedRow<T extends string>(
-  doc: Document,
-  labelText: string,
-  choices: readonly { readonly value: T; readonly label: string }[],
-  onSelect: (value: T) => void,
-): { readonly row: HTMLDivElement; readonly setValue: (value: T | null) => void } {
+function createLabeledRow(doc: Document, labelText: string, stacked = false): HTMLDivElement {
   const row = doc.createElement('div');
-  row.className = 'fs-ts-reply-row fs-ts-reply-row--stacked';
+  row.className = stacked ? 'fs-ts-reply-row fs-ts-reply-row--stacked' : 'fs-ts-reply-row';
   const label = doc.createElement('span');
   label.className = 'fs-ts-reply-row-label';
   label.textContent = labelText;
+  row.append(label);
+  return row;
+}
 
+function createSegmentedRow<T extends string>(
+  doc: Document,
+  labelText: string,
+  choices: readonly (ModeChoice<T> & { readonly title?: string })[],
+  onSelect: (value: T) => void,
+  mode: 'group' | 'radiogroup' = 'group',
+): { readonly row: HTMLDivElement; readonly setValue: (value: T | null) => void } {
+  const row = createLabeledRow(doc, labelText, true);
   const group = doc.createElement('div');
   group.className = 'fs-ts-reply-segmented';
-  group.setAttribute('role', 'group');
+  group.setAttribute('role', mode);
   group.setAttribute('aria-label', labelText);
 
-  const buttons = new Map<T, HTMLButtonElement>();
-  for (const choice of choices) {
+  const isRadio = mode === 'radiogroup';
+  const stateAttr = isRadio ? 'aria-checked' : 'aria-pressed';
+  const buttons: Array<{ readonly value: T; readonly btn: HTMLButtonElement }> = [];
+  for (let i = 0; i < choices.length; i++) {
+    const choice = choices[i]!;
     const btn = createActionButton(doc, {
       className: 'fs-ts-reply-seg-btn',
-      ownTag: 'ts-reply-seg',
+      ownTag: isRadio ? 'ts-reply-preset' : 'ts-reply-seg',
       text: choice.label,
       onClick: () => onSelect(choice.value),
     });
-    btn.setAttribute('aria-pressed', 'false');
-    buttons.set(choice.value, btn);
+    if (isRadio) {
+      btn.setAttribute('role', 'radio');
+      btn.tabIndex = i === 0 ? 0 : -1;
+    }
+    if (choice.title) {
+      btn.title = choice.title;
+    }
+    btn.setAttribute(stateAttr, 'false');
+    buttons.push({ value: choice.value, btn });
     group.append(btn);
   }
-  row.append(label, group);
+  if (isRadio && buttons.length > 1) {
+    group.addEventListener('keydown', (event) => {
+      let delta = 0;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        delta = 1;
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        delta = -1;
+      } else {
+        return;
+      }
+      const idx = buttons.findIndex((entry) => entry.btn === doc.activeElement);
+      if (idx === -1) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const next = buttons[(idx + delta + buttons.length) % buttons.length];
+      if (next) {
+        next.btn.focus();
+        onSelect(next.value);
+      }
+    });
+  }
+  row.append(group);
   return {
     row,
     setValue: (value) => {
-      for (const [choiceValue, btn] of buttons) {
-        setBoolAttr(btn, 'aria-pressed', value === choiceValue);
+      let hasMatchedRadio = false;
+      for (const { value: choiceValue, btn } of buttons) {
+        const active = value === choiceValue;
+        setBoolAttr(btn, stateAttr, active);
+        if (isRadio) {
+          btn.tabIndex = active ? 0 : -1;
+          if (active) {
+            hasMatchedRadio = true;
+          }
+        }
+      }
+      if (isRadio && !hasMatchedRadio && buttons[0]) {
+        buttons[0].btn.tabIndex = 0;
       }
     },
   };
@@ -516,12 +751,7 @@ function createSwitchRow(
   labelText: string,
   onToggle: () => void,
 ): { readonly row: HTMLDivElement; readonly setChecked: (checked: boolean) => void } {
-  const row = doc.createElement('div');
-  row.className = 'fs-ts-reply-row';
-  const label = doc.createElement('span');
-  label.className = 'fs-ts-reply-row-label';
-  label.textContent = labelText;
-
+  const row = createLabeledRow(doc, labelText);
   const sw = createActionButton(doc, {
     className: 'fs-ts-reply-switch',
     ownTag: 'ts-reply-switch',
@@ -530,7 +760,7 @@ function createSwitchRow(
   });
   sw.setAttribute('role', 'switch');
   sw.setAttribute('aria-checked', 'false');
-  row.append(label, sw);
+  row.append(sw);
   return {
     row,
     setChecked: (checked) => {
@@ -539,43 +769,158 @@ function createSwitchRow(
   };
 }
 
+function createStepperRow(
+  doc: Document,
+  labelText: string,
+  opts: {
+    readonly max: number;
+    readonly onStep: (delta: -1 | 1) => void;
+  },
+): { readonly row: HTMLDivElement; readonly setValue: (value: number) => void } {
+  const row = createLabeledRow(doc, labelText);
+  const stepper = doc.createElement('div');
+  stepper.className = 'fs-ts-reply-stepper';
+  stepper.setAttribute('role', 'group');
+  stepper.setAttribute('aria-label', labelText);
+
+  const dec = createActionButton(doc, {
+    className: 'fs-ts-reply-step-btn',
+    ownTag: 'ts-reply-step',
+    text: '−',
+    ariaLabel: 'Decrease minimum written words',
+    onClick: () => opts.onStep(-1),
+  });
+  const val = doc.createElement('span');
+  val.className = 'fs-ts-reply-step-val';
+  val.setAttribute(OWN_ATTR, 'ts-reply-step-val');
+  val.setAttribute('aria-live', 'polite');
+  val.textContent = 'Off';
+  const inc = createActionButton(doc, {
+    className: 'fs-ts-reply-step-btn',
+    ownTag: 'ts-reply-step',
+    text: '+',
+    ariaLabel: 'Increase minimum written words',
+    onClick: () => opts.onStep(1),
+  });
+  stepper.append(dec, val, inc);
+  row.append(stepper);
+  return {
+    row,
+    setValue: (n) => {
+      setTextIfChanged(val, n > 0 ? `${n}+` : 'Off');
+      dec.disabled = n <= 0;
+      inc.disabled = n >= opts.max;
+    },
+  };
+}
+
+function createStatusAnchor(
+  doc: Document,
+  prefix: 'bar' | 'dock',
+): {
+  readonly icon: SVGSVGElement;
+  readonly label: HTMLSpanElement;
+  readonly badge: HTMLSpanElement;
+  readonly sync: (leadText: string, badgeText: string, muted: boolean) => void;
+} {
+  const icon = createSvgIcon(doc, 'fs-ts-reply-icon', FUNNEL_ICON_PATH);
+  const label = doc.createElement('span');
+  label.setAttribute(OWN_ATTR, `ts-reply-${prefix}-label`);
+  label.textContent = 'Filtered';
+  const badge = doc.createElement('span');
+  badge.className = 'fs-ts-reply-badge';
+  badge.setAttribute(OWN_ATTR, `ts-reply-${prefix}-badge`);
+  badge.textContent = '0';
+  return {
+    icon,
+    label,
+    badge,
+    sync: (leadText, badgeText, muted) => {
+      setTextIfChanged(label, leadText);
+      setTextIfChanged(badge, badgeText);
+      setPresenceAttr(badge, 'data-muted', muted);
+    },
+  };
+}
+
+/**
+ * Classifies hidden replies into explicit, plain-English buckets (zero `"other"` catch-all),
+ * sorted descending by count so the largest spam drivers appear first.
+ */
 function summarizeHiddenReasons(
   hiddenReasons: ReadonlyMap<string | HTMLElement, ReplyBarHideReason>,
-): {
-  readonly total: number;
-  readonly breakdownText: string;
-} {
-  const counts = { media: 0, tags: 0, links: 0, emoji: 0, other: 0 };
+): HiddenSummary {
+  if (hiddenReasons.size === 0) {
+    return EMPTY_HIDDEN_SUMMARY;
+  }
+  const counts = new Map<string, number>();
   for (const reason of hiddenReasons.values()) {
-    if (reason === 'media-only' || reason === 'media') {
-      counts.media++;
-    } else if (reason === 'tag-only' || reason === 'mention-spam') {
-      counts.tags++;
-    } else if (reason === 'external-link' || reason === 'internal-link') {
-      counts.links++;
-    } else if (reason === 'emoji-only' || reason === 'emoji-spam') {
-      counts.emoji++;
+    const label = REASON_BUCKET_LABEL[reason];
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const buckets: ReasonBucket[] = [];
+  for (const [label, count] of counts) {
+    buckets.push({ label, count });
+  }
+  buckets.sort((a, b) => b.count - a.count);
+  const breakdownText = buckets.map((b) => `${b.count} ${b.label}`).join(' · ');
+  return { total: hiddenReasons.size, buckets, breakdownText };
+}
+
+/**
+ * Patches reason chips in place without tearing down existing nodes, avoiding
+ * unnecessary `PageWatcher` `removed` churn on `OWN_ATTR` elements during scroll.
+ */
+function syncReasonChips(
+  doc: Document,
+  container: HTMLElement,
+  buckets: readonly ReasonBucket[],
+  maxVisible: number,
+  fullBreakdown: string,
+): void {
+  const visibleCount = Math.min(buckets.length, maxVisible);
+  const overflowCount = buckets.length - visibleCount;
+  const targetCount = visibleCount + (overflowCount > 0 ? 1 : 0);
+
+  while (container.children.length > targetCount) {
+    container.lastElementChild?.remove();
+  }
+  for (let i = 0; i < targetCount; i++) {
+    let chip = container.children[i] as HTMLSpanElement | undefined;
+    if (!chip) {
+      chip = doc.createElement('span');
+      chip.className = 'fs-ts-reply-chip';
+      chip.setAttribute(OWN_ATTR, 'ts-reply-chip');
+      container.append(chip);
+    }
+    if (i < visibleCount) {
+      const bucket = buckets[i]!;
+      setTextIfChanged(chip, `${bucket.count} ${bucket.label}`);
+      if (chip.title) {
+        chip.title = '';
+      }
     } else {
-      counts.other++;
+      setTextIfChanged(chip, `+${overflowCount} more`);
+      if (chip.title !== fullBreakdown) {
+        chip.title = fullBreakdown;
+      }
     }
   }
-  const parts: string[] = [];
-  if (counts.media > 0) {
-    parts.push(`${counts.media} media`);
+}
+
+function formatModeTriggerLabel(state: ReplyFilterBarState): string {
+  if (state.revealAllActive) {
+    return 'Paused';
   }
-  if (counts.tags > 0) {
-    parts.push(`${counts.tags} tags`);
+  const preset = detectContentShieldPreset(state.shields);
+  if (preset === 'clean') {
+    return state.hasHideRule ? 'Custom' : 'Filters · Off';
   }
-  if (counts.links > 0) {
-    parts.push(`${counts.links} links`);
+  if (preset !== 'custom') {
+    return PRESET_BAR_LABELS[preset];
   }
-  if (counts.emoji > 0) {
-    parts.push(`${counts.emoji} emoji`);
-  }
-  if (counts.other > 0) {
-    parts.push(`${counts.other} other`);
-  }
-  return { total: hiddenReasons.size, breakdownText: parts.join(' · ') };
+  const activeCount = countActiveContentShields(state.shields);
+  return activeCount > 0 ? `Custom (${activeCount})` : 'Filters';
 }
 
 function computeDockBottomPx(doc: Document): number {
@@ -591,11 +936,16 @@ function computeDockBottomPx(doc: Document): number {
   return 20;
 }
 
+const FUNNEL_ICON_PATH = 'M2 3.5h12L9.5 8.2v3.6l-3 1.4V8.2L2 3.5Z';
+const CHEVRON_DOWN_PATH = 'M4.5 6.5L8 10l3.5-3.5';
+const CHEVRON_UP_PATH = 'M4.5 9.5L8 6l3.5 3.5';
+
 /**
- * Mounts the permanent inline reply filter bar above the post's reply list AND
- * a whimsical morphing lower-right floating filter dock + settings popover that
- * slides into place as the user scrolls past the top bar and animates back up
- * when returning to the top of the post.
+ * Mounts the unified Truth Social reply filter instrument:
+ * - Permanent inline toolbar above the post's reply list (`.fs-ts-reply-bar`)
+ * - Compact floating lower-right pill on scroll (`.fs-ts-reply-dock`)
+ * - One shared settings popover (`.fs-ts-reply-popover`) anchored to whichever
+ *   trigger opened it (downward from the top bar, upward from the floating dock).
  */
 export function mountReplyFilterBar(
   doc: Document,
@@ -606,59 +956,72 @@ export function mountReplyFilterBar(
     return null;
   }
 
-  const makePill = (label: string, onClick: () => void): HTMLButtonElement => {
+  let popoverAnchor: 'bar' | 'dock' | null = null;
+
+  const createRevealButton = (ownTag: string): HTMLButtonElement => {
     const btn = createActionButton(doc, {
-      className: 'fs-ts-reply-pill',
-      ownTag: 'ts-reply-pill',
-      text: label,
-      onClick,
+      className: 'fs-ts-reply-ghost',
+      ownTag,
+      text: 'Show all',
+      onClick: handlers.toggleReveal,
     });
-    btn.setAttribute('aria-pressed', 'false');
+    btn.hidden = true;
     return btn;
   };
 
-  // 1. Permanent inline top bar.
+  const createPopoverTrigger = (
+    anchor: 'bar' | 'dock',
+    opts: { readonly className: string; readonly ownTag: string; readonly ariaLabel: string },
+  ): HTMLButtonElement => {
+    const btn = createActionButton(doc, {
+      ...opts,
+      onClick: () => setPopoverAnchor(popoverAnchor === anchor ? null : anchor),
+    });
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-controls', POPOVER_ID);
+    btn.setAttribute('aria-expanded', 'false');
+    return btn;
+  };
+
+  // 1. Expanded inline top bar (shares anchor anatomy & visual tokens with the floating dock).
   const root = doc.createElement('div');
   root.className = 'fs-ts-reply-bar';
   root.setAttribute(OWN_ATTR, 'ts-reply-bar');
   root.setAttribute('role', 'region');
   root.setAttribute('aria-label', 'Feed Sanity reply filters');
 
-  const stats = doc.createElement('span');
-  stats.className = 'fs-ts-reply-bar-stats';
-  stats.setAttribute(OWN_ATTR, 'ts-reply-stats');
+  const lead = doc.createElement('div');
+  lead.className = 'fs-ts-reply-bar-lead';
 
-  const pills = doc.createElement('div');
-  pills.className = 'fs-ts-reply-bar-pills';
+  const barAnchorWrap = doc.createElement('span');
+  barAnchorWrap.className = 'fs-ts-reply-anchor';
+  const barStatus = createStatusAnchor(doc, 'bar');
+  barAnchorWrap.append(barStatus.icon, barStatus.label, barStatus.badge);
 
-  const pillNoMediaOnly = makePill('No media-only', () => {
-    handlers.patchShields((cur, wasRevealed) => ({
-      ...cur,
-      mediaMode: !wasRevealed && cur.mediaMode === 'media-only' ? 'allow' : 'media-only',
-    }));
-  });
-  const pillTextOnly = makePill('Text only', () => {
-    handlers.patchShields((cur, wasRevealed) => ({
-      ...cur,
-      mediaMode: !wasRevealed && cur.mediaMode === 'all' ? 'allow' : 'all',
-    }));
-  });
-  const pillNoTagSpam = makePill('No tag spam', () => {
-    handlers.patchShields((cur, wasRevealed) => {
-      const turnOn = wasRevealed || !(cur.hideTagOnly || cur.limitMentions);
-      return { ...cur, hideTagOnly: turnOn, limitMentions: turnOn };
-    });
-  });
-  const pillNoLinks = makePill('No links', () => {
-    handlers.patchShields((cur, wasRevealed) => ({
-      ...cur,
-      linkMode: wasRevealed || cur.linkMode === 'allow' ? 'all' : 'allow',
-    }));
-  });
-  const pillReveal = makePill('Reveal all', handlers.toggleReveal);
+  const barChips = doc.createElement('div');
+  barChips.className = 'fs-ts-reply-chips';
+  barChips.setAttribute(OWN_ATTR, 'ts-reply-bar-chips');
+  barChips.hidden = true;
 
-  pills.append(pillNoMediaOnly, pillTextOnly, pillNoTagSpam, pillNoLinks, pillReveal);
-  root.append(stats, pills);
+  lead.append(barAnchorWrap, barChips);
+
+  const actions = doc.createElement('div');
+  actions.className = 'fs-ts-reply-bar-actions';
+
+  const barRevealBtn = createRevealButton('ts-reply-reveal');
+  const barModeBtn = createPopoverTrigger('bar', {
+    className: 'fs-ts-reply-mode-btn',
+    ownTag: 'ts-reply-bar-trigger',
+    ariaLabel: 'Reply filter settings',
+  });
+  const barModeText = doc.createElement('span');
+  barModeText.setAttribute(OWN_ATTR, 'ts-reply-mode-label');
+  barModeText.textContent = 'Filters';
+  const barChevron = createSvgIcon(doc, 'fs-ts-reply-chevron', CHEVRON_DOWN_PATH);
+  barModeBtn.append(barModeText, barChevron);
+
+  actions.append(barRevealBtn, barModeBtn);
+  root.append(lead, actions);
 
   const list = main.querySelector(TS_VIRTUOSO_LIST_SELECTOR);
   if (list?.parentElement) {
@@ -667,42 +1030,31 @@ export function mountReplyFilterBar(
     main.prepend(root);
   }
 
-  // 2. Floating lower-right dock + settings popover.
+  // 2. Compact floating lower-right dock (same anchor anatomy as the top bar).
   const dock = doc.createElement('div');
   dock.className = 'fs-ts-reply-dock';
   dock.setAttribute(OWN_ATTR, 'ts-reply-dock');
   dock.hidden = true;
 
-  let popoverOpen = false;
-  const dockTrigger = createActionButton(doc, {
+  const dockTrigger = createPopoverTrigger('dock', {
     className: 'fs-ts-reply-dock-trigger',
     ownTag: 'ts-reply-dock-trigger',
     ariaLabel: 'Reply filters',
-    onClick: () => setPopoverOpen(!popoverOpen),
   });
-  dockTrigger.setAttribute('aria-haspopup', 'dialog');
-  dockTrigger.setAttribute('aria-expanded', 'false');
+  const dockStatus = createStatusAnchor(doc, 'dock');
+  const dockChevron = createSvgIcon(doc, 'fs-ts-reply-chevron', CHEVRON_UP_PATH);
+  dockTrigger.append(dockStatus.icon, dockStatus.label, dockStatus.badge, dockChevron);
+  dock.append(dockTrigger);
+  doc.body.append(dock);
 
-  const filterIcon = createSvgIcon(
-    doc,
-    'fs-ts-reply-dock-icon',
-    'M2 3.5h12L9.5 8.2v3.6l-3 1.4V8.2L2 3.5Z',
-  );
-  const dockLabel = doc.createElement('span');
-  dockLabel.setAttribute(OWN_ATTR, 'ts-reply-dock-label');
-  dockLabel.textContent = 'Filtered';
-  const dockBadge = doc.createElement('span');
-  dockBadge.className = 'fs-ts-reply-dock-badge';
-  dockBadge.setAttribute(OWN_ATTR, 'ts-reply-dock-badge');
-  dockBadge.textContent = '0';
-  const dockChevron = createSvgIcon(doc, 'fs-ts-reply-dock-chevron', 'M4.5 9.5L8 6l3.5 3.5');
-  dockTrigger.append(filterIcon, dockLabel, dockBadge, dockChevron);
-
+  // 3. One shared settings popover (reparented into `root` or `dock` on open).
   const popover = doc.createElement('div');
+  popover.id = POPOVER_ID;
   popover.className = 'fs-ts-reply-popover';
   popover.setAttribute(OWN_ATTR, 'ts-reply-popover');
   popover.setAttribute('role', 'dialog');
   popover.setAttribute('aria-label', 'Reply filter settings');
+  popover.setAttribute('data-placement', 'down');
   popover.hidden = true;
 
   const popHead = doc.createElement('div');
@@ -714,23 +1066,51 @@ export function mountReplyFilterBar(
   const popSub = doc.createElement('div');
   popSub.className = 'fs-ts-reply-popover-sub';
   popSub.setAttribute(OWN_ATTR, 'ts-reply-pop-sub');
-  popTitleWrap.append(popTitle, popSub);
+  const popChips = doc.createElement('div');
+  popChips.className = 'fs-ts-reply-chips fs-ts-reply-popover-chips';
+  popChips.setAttribute(OWN_ATTR, 'ts-reply-pop-chips');
+  popChips.hidden = true;
+  popTitleWrap.append(popTitle, popSub, popChips);
 
-  const popReveal = makePill('Reveal all', handlers.toggleReveal);
-  popHead.append(popTitleWrap, popReveal);
+  const popRevealBtn = createRevealButton('ts-reply-pop-reveal');
+  popHead.append(popTitleWrap, popRevealBtn);
+
+  const popPausedNote = doc.createElement('p');
+  popPausedNote.className = 'fs-ts-reply-popover-note fs-ts-reply-popover-note--paused';
+  popPausedNote.textContent =
+    'Paused — showing all replies. Pick a preset or toggle any shield to resume.';
+  popPausedNote.hidden = true;
 
   const popMatchNote = doc.createElement('p');
   popMatchNote.className = 'fs-ts-reply-popover-note';
   popMatchNote.textContent = 'Mirroring Feed Posts shields — edits apply to replies.';
   popMatchNote.hidden = true;
 
+  // Quick Presets (`Off` | `Anti-Spam` | `Text-First`) synced 1:1 with `CONTENT_SHIELD_PRESETS`.
+  const presetSection = doc.createElement('div');
+  presetSection.className = 'fs-ts-reply-popover-section';
+  const presetRow = createSegmentedRow<ContentShieldPresetId>(
+    doc,
+    'Preset',
+    PRESET_CHOICES,
+    (presetId) => {
+      const target = PRESET_STATE_BY_ID.get(presetId);
+      if (target) {
+        handlers.patchShields(() => ({ ...target }));
+      }
+    },
+    'radiogroup',
+  );
+  presetSection.append(presetRow.row);
+
+  // Fine-tune controls (keep displaying saved values while paused, gently dimmed).
   const popRows = doc.createElement('div');
   popRows.className = 'fs-ts-reply-popover-rows';
 
   const mediaRow = createSegmentedRow<MediaFilterMode>(
     doc,
     'Photos & videos',
-    MEDIA_MODE_CHOICES,
+    POPOVER_MEDIA_CHOICES,
     (mediaMode) => {
       handlers.patchShields((cur) => ({ ...cur, mediaMode }));
     },
@@ -738,7 +1118,7 @@ export function mountReplyFilterBar(
   const linkRow = createSegmentedRow<LinkFilterMode>(
     doc,
     'Links',
-    LINK_MODE_CHOICES,
+    POPOVER_LINK_CHOICES,
     (linkMode) => {
       handlers.patchShields((cur) => ({ ...cur, linkMode }));
     },
@@ -752,53 +1132,20 @@ export function mountReplyFilterBar(
     },
   );
   const tagOnlyRow = createSwitchRow(doc, 'Hide tag-only replies', () => {
-    handlers.patchShields((cur, wasRevealed) => ({
-      ...cur,
-      hideTagOnly: wasRevealed ? true : !cur.hideTagOnly,
-    }));
+    handlers.patchShields((cur) => ({ ...cur, hideTagOnly: !cur.hideTagOnly }));
   });
-  const mentionSpamRow = createSwitchRow(doc, 'Block @mention spam', () => {
-    handlers.patchShields((cur, wasRevealed) => ({
-      ...cur,
-      limitMentions: wasRevealed ? true : !cur.limitMentions,
-    }));
+  const mentionSpamRow = createSwitchRow(doc, 'Limit @mention spam', () => {
+    handlers.patchShields((cur) => ({ ...cur, limitMentions: !cur.limitMentions }));
   });
-
-  // Min written words stepper.
-  const minWordsRow = doc.createElement('div');
-  minWordsRow.className = 'fs-ts-reply-row';
-  const minWordsLabel = doc.createElement('span');
-  minWordsLabel.className = 'fs-ts-reply-row-label';
-  minWordsLabel.textContent = 'Min written words';
-  const stepper = doc.createElement('div');
-  stepper.className = 'fs-ts-reply-stepper';
-  const minWordsDec = createActionButton(doc, {
-    className: 'fs-ts-reply-step-btn',
-    ownTag: 'ts-reply-step',
-    text: '−',
-    ariaLabel: 'Decrease minimum written words',
-    onClick: () => {
-      handlers.patchShields((cur) => ({ ...cur, minWords: Math.max(0, cur.minWords - 1) }));
-    },
-  });
-  const minWordsVal = doc.createElement('span');
-  minWordsVal.className = 'fs-ts-reply-step-val';
-  minWordsVal.setAttribute(OWN_ATTR, 'ts-reply-step-val');
-  minWordsVal.textContent = 'Off';
-  const minWordsInc = createActionButton(doc, {
-    className: 'fs-ts-reply-step-btn',
-    ownTag: 'ts-reply-step',
-    text: '+',
-    ariaLabel: 'Increase minimum written words',
-    onClick: () => {
+  const minWordsRow = createStepperRow(doc, 'Min written words', {
+    max: MAX_MIN_WORDS_CAP,
+    onStep: (delta) => {
       handlers.patchShields((cur) => ({
         ...cur,
-        minWords: Math.min(MAX_MIN_WORDS_CAP, cur.minWords + 1),
+        minWords: clampNumber(cur.minWords + delta, 0, MAX_MIN_WORDS_CAP),
       }));
     },
   });
-  stepper.append(minWordsDec, minWordsVal, minWordsInc);
-  minWordsRow.append(minWordsLabel, stepper);
 
   popRows.append(
     mediaRow.row,
@@ -806,66 +1153,170 @@ export function mountReplyFilterBar(
     emojiRow.row,
     tagOnlyRow.row,
     mentionSpamRow.row,
-    minWordsRow,
+    minWordsRow.row,
   );
-  popover.append(popHead, popMatchNote, popRows);
-  dock.append(popover, dockTrigger);
-  doc.body.append(dock);
+  popover.append(popHead, popPausedNote, popMatchNote, presetSection, popRows);
+  doc.body.append(popover);
 
-  // 3. Popover open/close + dismissal handling (lightweight, zero hot-path layout reads).
+  // 4. Shared popover open/close, reparenting, lazy rendering & dismissal handling.
+  let latestState: ReplyFilterBarState | null = null;
+  let latestSummary: HiddenSummary = EMPTY_HIDDEN_SUMMARY;
+  let latestPopTitle = 'Reply filters';
+  let latestPopSub = '';
+  let popoverDirty = false;
+  let lastBarChipsKey = '';
+  let lastPopChipsKey = '';
+
+  const syncRevealButton = (btn: HTMLButtonElement, hidden: boolean, paused: boolean): void => {
+    btn.hidden = hidden;
+    setPresenceAttr(btn, 'data-active', paused);
+    setTextIfChanged(btn, paused ? 'Resume' : 'Show all');
+  };
+
+  const syncPopover = (): void => {
+    if (!latestState) {
+      return;
+    }
+    const state = latestState;
+    const { total, buckets, breakdownText } = latestSummary;
+    const showChips = !state.revealAllActive && buckets.length > 0;
+
+    setTextIfChanged(popTitle, latestPopTitle);
+    popSub.hidden = latestPopSub.length === 0;
+    if (latestPopSub) {
+      setTextIfChanged(popSub, latestPopSub);
+    }
+    popChips.hidden = !showChips;
+    if (showChips && breakdownText !== lastPopChipsKey) {
+      lastPopChipsKey = breakdownText;
+      syncReasonChips(doc, popChips, buckets, buckets.length, breakdownText);
+    }
+    syncRevealButton(popRevealBtn, !state.revealAllActive && total === 0, state.revealAllActive);
+
+    popPausedNote.hidden = !state.revealAllActive;
+    popMatchNote.hidden = !state.matchPosts;
+    const matchedPreset = detectContentShieldPreset(state.shields);
+    presetRow.setValue(!state.revealAllActive && matchedPreset !== 'custom' ? matchedPreset : null);
+    // Keep fine-tune controls showing saved values (softly dimmed when paused) so users
+    // never think their rules were erased by clicking "Show all".
+    setPresenceAttr(popRows, 'data-paused', state.revealAllActive);
+    mediaRow.setValue(state.shields.mediaMode);
+    linkRow.setValue(state.shields.linkMode);
+    emojiRow.setValue(state.shields.emojiMode);
+    tagOnlyRow.setChecked(state.shields.hideTagOnly);
+    mentionSpamRow.setChecked(state.shields.limitMentions);
+    minWordsRow.setValue(state.shields.minWords);
+    popoverDirty = false;
+  };
+
+  const activeTriggerEl = (): HTMLButtonElement | null => {
+    if (popoverAnchor === 'bar') {
+      return barModeBtn;
+    }
+    if (popoverAnchor === 'dock') {
+      return dockTrigger;
+    }
+    return null;
+  };
+
+  const positionPopover = (anchor: 'bar' | 'dock'): void => {
+    const vw = globalThis.innerWidth || 1280;
+    const vh = globalThis.innerHeight || 720;
+    const trigger = anchor === 'bar' ? barModeBtn : dockTrigger;
+    const rect = trigger.getBoundingClientRect();
+    const hasRect = rect.width > 0 && rect.height > 0;
+
+    if (anchor === 'dock') {
+      const rightPx = hasRect ? clampNumber(Math.round(vw - rect.right), 16, vw - 16) : 20;
+      const bottomPx = hasRect
+        ? clampNumber(Math.round(vh - rect.top + 10), 16, vh - 16)
+        : computeDockBottomPx(doc) + 46;
+      setAttrIfChanged(popover, 'data-placement', 'up');
+      popover.style.top = 'auto';
+      popover.style.bottom = `${bottomPx}px`;
+      popover.style.right = `${rightPx}px`;
+      return;
+    }
+
+    const rightPx = hasRect ? clampNumber(Math.round(vw - rect.right), 16, vw - 16) : 20;
+    const spaceBelow = hasRect ? vh - rect.bottom : vh;
+    const flipUp = hasRect && spaceBelow < 360 && rect.top > spaceBelow;
+    popover.style.right = `${rightPx}px`;
+    if (flipUp) {
+      setAttrIfChanged(popover, 'data-placement', 'up');
+      popover.style.top = 'auto';
+      popover.style.bottom = `${clampNumber(Math.round(vh - rect.top + 8), 16, vh - 16)}px`;
+    } else {
+      setAttrIfChanged(popover, 'data-placement', 'down');
+      popover.style.bottom = 'auto';
+      popover.style.top = `${hasRect ? clampNumber(Math.round(rect.bottom + 8), 16, vh - 16) : 64}px`;
+    }
+  };
+
   const onOutsidePointerDown = (event: PointerEvent): void => {
     const target = event.target;
-    if (target instanceof Node && !dock.contains(target)) {
-      setPopoverOpen(false);
+    const trigger = activeTriggerEl();
+    if (
+      trigger &&
+      target instanceof Node &&
+      !popover.contains(target) &&
+      !trigger.contains(target)
+    ) {
+      setPopoverAnchor(null);
     }
   };
 
   const onEscapeKey = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
       event.stopPropagation();
-      setPopoverOpen(false);
-      dockTrigger.focus();
+      const triggerToFocus = activeTriggerEl();
+      setPopoverAnchor(null);
+      triggerToFocus?.focus();
     }
   };
 
-  let latestState: ReplyFilterBarState | null = null;
-  let popoverDirty = false;
-
-  const syncPopoverControls = (state: ReplyFilterBarState): void => {
-    const active = !state.revealAllActive;
-    popMatchNote.hidden = !state.matchPosts;
-    mediaRow.setValue(active ? state.shields.mediaMode : null);
-    linkRow.setValue(active ? state.shields.linkMode : null);
-    emojiRow.setValue(active ? state.shields.emojiMode : null);
-    tagOnlyRow.setChecked(active && state.shields.hideTagOnly);
-    mentionSpamRow.setChecked(active && state.shields.limitMentions);
-    const minWords = state.shields.minWords;
-    setTextIfChanged(minWordsVal, minWords > 0 ? `${minWords}+` : 'Off');
-    minWordsDec.disabled = minWords <= 0;
-    minWordsInc.disabled = minWords >= MAX_MIN_WORDS_CAP;
-    popoverDirty = false;
+  const onBarScrollOrResize = (): void => {
+    if (popoverAnchor === 'bar') {
+      setPopoverAnchor(null);
+    }
   };
 
-  const setPopoverOpen = (open: boolean): void => {
-    if (popoverOpen === open) {
+  const setPopoverAnchor = (nextAnchor: 'bar' | 'dock' | null): void => {
+    if (popoverAnchor === nextAnchor) {
       return;
     }
-    popoverOpen = open;
-    if (open && popoverDirty && latestState) {
-      syncPopoverControls(latestState);
+    const prevAnchor = popoverAnchor;
+    const wasOpen = prevAnchor !== null;
+    popoverAnchor = nextAnchor;
+    const isOpen = nextAnchor !== null;
+
+    if (nextAnchor !== null) {
+      positionPopover(nextAnchor);
+      if (popoverDirty) {
+        syncPopover();
+      }
     }
-    popover.hidden = !open;
-    setBoolAttr(dockTrigger, 'aria-expanded', open);
-    if (open) {
+    popover.hidden = !isOpen;
+    setBoolAttr(barModeBtn, 'aria-expanded', nextAnchor === 'bar');
+    setBoolAttr(dockTrigger, 'aria-expanded', nextAnchor === 'dock');
+
+    if (isOpen && !wasOpen) {
       doc.addEventListener('pointerdown', onOutsidePointerDown, true);
       doc.addEventListener('keydown', onEscapeKey, true);
-    } else {
+    } else if (!isOpen && wasOpen) {
       doc.removeEventListener('pointerdown', onOutsidePointerDown, true);
       doc.removeEventListener('keydown', onEscapeKey, true);
     }
+    if (nextAnchor === 'bar' && prevAnchor !== 'bar') {
+      globalThis.addEventListener('scroll', onBarScrollOrResize, { passive: true });
+      globalThis.addEventListener('resize', onBarScrollOrResize, { passive: true });
+    } else if (nextAnchor !== 'bar' && prevAnchor === 'bar') {
+      globalThis.removeEventListener('scroll', onBarScrollOrResize);
+      globalThis.removeEventListener('resize', onBarScrollOrResize);
+    }
   };
 
-  // 4. Whimsical FLIP morph animation between top bar <-> lower-right dock.
+  // 5. Whimsical FLIP morph animation between top bar <-> lower-right dock.
   let isDocked = false;
   let activeDockAnim: Animation | undefined;
   let activeBarAnim: Animation | undefined;
@@ -889,8 +1340,11 @@ export function mountReplyFilterBar(
     const shouldAnimate = animate && !prefersReducedMotion();
 
     if (nextDocked) {
+      // Read geometry BEFORE hiding popover / revealing dock to avoid read-after-write layout thrash.
       const fromRect = shouldAnimate ? (knownBarRect ?? root.getBoundingClientRect()) : null;
-      dock.style.bottom = `${computeDockBottomPx(doc)}px`;
+      const dockBottomPx = computeDockBottomPx(doc);
+      setPopoverAnchor(null);
+      dock.style.bottom = `${dockBottomPx}px`;
       dock.hidden = false;
       root.classList.add('fs-ts-reply-bar--docked');
 
@@ -942,7 +1396,7 @@ export function mountReplyFilterBar(
 
     // Returning to the top of the post: read dock geometry BEFORE closing popover/hiding to avoid layout thrash.
     const fromRect = shouldAnimate ? dock.getBoundingClientRect() : null;
-    setPopoverOpen(false);
+    setPopoverAnchor(null);
     dock.hidden = true;
     root.classList.remove('fs-ts-reply-bar--docked');
 
@@ -1005,6 +1459,7 @@ export function mountReplyFilterBar(
           entry.boundingClientRect.width <= 0 ||
           entry.boundingClientRect.height <= 0
         ) {
+          setPopoverAnchor(null);
           setDocked(false, false);
           return;
         }
@@ -1019,44 +1474,61 @@ export function mountReplyFilterBar(
     observer.observe(root);
   }
 
-  // 5. Reactive state sync for both inline top bar and floating dock + popover.
+  // 6. Reactive state sync for expanded top bar, floating dock, and shared popover.
   const update = (state: ReplyFilterBarState): void => {
+    const summary = summarizeHiddenReasons(state.hiddenReasons);
     latestState = state;
-    const { total, breakdownText } = summarizeHiddenReasons(state.hiddenReasons);
+    latestSummary = summary;
+    const { total, buckets, breakdownText } = summary;
     const noun = total === 1 ? 'reply' : 'replies';
 
+    let leadText: string;
+    let badgeText: string;
+    let badgeMuted: boolean;
+    let tooltipText: string;
+
     if (state.revealAllActive) {
-      setTextIfChanged(stats, 'Reply shields paused (showing all replies)');
-      setTextIfChanged(dockLabel, 'Paused');
-      setTextIfChanged(dockBadge, 'All');
-      dockBadge.setAttribute('data-muted', 'true');
-      dockTrigger.title = 'Reply shields paused — click to adjust reply filters';
-      setTextIfChanged(popTitle, 'Reply shields paused');
-      setTextIfChanged(popSub, 'Showing all replies on this post');
+      leadText = 'Paused';
+      badgeText = 'All';
+      badgeMuted = true;
+      latestPopTitle = 'Reply shields paused';
+      latestPopSub = 'Showing all replies on this post';
+      tooltipText = 'Reply shields paused — click to adjust reply filters';
     } else if (total > 0) {
-      setTextIfChanged(stats, `Filtered ${total} ${noun} (${breakdownText})`);
-      setTextIfChanged(dockLabel, 'Filtered');
-      setTextIfChanged(dockBadge, String(total));
-      dockBadge.removeAttribute('data-muted');
-      dockTrigger.title = `Filtered ${total} ${noun} (${breakdownText}) — click to adjust reply filters`;
-      setTextIfChanged(popTitle, `Filtered ${total} ${noun}`);
-      setTextIfChanged(popSub, breakdownText);
+      leadText = 'Filtered';
+      badgeText = String(total);
+      badgeMuted = false;
+      latestPopTitle = `Filtered ${total} ${noun}`;
+      latestPopSub = '';
+      tooltipText = `Filtered ${total} ${noun} (${breakdownText}) — click to adjust reply filters`;
     } else if (state.hasHideRule) {
-      setTextIfChanged(stats, 'Reply shields active (0 hidden)');
-      setTextIfChanged(dockLabel, 'Filtered');
-      setTextIfChanged(dockBadge, '0');
-      dockBadge.setAttribute('data-muted', 'true');
-      dockTrigger.title = 'Reply shields active (0 hidden) — click to adjust reply filters';
-      setTextIfChanged(popTitle, 'Reply shields active');
-      setTextIfChanged(popSub, '0 replies hidden so far');
+      leadText = 'Filtered';
+      badgeText = '0';
+      badgeMuted = true;
+      latestPopTitle = 'Reply shields active';
+      latestPopSub = '0 replies hidden so far';
+      tooltipText = 'Reply shields active (0 hidden) — click to adjust reply filters';
     } else {
-      setTextIfChanged(stats, 'Reply shields');
-      setTextIfChanged(dockLabel, 'Filters');
-      setTextIfChanged(dockBadge, 'Off');
-      dockBadge.setAttribute('data-muted', 'true');
-      dockTrigger.title = 'Click to configure reply filters';
-      setTextIfChanged(popTitle, 'Reply filters');
-      setTextIfChanged(popSub, 'Toggle shields below');
+      leadText = 'Filters';
+      badgeText = 'Off';
+      badgeMuted = true;
+      latestPopTitle = 'Reply filters';
+      latestPopSub = 'Pick a preset or toggle shields below';
+      tooltipText = 'Click to configure reply filters';
+    }
+
+    barStatus.sync(leadText, badgeText, badgeMuted);
+    dockStatus.sync(leadText, badgeText, badgeMuted);
+    if (dockTrigger.title !== tooltipText) {
+      dockTrigger.title = tooltipText;
+    }
+    setAttrIfChanged(dockTrigger, 'aria-label', tooltipText);
+
+    const showChips = !state.revealAllActive && buckets.length > 0;
+    barChips.hidden = !showChips;
+    if (showChips && breakdownText !== lastBarChipsKey) {
+      lastBarChipsKey = breakdownText;
+      syncReasonChips(doc, barChips, buckets, MAX_INLINE_CHIPS, breakdownText);
     }
 
     // Subtle badge pop when filtered count ticks up while docked.
@@ -1069,7 +1541,7 @@ export function mountReplyFilterBar(
     ) {
       badgeAnim?.cancel();
       badgeAnim = startAnimation(
-        dockBadge,
+        dockStatus.badge,
         [
           { transform: 'scale(1)' },
           { transform: 'scale(1.22)', offset: 0.45 },
@@ -1085,42 +1557,27 @@ export function mountReplyFilterBar(
     }
     lastCount = total;
 
-    const active = !state.revealAllActive;
-    setBoolAttr(
-      pillNoMediaOnly,
-      'aria-pressed',
-      active && state.shields.mediaMode === 'media-only',
-    );
-    setBoolAttr(pillTextOnly, 'aria-pressed', active && state.shields.mediaMode === 'all');
-    setBoolAttr(
-      pillNoTagSpam,
-      'aria-pressed',
-      active && (state.shields.hideTagOnly || state.shields.limitMentions),
-    );
-    setBoolAttr(pillNoLinks, 'aria-pressed', active && state.shields.linkMode !== 'allow');
+    syncRevealButton(barRevealBtn, !state.revealAllActive && total === 0, state.revealAllActive);
 
-    const hideReveal = !state.revealAllActive && total === 0;
-    pillReveal.hidden = hideReveal;
-    setBoolAttr(pillReveal, 'aria-pressed', state.revealAllActive);
-    setTextIfChanged(pillReveal, state.revealAllActive ? 'Re-hide filtered' : 'Reveal all');
-    popReveal.hidden = hideReveal;
-    setBoolAttr(popReveal, 'aria-pressed', state.revealAllActive);
-    setTextIfChanged(popReveal, state.revealAllActive ? 'Re-hide' : 'Reveal all');
+    const modeLabel = formatModeTriggerLabel(state);
+    setTextIfChanged(barModeText, modeLabel);
+    setAttrIfChanged(barModeBtn, 'aria-label', `Reply filter settings: ${modeLabel}`);
 
-    if (popoverOpen) {
-      syncPopoverControls(state);
-    } else {
+    if (popoverAnchor === null) {
       popoverDirty = true;
+    } else {
+      syncPopover();
     }
   };
 
   const dispose = (): void => {
     observer?.disconnect();
     observer = undefined;
-    setPopoverOpen(false);
+    setPopoverAnchor(null);
     cancelFlightAnimations();
     badgeAnim?.cancel();
     badgeAnim = undefined;
+    popover.remove();
     root.remove();
     dock.remove();
   };
