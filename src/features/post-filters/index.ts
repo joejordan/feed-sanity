@@ -13,9 +13,9 @@ import type { PostFields } from '../../facebook/post-fields';
 import type { Post } from '../../facebook/posts';
 import type { ScopeHideReason } from '../shared/page-tally';
 import type { ScopeFilterHost } from '../shared/scope-filter-bar';
+import type { AdAnswer } from './ad-resolver';
 import type { FilterStatusController } from './filter-status';
 import type { FilterSettings, PostFilterOptions } from './settings';
-import { BridgeError } from '../../core/bridge';
 import {
   evaluateContentShields,
   getContentShieldTracker,
@@ -44,6 +44,7 @@ import {
 } from '../shared/content-shields';
 import { ScopeLedger } from '../shared/page-tally';
 import { createScopeFilterHost } from '../shared/scope-filter-bar';
+import { PostAdResolver } from './ad-resolver';
 import { applyStyling, replaceText } from './apply';
 import { BUILT_IN_IDS, builtInFilters, testsPart } from './built-ins';
 import { postConditions } from './conditions';
@@ -60,17 +61,6 @@ import { filtersPageType, POST_FILTER_OPTIONS, readSettings } from './settings';
 import { POST_FILTERS_CSS, STYLE_ID } from './styles';
 
 type Context = FeatureContext<PostFilterOptions, FacebookPage>;
-
-/** Where the page-world answer about a post being an ad stands. */
-type AdAnswer = 'unknown' | 'asking' | 'yes' | 'no';
-
-/** Session-scoped state preserved by post ID if Comet remounts a feed unit before a feed switch. */
-interface RememberedPostState {
-  readonly ad: 'unknown' | 'yes' | 'no';
-  readonly revealed: boolean | null;
-}
-
-const MAX_REMEMBERED_POSTS = 1000;
 
 interface PostState {
   /** The post as last reported, with its ID once known. */
@@ -91,11 +81,6 @@ interface PostState {
   read: 'read' | 'unread' | undefined;
 }
 
-/** True when asking about `error` again later may get an answer. */
-const isTransient = (error: unknown): boolean =>
-  error instanceof BridgeError &&
-  (error.failure === 'timeout' || error.failure === 'detached' || error.failure === 'cancelled');
-
 interface MutableDockToggle {
   readonly id: string;
   readonly label: string;
@@ -110,9 +95,9 @@ class Filtering {
   readonly #shieldTracker: ContentShieldTracker;
   readonly #stats: NerdStatsRecorder;
   readonly #status: FilterStatusController;
+  readonly #ads: PostAdResolver;
   readonly #dockHost: ScopeFilterHost;
   readonly #states = new Map<HTMLElement, PostState>();
-  readonly #remembered = new Map<string, RememberedPostState>();
   readonly #dockToggles: readonly [MutableDockToggle, MutableDockToggle];
   #settings: FilterSettings;
   #filters: readonly Filter[];
@@ -130,6 +115,7 @@ class Filtering {
     this.#shieldTracker = getContentShieldTracker(ctx.data);
     this.#stats = getNerdStatsRecorder(ctx.data);
     this.#status = createFilterStatus(ctx.scope, ctx.page, ctx.log);
+    this.#ads = new PostAdResolver(ctx.page.bridge, ctx.log);
     this.#settings = settings;
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
@@ -289,7 +275,7 @@ class Filtering {
     if (this.#ctx.scope.disposed) {
       return;
     }
-    this.#ctx.badge(this.#paused ? 0 : this.#ledger.totalCount);
+    this.#ctx.badge(this.#paused ? 0 : this.#ledger.itemCount);
     this.#shieldTracker.setScopeCount('posts', this.#paused ? 0 : this.#ledger.shieldCount);
   }
 
@@ -315,55 +301,13 @@ class Filtering {
       this.#states.set(post.element, state);
     }
     if (post.id !== null && (isNew || prevId !== post.id)) {
-      this.#syncRemembered(state);
+      this.#ads.syncRemembered(state);
     }
     if (this.#paused) {
       this.#markChecked(state);
       return;
     }
     this.#filter(state);
-  }
-
-  #syncRemembered(state: PostState): void {
-    const { id } = state.post;
-    if (id === null) {
-      return;
-    }
-    const saved = this.#remembered.get(id);
-    if (!saved) {
-      this.#remember(state);
-      return;
-    }
-    if (saved.ad === 'yes') {
-      state.ad = 'yes';
-    } else if (saved.ad === 'no' && (state.ad === 'unknown' || state.ad === 'asking')) {
-      state.ad = 'no';
-    }
-    if (state.revealed === null && saved.revealed !== null) {
-      state.revealed = saved.revealed;
-    }
-  }
-
-  #remember(state: PostState): void {
-    const { id } = state.post;
-    if (id === null) {
-      return;
-    }
-    const ad: RememberedPostState['ad'] = state.ad === 'asking' ? 'unknown' : state.ad;
-    if (ad === 'unknown' && state.revealed === null) {
-      return;
-    }
-    const prev = this.#remembered.get(id);
-    if (prev && prev.ad === ad && prev.revealed === state.revealed) {
-      return;
-    }
-    if (!prev && this.#remembered.size >= MAX_REMEMBERED_POSTS) {
-      const oldest = this.#remembered.keys().next().value;
-      if (oldest !== undefined) {
-        this.#remembered.delete(oldest);
-      }
-    }
-    this.#remembered.set(id, { ad, revealed: state.revealed });
   }
 
   #filter(state: PostState, bulk = false): void {
@@ -527,7 +471,7 @@ class Filtering {
       return;
     }
     state.revealed = !(state.revealed ?? isPagePost(state.post));
-    this.#remember(state);
+    this.#ads.remember(state);
     this.#showNote(state);
   }
 
@@ -555,39 +499,16 @@ class Filtering {
 
   /** Asks the page-world side once whether the post is an ad, and filters it again on a yes. */
   #askAd(state: PostState, bulk = false): void {
-    state.ad = 'asking';
     const { element } = state.post;
-    const current = (): boolean => this.#states.get(element) === state && state.ad === 'asking';
-    this.#ctx.page.bridge
-      .postSponsored(element)
-      .then(
-        (sponsored) => {
-          if (!current()) {
-            return;
-          }
-          if (sponsored === true) {
-            state.ad = 'yes';
-            this.#remember(state);
-            if (!this.#paused) {
-              this.#filter(state, bulk);
-            }
-          } else {
-            state.ad = 'no';
-            this.#remember(state);
-            this.#finishAdCheck(state, bulk);
-          }
-        },
-        (error: unknown) => {
-          if (!current()) {
-            return;
-          }
-          // A timeout or a detached post is asked about again on its next update.
-          // Any other failure, such as an unavailable bridge, means it is not an ad.
-          state.ad = isTransient(error) ? 'unknown' : 'no';
-          this.#finishAdCheck(state, bulk);
-        },
-      )
-      .catch((error: unknown) => this.#ctx.log.error('could not filter an ad', error));
+    this.#ads.ask(state, {
+      isCurrent: () => this.#states.get(element) === state && state.ad === 'asking',
+      onSponsored: () => {
+        if (!this.#paused) {
+          this.#filter(state, bulk);
+        }
+      },
+      onSettled: () => this.#finishAdCheck(state, bulk),
+    });
   }
 
   #finishAdCheck(state: PostState, bulk: boolean): void {
@@ -623,7 +544,7 @@ class Filtering {
       return;
     }
     this.#status.forget(post.element);
-    this.#remember(state);
+    this.#ads.remember(state);
     this.#undo(state);
     state.hideReason = null;
     state.post.element.removeAttribute(POST_CHECKED);
@@ -641,8 +562,14 @@ class Filtering {
   #reset(): void {
     this.#navigated = false;
     this.#ledger.clearItems();
+    // Restart right-rail watcher so stale aux counts drop on non-Home routes and do not inflate across visits.
+    if (this.#rail) {
+      this.#rail.dispose();
+      this.#rail = undefined;
+      this.#syncRail();
+    }
     if (this.#states.size === 0) {
-      this.#remembered.clear();
+      this.#ads.clear();
       this.#status.reset();
     } else if (!this.#paused) {
       for (const state of this.#states.values()) {
@@ -666,7 +593,7 @@ class Filtering {
       state.post.element.removeAttribute(POST_CHECKED);
     }
     this.#states.clear();
-    this.#remembered.clear();
+    this.#ads.clear();
     this.#ledger.clearAll();
     this.#shieldTracker.clearScope('posts');
     document.documentElement.removeAttribute(FEED_FILTERING);
@@ -679,10 +606,19 @@ class Filtering {
     if (wantRail && !this.#rail) {
       const rail = scope.child();
       this.#rail = rail;
+      let railAdsHidden = 0;
+      rail.add(() => {
+        if (this.#ledger.setAuxCount('right-rail-ads', 0, 'ad')) {
+          this.#dockHost.scheduleIfChanged();
+        }
+      });
       // Starts the bridge early, so the first feed ads are checked before they paint.
       rail.add(page.bridge.onStatus(() => undefined));
       watchRightRailAds(page, rail, (unit) => {
         this.#stats.recordHidden(unit, 'ad');
+        if (this.#ledger.setAuxCount('right-rail-ads', ++railAdsHidden, 'ad')) {
+          this.#dockHost.scheduleIfChanged();
+        }
       });
     } else if (!wantRail && this.#rail) {
       this.#rail.dispose();

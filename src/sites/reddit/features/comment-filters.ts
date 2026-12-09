@@ -9,29 +9,21 @@
 // - Optional inline thread filter bar above `shreddit-comment-tree` morphing
 //   into a compact lower-right dock on scroll (`ScopeFilterInstrument`)
 
-import type { ContentSignals } from '../../../core/content-signals';
+import type { BodySignalExtractOptions, ContentSignals } from '../../../core/content-signals';
 import type { FilterFields } from '../../../core/filter-engine';
-import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
-import type { FilterableItem } from '../../../features/shared/item-filters';
+import type { CommentFilterItem } from '../../../features/shared/comment-filters';
+import type { RedditPage } from '../feature';
 import { classifyContentSignals, extractBodySignals } from '../../../core/content-signals';
 import { queryDeepFirst } from '../../../core/dom';
+import { readCustomEmojiAlt } from '../../../core/emoji';
 import { createLazyFields } from '../../../core/filter-engine';
 import { OWN_ATTR } from '../../../core/surface';
-import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
-import {
-  bindContentShieldScope,
-  buildThreadShieldOptionSpecs,
-  classifyContentShieldItem,
-} from '../../../features/shared/content-shields';
-import { createItemFilterController } from '../../../features/shared/item-filters';
-import { createDomItemStream } from '../../../features/shared/item-stream';
-import { createRouteThreadBarHost } from '../../../features/shared/scope-filter-bar';
+import { createCommentFiltersFeature } from '../../../features/shared/comment-filters';
 import {
   REDDIT_COMMENT_SHIELD_KEYS,
   REDDIT_COMMENTS_MATCH_POSTS_KEY,
   REDDIT_POST_SHIELD_KEYS,
 } from '../content-shields';
-import { defineRedditFeature } from '../feature';
 import {
   deepTextContent,
   isRedditMentionAnchor,
@@ -46,7 +38,6 @@ const COMMENT_BODY_SELECTOR =
   '[slot="comment"], [id$="-comment-rtjson-content"], [data-testid="comment"]';
 const COMMENT_TEXT_PARTS: readonly string[] = ['text', 'body', 'author'];
 const REDDIT_POST_ID_RE = /\/comments\/([a-z0-9]+)/i;
-const NON_ASCII_RE = /[^\x20-\x7e]/;
 
 /** Walks out of any open `ShadowRoot` so inline filter bars always mount in light DOM where styles & outside-click listeners apply. */
 function lightDomAnchor(el: Element | null): Element | null {
@@ -65,19 +56,6 @@ function redditPostRouteKey(doc: Document): string {
   const pathname = doc.defaultView?.location.pathname ?? location.pathname;
   return REDDIT_POST_ID_RE.exec(pathname)?.[1]?.toLowerCase() ?? pathname;
 }
-
-const COMMENT_FILTER_OPTIONS = buildThreadShieldOptionSpecs({
-  keys: REDDIT_COMMENT_SHIELD_KEYS,
-  matchPrimaryKey: REDDIT_COMMENTS_MATCH_POSTS_KEY,
-  showFilterBarKey: 'reddit_comments_show_filter_bar',
-  nounSingular: 'comment',
-  nounPlural: 'comments',
-  matchDescription:
-    'Automatically mirror your Feed Posts content shields onto thread comments instead of tuning them separately.',
-  barTitle: 'Show inline comment filter bar',
-  barDescription:
-    'Display a unified comment filter bar above Reddit comment trees that morphs into a compact lower-right dock on scroll with presets, live counts, and shield controls.',
-});
 
 /**
  * Walks only `comment`'s own light + open Shadow DOM children, stopping before
@@ -116,6 +94,14 @@ function isCustomEmojiImage(img: Element): boolean {
   const alt = (img.getAttribute('alt') ?? '').trim();
   return alt.startsWith(':') && alt.endsWith(':') && alt.length > 2;
 }
+
+const REDDIT_COMMENT_BODY_OPTIONS: BodySignalExtractOptions = {
+  internalHosts: REDDIT_INTERNAL_HOSTS,
+  skipAttr: OWN_ATTR,
+  pierceShadow: true,
+  isMentionAnchor: isRedditMentionAnchor,
+  readImgAlt: (img) => readCustomEmojiAlt(img, isCustomEmojiImage),
+};
 
 function readCommentAuthor(comment: HTMLElement): string {
   const attr = comment.getAttribute('author')?.trim();
@@ -182,21 +168,7 @@ function detectCommentMedia(bodyEls: readonly Element[]): {
 }
 
 function readCommentSignals(bodyEls: readonly Element[]): ContentSignals {
-  const body = extractBodySignals(bodyEls, {
-    internalHosts: REDDIT_INTERNAL_HOSTS,
-    skipAttr: OWN_ATTR,
-    pierceShadow: true,
-    isMentionAnchor: isRedditMentionAnchor,
-    // Map ASCII `:shortcode:` Snoomojis to a Unicode emoji marker so emoji shields classify them
-    // as emojis rather than written words.
-    readImgAlt: (img) => {
-      if (!isCustomEmojiImage(img)) {
-        return null;
-      }
-      const alt = img.getAttribute('alt')?.trim() ?? '';
-      return NON_ASCII_RE.test(alt) ? alt : '🙂';
-    },
-  });
+  const body = extractBodySignals(bodyEls, REDDIT_COMMENT_BODY_OPTIONS);
   const { hasImage, hasVideo } = detectCommentMedia(bodyEls);
 
   return classifyContentSignals({
@@ -212,11 +184,7 @@ function readCommentSignals(bodyEls: readonly Element[]): ContentSignals {
   });
 }
 
-interface RedditCommentItem extends FilterableItem {
-  readonly readLowerText: () => string;
-}
-
-function parseRedditComment(comment: HTMLElement): RedditCommentItem | null {
+function parseRedditComment(comment: HTMLElement): CommentFilterItem | null {
   if (redditPageType() !== 'post') {
     return null;
   }
@@ -253,111 +221,43 @@ function parseRedditComment(comment: HTMLElement): RedditCommentItem | null {
   };
 }
 
-export default defineRedditFeature({
+export default createCommentFiltersFeature<RedditPage>({
   id: 'reddit_comment_filters',
-  options: COMMENT_FILTER_OPTIONS,
-  setup({ page, options, data, scope, badge }) {
-    const isOnPostRoute = (): boolean => redditPageType() === 'post';
-
-    const syncAll = (): void => {
-      controller.sync();
-      barHost.flush();
-    };
-
-    const shieldBinding = bindContentShieldScope(options, scope, {
-      keys: REDDIT_COMMENT_SHIELD_KEYS,
-      matchPrimaryKey: REDDIT_COMMENTS_MATCH_POSTS_KEY,
-      primaryKeys: REDDIT_POST_SHIELD_KEYS,
-      onChange: syncAll,
-    });
-
-    const commentStream = createDomItemStream<RedditCommentItem>({
-      logName: 'reddit-comments',
-      env: page.env,
-      target: page.locate(REDDIT_COMMENT),
-      recomputeOnUrlChange: true,
-      parse: parseRedditComment,
-    });
-
-    const controller = createItemFilterController<
-      RedditCommentItem,
-      ContentShieldHideReason | null
-    >({
-      source: commentStream,
-      data,
-      scope,
-      badge,
-      itemNoun: 'comment',
-      pierceShadow: true,
-      isActive: isOnPostRoute,
-      onRouteChange: page.onUrlChange,
-      shieldScope: {
-        scopeId: 'comments',
-        isShieldReason: (reason) => reason !== 'custom',
-      },
-      hasBuiltInRules: shieldBinding.hasActive,
-      shouldBuiltInHide: (comment) =>
-        classifyContentShieldItem(
-          shieldBinding.getState(),
-          shieldBinding.getKeywords(),
-          comment.readSignals,
-          comment.readLowerText,
-        ),
-      classifyHidden: (_comment, result) =>
-        result.customHidden || result.builtInReason === 'keyword' ? 'custom' : 'other',
-      onHide: (el) => pauseMediaIn(el, true),
-    });
-
-    const barHost = createRouteThreadBarHost({
-      doc: page.doc,
-      env: page.env,
-      options,
-      scope,
-      controller,
-      source: commentStream,
-      shieldBinding,
-      showBarKey: 'reddit_comments_show_filter_bar',
-      isOnRoute: isOnPostRoute,
-      routeKey: () => redditPostRouteKey(page.doc),
-      onRouteChange: page.onUrlChange,
-      syncRouteActive: true,
-      config: {
-        mode: 'bar-and-dock',
-        tagPrefix: 'reddit-comment',
-        popoverId: 'fs-reddit-comment-popover',
-        nounSingular: 'comment',
-        nounPlural: 'comments',
-        scopeTitle: 'Comment',
-        primaryScopeLabel: 'Feed Posts',
-        mountInline: (bar) => {
-          const tree = lightDomAnchor(
-            queryDeepFirst(
-              page.doc,
-              'shreddit-comment-tree, [data-testid="comments-page-tree"]',
-              OWN_ATTR,
-            ),
-          );
-          if (tree?.parentElement) {
-            tree.before(bar);
-            return true;
-          }
-          const firstComment = lightDomAnchor(
-            queryDeepFirst(page.doc, 'shreddit-comment', OWN_ATTR),
-          );
-          if (firstComment?.parentElement) {
-            firstComment.before(bar);
-            return true;
-          }
-          const main = page.doc.querySelector('main');
-          if (main) {
-            main.prepend(bar);
-            return true;
-          }
-          return false;
-        },
-      },
-    });
-
-    syncAll();
+  logName: 'reddit-comments',
+  target: REDDIT_COMMENT,
+  parse: parseRedditComment,
+  shieldKeys: REDDIT_COMMENT_SHIELD_KEYS,
+  matchPrimaryKey: REDDIT_COMMENTS_MATCH_POSTS_KEY,
+  primaryKeys: REDDIT_POST_SHIELD_KEYS,
+  primaryScopeLabel: 'Feed Posts',
+  showBarKey: 'reddit_comments_show_filter_bar',
+  matchDescription:
+    'Automatically mirror your Feed Posts content shields onto thread comments instead of tuning them separately.',
+  barDescription:
+    'Display a unified comment filter bar above Reddit comment trees that morphs into a compact lower-right dock on scroll with presets, live counts, and shield controls.',
+  pierceShadow: true,
+  pauseMedia: true,
+  isOnRoute: () => redditPageType() === 'post',
+  routeKey: redditPostRouteKey,
+  tagPrefix: 'reddit-comment',
+  mountInline: (doc, bar) => {
+    const tree = lightDomAnchor(
+      queryDeepFirst(doc, 'shreddit-comment-tree, [data-testid="comments-page-tree"]', OWN_ATTR),
+    );
+    if (tree?.parentElement) {
+      tree.before(bar);
+      return true;
+    }
+    const firstComment = lightDomAnchor(queryDeepFirst(doc, 'shreddit-comment', OWN_ATTR));
+    if (firstComment?.parentElement) {
+      firstComment.before(bar);
+      return true;
+    }
+    const main = doc.querySelector('main');
+    if (main) {
+      main.prepend(bar);
+      return true;
+    }
+    return false;
   },
 });

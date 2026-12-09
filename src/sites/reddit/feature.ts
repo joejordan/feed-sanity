@@ -10,6 +10,7 @@ import type { RedditRuntimeStats } from './page-world';
 import {
   bindFeed,
   bindLocate,
+  bindUrlChange,
   bindVideos,
   bindWatch,
   createSiteBridgeRuntime,
@@ -47,7 +48,7 @@ export interface RedditPage extends CapablePage {
   readonly env: DomEnvironment;
   readonly locate: Locate;
   readonly watch: PageWatcher['watch'];
-  readonly onUrlChange: (listener: () => void) => () => void;
+  readonly onUrlChange: PageWatcher['onUrlChange'];
   readonly feed: Pick<
     RedditFeed,
     'onAdd' | 'onRemove' | 'onReset' | 'onTrack' | 'onUntrack' | 'onUpdate'
@@ -141,7 +142,7 @@ export function createRedditPage(
       env,
       locate: bindLocate(locate, binder),
       watch: bindWatch(env, binder),
-      onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
+      onUrlChange: bindUrlChange(env, binder),
       feed: feedWithBridge,
       videos: boundVideos,
       capabilities: {

@@ -10,6 +10,7 @@ import { APP_STORE_BUILD } from '../../platform/store-policy';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
 import { INSTAGRAM_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createInstagramPage, IG_LOCATOR_OVERRIDES } from './feature';
+import igCommentFilters from './features/comment-filters';
 import igDefaultFollowing from './features/default-following';
 import igFeedFilters from './features/feed-filters';
 import igHideClutter from './features/hide-clutter';
@@ -24,6 +25,7 @@ import { isInstagramHost } from './urls';
 export const instagramFeatures: readonly Feature<InstagramPage>[] = [
   igDefaultFollowing,
   igFeedFilters,
+  igCommentFilters,
   igHideClutter,
   igVideoControls,
   // Video download stays out of the App Store build (see APP_STORE_BUILD).

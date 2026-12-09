@@ -65,7 +65,7 @@ function readInstagramDomSignals(article: HTMLElement): {
 
 /** Parts whose text a filter's replace action rewrites on screen. */
 const INSTAGRAM_TEXT_PARTS: readonly string[] = ['text', 'body', 'author', 'hashtags'];
-const IG_INTERNAL_HOSTS: readonly string[] = ['instagram.com', 'instagr.am'];
+export const IG_INTERNAL_HOSTS: readonly string[] = ['instagram.com', 'instagr.am'];
 const OWN_SELECTOR = `[${OWN_ATTR}]`;
 const IG_EXPLICIT_CAPTION_SELECTOR = 'h1, [data-testid="post-caption"]';
 
@@ -83,7 +83,7 @@ const IG_REDIRECT_HOST_RE = /l\.instagram\.com/i;
 const IG_CHROME_INTERNAL_PATH_RE =
   /^\/(?:[A-Za-z0-9._]+|explore\/locations\/[^/]+|reels\/audio\/[^/]+|p\/[^/]+\/liked_by)\/?$/i;
 
-function isInstagramChromeInternalUrl(resolvedUrl: string): boolean {
+export function isInstagramChromeInternalUrl(resolvedUrl: string): boolean {
   try {
     return IG_CHROME_INTERNAL_PATH_RE.test(new URL(resolvedUrl).pathname);
   } catch {
@@ -91,7 +91,7 @@ function isInstagramChromeInternalUrl(resolvedUrl: string): boolean {
   }
 }
 
-function unwrapInstagramHref(href: string): string | null {
+export function unwrapInstagramHref(href: string): string | null {
   if (!IG_REDIRECT_HOST_RE.test(href)) {
     return null;
   }

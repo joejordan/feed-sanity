@@ -7,7 +7,9 @@ import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
+import { YOUTUBE_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createYouTubePage, YOUTUBE_LOCATOR_OVERRIDES } from './feature';
+import ytCommentFilters from './features/comment-filters';
 import ytFeedFilters from './features/feed-filters';
 import ytHideClutter from './features/hide-clutter';
 import ytLiveChat from './features/live-chat';
@@ -22,6 +24,7 @@ import { isYouTubeHost } from './urls';
 
 export const youtubeFeatures: readonly Feature<YouTubePage>[] = [
   ytFeedFilters,
+  ytCommentFilters,
   ytHideClutter,
   ytNavigation,
   ytPlayerControls,
@@ -52,7 +55,7 @@ export const youtubeSite: SiteAdapter<YouTubePage, ReturnType<typeof createYouTu
     const { stats } = page;
     const overrides = data.value(YOUTUBE_LOCATOR_OVERRIDES, readLocatorOverrides);
     return [
-      createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA),
+      createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA, { shields: YOUTUBE_CONTENT_SHIELDS_CONFIG }),
       siteDataPanel({
         siteId: 'youtube',
         siteName: 'YouTube',

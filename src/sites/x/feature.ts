@@ -10,6 +10,7 @@ import type { XNetworkStats } from './page-world';
 import {
   bindFeed,
   bindLocate,
+  bindUrlChange,
   bindVideos,
   bindWatch,
   createSiteBridgeRuntime,
@@ -47,7 +48,7 @@ export interface XPage extends CapablePage {
   readonly env: DomEnvironment;
   readonly locate: Locate;
   readonly watch: PageWatcher['watch'];
-  readonly onUrlChange: (listener: () => void) => () => void;
+  readonly onUrlChange: PageWatcher['onUrlChange'];
   /** Opens Feed Sanity's Options dialog, optionally jumping straight to `initialSection`. */
   readonly openOptions: (initialSection?: string) => void;
   /** Enables or disables MAIN-world Network Tap stripping of promoted timeline entries. */
@@ -126,7 +127,7 @@ export function createXPage(
       env,
       locate: bindLocate(locate, binder),
       watch: bindWatch(env, binder),
-      onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
+      onUrlChange: bindUrlChange(env, binder),
       openOptions,
       setStripPromoted: (enabled) => {
         if (enabled === stripPromoted) {

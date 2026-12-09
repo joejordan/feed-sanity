@@ -64,6 +64,14 @@ export function bindWatch(
   };
 }
 
+export function bindUrlChange(
+  watcher: Pick<PageWatcher, 'onUrlChange'>,
+  { listen }: Binder,
+): PageWatcher['onUrlChange'] {
+  return (listener, options) =>
+    listen((guarded) => watcher.onUrlChange(guarded, options), listener);
+}
+
 interface FeedLike<T extends FeedItem> {
   onTrack: (listener: (item: T) => void) => () => void;
   onUntrack: (listener: (item: T) => void) => () => void;

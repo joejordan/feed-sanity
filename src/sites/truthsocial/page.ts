@@ -1,4 +1,4 @@
-import type { PageWatcher } from '../../core/page-watcher';
+import type { PageWatcher, UrlChangeOptions } from '../../core/page-watcher';
 import { scrubCommonPii } from '../../core/pii';
 
 const AUTH_STORAGE_KEY = 'truth:auth';
@@ -179,6 +179,7 @@ export function truthSocialRouteKey(loc: Pick<Location, 'pathname' | 'search'> =
 export function onTruthSocialRouteChange(
   watcher: Pick<PageWatcher, 'onUrlChange'>,
   listener: (nextRouteKey: string) => void,
+  options?: UrlChangeOptions,
 ): () => void {
   let lastKey = truthSocialRouteKey();
   return watcher.onUrlChange(() => {
@@ -188,7 +189,7 @@ export function onTruthSocialRouteChange(
     }
     lastKey = nextKey;
     listener(nextKey);
-  });
+  }, options);
 }
 
 /**

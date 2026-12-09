@@ -40,6 +40,22 @@ export function normalizeEmojiSpamMax(value: number): number {
 }
 
 /**
+ * Returns the Unicode emoji representation for a host custom-emoji `<img>`
+ * (mapping ASCII `:shortcode:` alts like `:snoo_smile:` to a neutral Unicode
+ * emoji marker so emoji shields classify them as emojis rather than words).
+ */
+export function readCustomEmojiAlt(
+  img: Element,
+  isEmojiImg: (img: Element) => boolean,
+): string | null {
+  if (!isEmojiImg(img)) {
+    return null;
+  }
+  const alt = img.getAttribute('alt')?.trim() ?? '';
+  return NON_ASCII_RE.test(alt) ? alt : '🙂';
+}
+
+/**
  * Counts complete UTS #51 Unicode emoji sequences in `raw`, stopping early once
  * `stopAt` matches have been found.
  */

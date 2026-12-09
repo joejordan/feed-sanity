@@ -26,6 +26,7 @@ import {
   mountScopeFilterInstrument,
   SCOPE_FILTER_BAR_STYLE_ID,
 } from './scope-filter-bar';
+import { createFakeItemSource } from './testing';
 
 function makeTestPlatform(initial: Record<string, unknown>): {
   readonly store: ReturnType<typeof inMemoryStore>;
@@ -610,15 +611,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       onChange: () => undefined,
     });
 
-    const addListeners = new Set<(item: { element: HTMLElement }) => void>();
-    const source = {
-      onAdd(fn: (item: { element: HTMLElement }) => void) {
-        addListeners.add(fn);
-        // Synchronous initial replay (just like SiteFeed / createDomItemStream)
-        fn({ element: itemEl });
-        return () => addListeners.delete(fn);
-      },
-    };
+    const fake = createFakeItemSource([{ element: itemEl }]);
 
     const routeKey = (): string => /\/thread\/([^/?#]+)/.exec(location.pathname)?.[1] ?? '';
 
@@ -628,7 +621,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       options,
       scope,
       controller,
-      source,
+      source: fake.source,
       shieldBinding,
       showBarKey: 'demo_show_bar',
       isOnRoute: () => location.pathname.startsWith('/thread/'),
@@ -670,9 +663,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     history.pushState({}, '', '/thread/def');
     globalThis.dispatchEvent(new PopStateEvent('popstate'));
     expect(host.isConnected()).toBe(false);
-    for (const fn of addListeners) {
-      fn({ element: itemEl });
-    }
+    fake.emitAdd({ element: itemEl });
     await vi.waitFor(() => expect(host.isConnected()).toBe(true));
 
     // 4. Toggling `demo_show_bar` off while paused auto-resumes and unmounts cleanly.

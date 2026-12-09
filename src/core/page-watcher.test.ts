@@ -443,6 +443,50 @@ describe('PageWatcher', () => {
       navigation.dispatchEvent(new Event('currententrychange'));
       expect(listener).toHaveBeenCalledTimes(1);
     });
+
+    it('runs teardown-phase listeners strictly before default listeners regardless of registration order', () => {
+      const order: string[] = [];
+      later(watcher.onUrlChange(() => order.push('default-first')));
+      const stopTeardown = watcher.onUrlChange(() => order.push('teardown-second'), {
+        phase: 'teardown',
+      });
+      later(watcher.onUrlChange(() => order.push('default-third')));
+
+      history.pushState({}, '', '/status/123');
+      dispatchEvent(new PopStateEvent('popstate'));
+      expect(order).toEqual(['teardown-second', 'default-first', 'default-third']);
+
+      order.length = 0;
+      stopTeardown();
+      history.pushState({}, '', '/home');
+      dispatchEvent(new PopStateEvent('popstate'));
+      expect(order).toEqual(['default-first', 'default-third']);
+    });
+
+    it('does not invoke default listeners added during teardown for the same navigation, nor ones removed during teardown', () => {
+      const fired: string[] = [];
+      let stopToRemove: (() => void) | undefined;
+      stopToRemove = watcher.onUrlChange(() => fired.push('removed-during-teardown'));
+      later(
+        watcher.onUrlChange(
+          () => {
+            fired.push('teardown');
+            stopToRemove?.();
+            later(watcher.onUrlChange(() => fired.push('added-during-teardown')));
+          },
+          { phase: 'teardown' },
+        ),
+      );
+
+      history.pushState({}, '', '/status/999');
+      dispatchEvent(new PopStateEvent('popstate'));
+      expect(fired).toEqual(['teardown']);
+
+      fired.length = 0;
+      history.pushState({}, '', '/status/1000');
+      dispatchEvent(new PopStateEvent('popstate'));
+      expect(fired).toEqual(['teardown', 'added-during-teardown']);
+    });
   });
 
   describe('waitForElement', () => {

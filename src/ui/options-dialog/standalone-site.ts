@@ -51,6 +51,7 @@ import { X_LOCATOR_OVERRIDES } from '../../sites/x/feature';
 import { readSavedVideoSpeed, X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { xFeatures } from '../../sites/x/index';
+import { YOUTUBE_CONTENT_SHIELDS_CONFIG } from '../../sites/youtube/content-shields';
 import { YOUTUBE_LOCATOR_OVERRIDES } from '../../sites/youtube/feature';
 import { YOUTUBE_FILTER_SCHEMA } from '../../sites/youtube/filter-schema';
 import { youtubeFeatures } from '../../sites/youtube/index';
@@ -96,7 +97,9 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   youtube: {
     features: youtubeFeatures,
     locatorKey: YOUTUBE_LOCATOR_OVERRIDES,
-    createFilterPanels: (data) => [createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA)],
+    createFilterPanels: (data) => [
+      createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA, { shields: YOUTUBE_CONTENT_SHIELDS_CONFIG }),
+    ],
   },
   instagram: {
     features: instagramFeatures,

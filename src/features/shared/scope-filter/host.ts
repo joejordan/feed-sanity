@@ -1,0 +1,251 @@
+import type { DomEnvironment } from '../../../core/dom-env';
+import type { Options } from '../../../core/options';
+import type { PageWatcher } from '../../../core/page-watcher';
+import type { Scope } from '../../../core/scope';
+import type { ContentShieldScopeBinding } from '../content-shields';
+import type { FilterableItem, ItemFilterController, ItemFilterSource } from '../item-filters';
+import type {
+  ScopeExtraToggleItem,
+  ScopeFilterHost,
+  ScopeFilterHostController,
+  ScopeFilterHostExtraState,
+  ScopeFilterInstrumentConfig,
+  ScopeFilterInstrumentController,
+  ScopeFilterInstrumentHandlers,
+} from './types';
+import { watchOptionScope } from '../../../core/options';
+import { createShieldPatchHandler } from '../content-shields';
+import { mountScopeFilterInstrument } from './instrument';
+
+/**
+ * Manages a `ScopeFilterInstrument`'s mount/reconnect, version-gated
+ * controller-flush subscription, default `toggleReveal` handler, auto-resume on
+ * unmount while paused, and `Scope`-bound teardown lifecycle.
+ */
+export function createScopeFilterHost(opts: {
+  readonly doc: Document;
+  readonly scope: Scope;
+  readonly config: ScopeFilterInstrumentConfig;
+  readonly controller: ScopeFilterHostController;
+  readonly handlers?: ScopeFilterInstrumentHandlers;
+  readonly shouldMount: () => boolean;
+  readonly canSchedule?: () => boolean;
+  readonly getExtraState?: () => ScopeFilterHostExtraState;
+}): ScopeFilterHost {
+  let instrument: ScopeFilterInstrumentController | null = null;
+  let flushQueued = false;
+  let lastRenderedVersion = -1;
+  let lastRenderedPaused = false;
+  let lastRenderedActive = false;
+
+  const isConnected = (): boolean => Boolean(instrument?.root.isConnected);
+
+  const remove = (): void => {
+    flushQueued = false;
+    lastRenderedVersion = -1;
+    instrument?.dispose();
+    instrument = null;
+  };
+
+  const resolvedHandlers: ScopeFilterInstrumentHandlers = {
+    toggleReveal: () => {
+      opts.controller.togglePaused();
+      flush();
+    },
+    ...opts.handlers,
+  };
+
+  const flush = (): void => {
+    flushQueued = false;
+    if (opts.scope.disposed) {
+      return;
+    }
+    if (!opts.shouldMount()) {
+      remove();
+      if (opts.controller.isPaused()) {
+        opts.controller.setPaused(false);
+      }
+      return;
+    }
+    if (!instrument || !instrument.root.isConnected) {
+      instrument?.dispose();
+      instrument = mountScopeFilterInstrument(opts.doc, opts.config, resolvedHandlers);
+    }
+    if (!instrument) {
+      lastRenderedVersion = -1;
+      return;
+    }
+    const paused = opts.controller.isPaused();
+    const active = opts.controller.hasActiveRules();
+    lastRenderedVersion = opts.controller.ledger.version;
+    lastRenderedPaused = paused;
+    lastRenderedActive = active;
+    instrument.update({
+      ledger: opts.controller.ledger,
+      hasHideRule: active,
+      revealAllActive: paused,
+      ...opts.getExtraState?.(),
+    });
+  };
+
+  const scheduleFlush = (): void => {
+    if (flushQueued || opts.scope.disposed) {
+      return;
+    }
+    if (!instrument && opts.canSchedule && !opts.canSchedule()) {
+      return;
+    }
+    flushQueued = true;
+    queueMicrotask(() => {
+      if (flushQueued) {
+        flush();
+      }
+    });
+  };
+
+  const scheduleIfChanged = (): void => {
+    if (
+      opts.controller.ledger.version !== lastRenderedVersion ||
+      opts.controller.isPaused() !== lastRenderedPaused ||
+      opts.controller.hasActiveRules() !== lastRenderedActive ||
+      (opts.controller.ledger.totalCount > 0 && !isConnected())
+    ) {
+      scheduleFlush();
+    }
+  };
+
+  if (opts.controller.onFlush) {
+    opts.scope.add(opts.controller.onFlush(scheduleIfChanged));
+  }
+  opts.scope.add(remove);
+
+  return {
+    flush,
+    scheduleFlush,
+    scheduleIfChanged,
+    remove,
+    isConnected,
+  };
+}
+
+/**
+ * Wires a route-scoped thread filter bar (`bar-and-dock`) with:
+ * - `showBarKey` option scoping via `watchOptionScope`
+ * - route-scoped item presence tracking (`env.whileOnRoute` + `source.onAdd`)
+ * - Content Shield popover patching & `matchPrimary` status reflection
+ * - phased `'teardown'` route transitions so outgoing bars/controllers always
+ *   reset before `whileOnRoute` / item sources refresh on incoming routes
+ */
+export function createRouteThreadBarHost<Item extends FilterableItem>(opts: {
+  readonly doc: Document;
+  readonly env: Pick<DomEnvironment, 'whileOnRoute'>;
+  readonly options: Pick<Options, 'get' | 'watch'>;
+  readonly scope: Scope;
+  readonly controller: ItemFilterController;
+  readonly source: Pick<ItemFilterSource<Item>, 'onAdd'>;
+  readonly shieldBinding: ContentShieldScopeBinding;
+  readonly showBarKey: string;
+  readonly isOnRoute: () => boolean;
+  /** Optional stable identity for the current thread (e.g. post/status ID) so same-thread hash/query/lightbox URL changes keep the bar mounted. */
+  readonly routeKey?: () => string;
+  readonly onRouteChange: PageWatcher['onUrlChange'];
+  readonly config: ScopeFilterInstrumentConfig;
+  readonly getExtraToggles?: () => readonly ScopeExtraToggleItem[];
+  /** When true, syncs the controller's route activation state (`controller.sync(false)`) on route changes. */
+  readonly syncRouteActive?: boolean;
+}): ScopeFilterHost {
+  const resolveRouteKey = (onRoute: boolean): string => {
+    if (!onRoute) {
+      return '';
+    }
+    return opts.routeKey ? opts.routeKey() : 'on';
+  };
+
+  let showFilterBar = opts.options.get(opts.showBarKey) === true;
+  let hadItemsOnRoute = false;
+  let wasOnRoute = opts.isOnRoute();
+  let lastRouteKey = resolveRouteKey(wasOnRoute);
+
+  const barHost = createScopeFilterHost({
+    doc: opts.doc,
+    scope: opts.scope,
+    controller: opts.controller,
+    config: opts.config,
+    handlers: {
+      patchShields: createShieldPatchHandler(opts.shieldBinding, opts.controller.isPaused, () =>
+        opts.controller.setPaused(false),
+      ),
+    },
+    shouldMount: () =>
+      showFilterBar &&
+      opts.isOnRoute() &&
+      (opts.controller.isPaused() ||
+        opts.controller.hasActiveRules() ||
+        opts.controller.ledger.totalCount > 0 ||
+        hadItemsOnRoute),
+    canSchedule: () => showFilterBar && opts.isOnRoute(),
+    getExtraState: () => ({
+      matchPrimary: opts.shieldBinding.isMatchingPrimary(),
+      shields: opts.shieldBinding.getState(),
+      ...(opts.getExtraToggles ? { extraToggles: opts.getExtraToggles() } : {}),
+    }),
+  });
+
+  // Subscribe in `'teardown'` phase so outgoing route resets always execute strictly
+  // before `whileOnRoute` activates/replays and before item sources refresh.
+  opts.scope.add(
+    opts.onRouteChange(
+      () => {
+        const onRoute = opts.isOnRoute();
+        const nextKey = resolveRouteKey(onRoute);
+        if (!onRoute && !wasOnRoute) {
+          return;
+        }
+        if (onRoute && wasOnRoute && nextKey === lastRouteKey) {
+          // Same thread URL tweak (e.g. `#hash`, `?sort=`, or `/photo/1` lightbox): keep `hadItemsOnRoute` and bar intact.
+          if (showFilterBar && !barHost.isConnected()) {
+            barHost.scheduleFlush();
+          }
+          return;
+        }
+        wasOnRoute = onRoute;
+        lastRouteKey = nextKey;
+        hadItemsOnRoute = false;
+        barHost.remove();
+        if (opts.syncRouteActive) {
+          opts.controller.sync(false);
+        }
+        if (onRoute) {
+          barHost.scheduleFlush();
+        }
+      },
+      { phase: 'teardown' },
+    ),
+  );
+
+  watchOptionScope(opts.options, opts.scope, opts.showBarKey, (barOptScope) => {
+    showFilterBar = true;
+    opts.env.whileOnRoute(barOptScope, opts.isOnRoute, (routeScope) => {
+      routeScope.add(
+        opts.source.onAdd(() => {
+          const shouldFlush = !hadItemsOnRoute || !barHost.isConnected();
+          hadItemsOnRoute = true;
+          if (shouldFlush) {
+            barHost.scheduleFlush();
+          }
+        }),
+      );
+      routeScope.add(() => {
+        hadItemsOnRoute = false;
+        barHost.remove();
+      });
+    });
+    barOptScope.add(() => {
+      showFilterBar = false;
+      barHost.flush();
+    });
+    barHost.flush();
+  });
+
+  return barHost;
+}

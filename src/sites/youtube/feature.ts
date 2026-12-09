@@ -10,6 +10,7 @@ import type { YouTubeRuntimeStats } from './page-world';
 import {
   bindFeed,
   bindLocate,
+  bindUrlChange,
   bindVideos,
   bindWatch,
   createSiteBridgeRuntime,
@@ -48,7 +49,7 @@ export interface YouTubePage extends CapablePage {
   readonly bridge: PageBridge;
   readonly locate: Locate;
   readonly watch: PageWatcher['watch'];
-  readonly onUrlChange: (listener: () => void) => () => void;
+  readonly onUrlChange: PageWatcher['onUrlChange'];
   readonly onNavigate: (listener: (pageType: string | null) => void) => () => void;
   readonly runPlayerCommand: (payload: Record<string, unknown>) => Promise<unknown>;
   readonly feed: Pick<
@@ -173,7 +174,7 @@ export function createYouTubePage(
       bridge: runtime.bridge,
       locate: bindLocate(locate, binder),
       watch: bindWatch(env, binder),
-      onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
+      onUrlChange: bindUrlChange(env, binder),
       onNavigate,
       runPlayerCommand,
       feed: feedWithBridge,

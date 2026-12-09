@@ -77,20 +77,25 @@ export const EMOJI_MODE_CHOICES: readonly ModeChoice<EmojiFilterMode>[] = [
   { value: 'limit', label: 'Limit' },
 ];
 
-/** Builds a single-scope `'posts'` `ContentShieldsConfig` for sites without separate reply scopes. */
+/** Builds a single-scope `ContentShieldsConfig` (defaults to `'posts'` for feed-only sites). */
 export function singleScopeShieldsConfig(
   siteName: string,
   keys: ContentShieldOptionKeys,
   label = 'Posts',
+  meta?: {
+    readonly id?: string;
+    readonly nounSingular?: string;
+    readonly nounPlural?: string;
+  },
 ): ContentShieldsConfig {
   return {
     siteName,
     scopes: [
       {
-        id: 'posts',
+        id: meta?.id ?? 'posts',
         label,
-        nounSingular: 'post',
-        nounPlural: 'posts',
+        nounSingular: meta?.nounSingular ?? 'post',
+        nounPlural: meta?.nounPlural ?? 'posts',
         keys,
       },
     ],
@@ -238,29 +243,35 @@ export function buildContentShieldOptionSpecs(
 
 /**
  * Generates standard `OptionSpec` entries for a thread scope (comments/replies):
- * the hidden `matchPrimaryKey` toggle, all `ContentShieldOptionKeys` specs, and
- * the inline filter bar toggle under `'Comments' / 'Thread Reading Aids'`.
+ * the optional hidden `matchPrimaryKey` toggle, all `ContentShieldOptionKeys`
+ * specs, and the inline filter bar toggle under `'Comments' / 'Thread Reading Aids'`.
  */
 export function buildThreadShieldOptionSpecs(opts: {
   readonly keys: ContentShieldOptionKeys;
-  readonly matchPrimaryKey: string;
+  readonly matchPrimaryKey?: string;
   readonly showFilterBarKey: string;
   readonly nounSingular: string;
   readonly nounPlural: string;
-  readonly matchDescription: string;
+  readonly matchDescription?: string;
   readonly barTitle: string;
   readonly barDescription: string;
 }): Record<string, OptionSpec> {
   return {
-    [opts.matchPrimaryKey]: {
-      section: 'Filtering',
-      group: 'Content shields',
-      hiddenInList: true,
-      title: `Use the same shields as Feed Posts for ${opts.nounPlural}`,
-      description: opts.matchDescription,
-      keywords: [opts.nounPlural, 'posts', 'mirror', 'sync', 'same', 'shields'],
-      default: false,
-    },
+    ...(opts.matchPrimaryKey
+      ? {
+          [opts.matchPrimaryKey]: {
+            section: 'Filtering',
+            group: 'Content shields',
+            hiddenInList: true,
+            title: `Use the same shields as Feed Posts for ${opts.nounPlural}`,
+            description:
+              opts.matchDescription ??
+              `Automatically mirror your Feed Posts content shields onto ${opts.nounPlural} instead of tuning them separately.`,
+            keywords: [opts.nounPlural, 'posts', 'mirror', 'sync', 'same', 'shields'],
+            default: false,
+          },
+        }
+      : {}),
     ...buildContentShieldOptionSpecs(opts.keys, {
       section: 'Filtering',
       group: 'Content shields',

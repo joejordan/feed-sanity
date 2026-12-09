@@ -3,11 +3,12 @@ import type { Filter } from '../../core/filter-types';
 import type { Badge, Platform } from '../../core/platform';
 import { CUSTOM_FILTERS_KEY, newAction, newCondition, newFilter } from '../../core/filter-types';
 import { startSite } from '../../core/site';
-import { HIDDEN_ATTR } from '../../core/surface';
+import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { enforceStrictTrustedTypes, inMemoryStore } from '../../core/testing';
 import { applyThemePreset, DEFAULT_THEME_DOCUMENT } from '../../core/theming';
 import { setUserThemeCss } from '../../ui/mount';
 import { youtubeSite } from '.';
+import { YT_COMMENT_SHIELD_KEYS } from './content-shields';
 import {
   countChatMessageEmojis,
   countUnicodeEmojis,
@@ -1040,5 +1041,158 @@ describe('youtubeSite adapter (Polymer/ViewModel, strict Trusted Types, Watch Qo
     expect(visibleRow.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
     expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
     expect(offset.style.height).toBe('640px');
+  });
+
+  it('filters YouTube Watch comments with Content Shields, isolates top-level comments from replies, supports Keep rules, mounts bar-and-dock, and yields feed dock on /watch', async () => {
+    history.replaceState({}, '', '/watch?v=abc123def45');
+
+    const watch = document.createElement('ytd-watch-flexy');
+    const comments = document.createElement('ytd-comments');
+    comments.id = 'comments';
+    const contents = document.createElement('div');
+    contents.id = 'contents';
+
+    const makeThread = (
+      id: string,
+      author: string,
+      buildBody: (body: HTMLElement) => void,
+      replyLink?: string,
+    ) => {
+      const thread = document.createElement('ytd-comment-thread-renderer');
+      const comment = document.createElement('ytd-comment-view-model');
+      comment.id = 'comment';
+      const authorEl = document.createElement('a');
+      authorEl.id = 'author-text';
+      authorEl.href = `/@${author}`;
+      authorEl.textContent = `@${author}`;
+      const permalink = document.createElement('a');
+      permalink.href = `/watch?v=abc123def45&lc=${id}`;
+      const body = document.createElement('span');
+      body.id = 'content-text';
+      buildBody(body);
+      comment.append(authorEl, permalink, body);
+      thread.append(comment);
+      if (replyLink) {
+        const replies = document.createElement('ytd-comment-replies-renderer');
+        replies.id = 'replies';
+        const replyAnchor = document.createElement('a');
+        replyAnchor.href = replyLink;
+        replyAnchor.textContent = 'reply spam link';
+        replies.append(replyAnchor);
+        thread.append(replies);
+      }
+      return thread;
+    };
+
+    // Parent comment is clean, while its nested #replies contains an external link (must NOT leak!).
+    const cleanWithReplyLink = makeThread(
+      'lc_clean',
+      'devviewer',
+      (body) => {
+        body.textContent = 'Really clear explanation of the memory model.';
+      },
+      'https://example.com/spam-in-reply',
+    );
+    // Comment with YouTube redirect external link AND an external `/redirect?q=` spoof attempt.
+    const externalRedirect = makeThread('lc_ext', 'spambot', (body) => {
+      const a = document.createElement('a');
+      a.href = 'https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com%2Fscam';
+      a.textContent = 'Check my profile link';
+      body.append('Click here ', a);
+    });
+    const spoofRedirect = makeThread('lc_spoof', 'phisher', (body) => {
+      const a = document.createElement('a');
+      a.href = 'https://spam.example/redirect?q=';
+      a.textContent = 'Empty q redirect';
+      body.append('Open ', a);
+    });
+    // Custom YouTube emoji-only comment (`img.yt-core-attributed-string__image-element`).
+    const customEmojiOnly = makeThread('lc_emoji', 'reactbot', (body) => {
+      const img = document.createElement('img');
+      img.className = 'yt-core-attributed-string__image-element';
+      img.src = 'https://yt3.ggpht.com/emoji.png';
+      img.alt = ':custom_fire:';
+      body.append(img);
+    });
+    // Keyword-matched comment vs allowlisted Keep comment.
+    const keywordComment = makeThread('lc_kw', 'shill', (body) => {
+      body.textContent = 'Free airdrop giveaway in bio';
+    });
+    const keptComment = makeThread('lc_kept', 'creator', (body) => {
+      body.textContent = 'Warning: ignore any airdrop scams in replies!';
+    });
+
+    // Include a hidden Watch `#related` ad card so `yt_feed_filters` has `totalCount > 0`,
+    // making the "feed dock yields on /watch" assertion non-vacuous.
+    const related = document.createElement('div');
+    related.id = 'related';
+    const relatedAd = document.createElement('ytd-ad-slot-renderer');
+    relatedAd.textContent = 'Sponsored sidebar card';
+    related.append(relatedAd);
+
+    contents.append(
+      cleanWithReplyLink,
+      externalRedirect,
+      spoofRedirect,
+      customEmojiOnly,
+      keywordComment,
+      keptComment,
+    );
+    comments.append(contents);
+    watch.append(comments, related);
+    document.body.append(watch);
+
+    const { platform } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_hide_sponsored: true,
+        [YT_COMMENT_SHIELD_KEYS.linkMode]: 'external',
+        [YT_COMMENT_SHIELD_KEYS.emojiMode]: 'emoji-only',
+        [YT_COMMENT_SHIELD_KEYS.keywords!]: 'airdrop',
+      },
+      [`v2/youtube/anonymous/${CUSTOM_FILTERS_KEY}`]: [
+        newFilter({
+          name: 'Keep creator',
+          conditions: [{ ...newCondition(), part: 'channel', values: ['@creator'] }],
+          actions: [{ kind: 'keep' }],
+        }),
+      ],
+    });
+
+    const failed = await startSite(youtubeSite, platform);
+    expect(failed).toEqual([]);
+
+    // Watch `#related` ad IS hidden by `yt_feed_filters`, yet `yt-feed-dock` yields cleanly on `/watch`
+    // while `yt-comment-bar` mounts before `ytd-comments#comments #contents`.
+    expect(relatedAd.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(document.querySelector(`[${OWN_ATTR}="yt-feed-dock"]`)).toBeNull();
+    const bar = document.querySelector<HTMLElement>(`[${OWN_ATTR}="yt-comment-bar"]`)!;
+    expect(bar).not.toBeNull();
+    expect(bar.nextElementSibling).toBe(contents);
+
+    expect(cleanWithReplyLink.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(keptComment.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(externalRedirect.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(spoofRedirect.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(customEmojiOnly.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(keywordComment.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // "Show all" pauses and "Resume" re-hides synchronously.
+    const revealBtn = bar.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="yt-comment-reveal"]`)!;
+    revealBtn.click();
+    expect(externalRedirect.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(customEmojiOnly.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(revealBtn.textContent).toBe('Resume');
+
+    revealBtn.click();
+    expect(externalRedirect.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(customEmojiOnly.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // Navigating away to `/` tears down comment filtering and unmounts `yt-comment-bar`.
+    history.pushState({}, '', '/');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(document.querySelector(`[${OWN_ATTR}="yt-comment-bar"]`)).toBeNull();
+      expect(externalRedirect.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    });
   });
 });

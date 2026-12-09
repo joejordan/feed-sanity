@@ -2,6 +2,7 @@ import type { SiteFeedItem } from '../../shared/feed';
 import type { YouTubePage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
 import { isWatchedYouTubeCard } from '../feed';
+import { youtubePageType } from '../page';
 import { YT_FEED_ITEM_SELECTOR } from '../selectors';
 
 /**
@@ -35,5 +36,10 @@ export default createFeedFiltersFeature<YouTubePage>({
       matches: (item) => isWatchedYouTubeCard(item.element, (item as SiteFeedItem).meta),
     },
   ],
-  floatingDock: {},
+  floatingDock: {
+    shouldShowOnRoute: () => {
+      const kind = youtubePageType();
+      return kind !== 'watch' && kind !== 'shorts';
+    },
+  },
 });

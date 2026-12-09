@@ -5,7 +5,7 @@ import type { Locate, LocatorStats } from '../../core/locator';
 import type { OptionSpecs } from '../../core/options';
 import type { PageWatcher } from '../../core/page-watcher';
 import type { SavedData } from '../../core/saved';
-import { bindLocate, bindThreads, bindWatch } from '../../core/bind';
+import { bindLocate, bindThreads, bindUrlChange, bindWatch } from '../../core/bind';
 import { createDomEnvironment } from '../../core/dom-env';
 import { defineFeature as defineCoreFeature } from '../../core/feature';
 import {
@@ -33,7 +33,7 @@ export interface GmailPage extends CapablePage {
   readonly env: DomEnvironment;
   readonly locate: Locate;
   readonly watch: PageWatcher['watch'];
-  readonly onUrlChange: (listener: () => void) => () => void;
+  readonly onUrlChange: PageWatcher['onUrlChange'];
   readonly threads: Pick<GmailThreadList, 'onAdd' | 'onRemove'> &
     Partial<Pick<GmailThreadList, 'onReset'>>;
   readonly capabilities: SiteCapabilities;
@@ -69,7 +69,7 @@ export function createGmailPage(
       env,
       locate: bindLocate(locate, binder),
       watch: bindWatch(env, binder),
-      onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
+      onUrlChange: bindUrlChange(env, binder),
       threads: boundThreads,
       capabilities: {
         threads: boundThreads,

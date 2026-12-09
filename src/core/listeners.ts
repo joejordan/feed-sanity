@@ -41,6 +41,20 @@ export class Listeners<T extends unknown[] = []> {
     this.#listeners.clear();
   }
 
+  /** Captures the currently registered listeners so later additions do not fire in an in-flight dispatch. */
+  snapshot(): Array<(...args: T) => void> {
+    return [...this.#listeners];
+  }
+
+  /** Emits only to listeners present in `snapshot` that remain subscribed. */
+  emitSnapshot(snapshot: readonly ((...args: T) => void)[], ...args: T): void {
+    for (const listener of snapshot) {
+      if (this.#listeners.has(listener)) {
+        callSafely(this.#log, listener, ...args);
+      }
+    }
+  }
+
   emit(...args: T): void {
     for (const listener of this.#listeners) {
       callSafely(this.#log, listener, ...args);

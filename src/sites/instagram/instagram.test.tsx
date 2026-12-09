@@ -3,11 +3,17 @@ import type { Badge, Platform } from '../../core/platform';
 import type { NetworkTapHost } from '../../engines/network-tap';
 import { PageBridge } from '../../core/bridge';
 import { createDomEnvironment } from '../../core/dom-env';
+import { CUSTOM_FILTERS_KEY, newCondition, newFilter } from '../../core/filter-types';
 import { Locators } from '../../core/locator';
 import { startSite } from '../../core/site';
-import { HIDDEN_ATTR } from '../../core/surface';
+import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
 import { instagramSite } from '.';
+import {
+  IG_COMMENT_SHIELD_KEYS,
+  IG_COMMENTS_MATCH_POSTS_KEY,
+  IG_POST_SHIELD_KEYS,
+} from './content-shields';
 import { isPlainInstagramHome } from './features/default-following';
 import { InstagramFeed } from './feed';
 import { startInstagramPageWorld } from './page-world';
@@ -583,5 +589,152 @@ describe('instagramSite adapter and features', () => {
     );
     expect(seen).toEqual([{ isAd: false, isSuggested: false }]);
     stop();
+  });
+
+  it('filters Instagram post comments with Content Shields, mirrors Feed Posts shields, isolates nested replies, mounts bar-and-dock, and yields feed dock on /p/ routes', async () => {
+    history.replaceState({}, '', '/p/POST123/');
+
+    const main = document.createElement('main');
+    const ul = document.createElement('ul');
+
+    const makeIgComment = (
+      id: string,
+      author: string,
+      buildBody: (el: HTMLElement) => void,
+    ): HTMLElement => {
+      const li = document.createElement('li');
+      li.dataset.testid = 'post-comment-root';
+      li.id = id;
+      // Wrap author link & comment permalink inside nested wrappers (matching real Instagram DOM)
+      // to verify wrapped chrome links never leak into `internalLinkUrls`.
+      const headerWrap = document.createElement('div');
+      const authorLink = document.createElement('a');
+      authorLink.href = `/${author}/`;
+      authorLink.textContent = author;
+      const permalink = document.createElement('a');
+      permalink.href = `/p/POST123/c/${id.replace(/\D/g, '') || '1'}/`;
+      const time = document.createElement('time');
+      time.textContent = '1h';
+      permalink.append(time);
+      headerWrap.append(authorLink, permalink);
+
+      const bodyWrap = document.createElement('span');
+      buildBody(bodyWrap);
+      const replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.textContent = 'Reply';
+      li.append(headerWrap, ' ', bodyWrap, replyBtn);
+      return li;
+    };
+
+    // Clean parent comment whose nested child reply is emoji-only (child must NOT leak into parent!).
+    const cleanParent = makeIgComment('ig-c-1', 'alice', (span) => {
+      span.textContent = 'Awesome lighting and composition on this shot.';
+    });
+    const childEmoji = makeIgComment('ig-c-2', 'reactbot', (span) => {
+      span.textContent = '🔥🔥🔥';
+    });
+    cleanParent.append(childEmoji);
+
+    const externalLinkComment = makeIgComment('ig-c-3', 'spambot', (span) => {
+      const a = document.createElement('a');
+      a.href = 'https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fpromo';
+      a.textContent = 'example.com/promo';
+      span.append('Check ', a);
+    });
+    const kwComment = makeIgComment('ig-c-4', 'shill', (span) => {
+      // Include muted keyword inside a `#hashtag` anchor to prove raw comment text preserves hashtags.
+      const tag = document.createElement('a');
+      tag.href = '/explore/tags/promo/';
+      tag.textContent = '#promo';
+      span.append('Check ', tag, ' giveaways!');
+    });
+    const keptComment = makeIgComment('ig-c-5', 'vipfriend', (span) => {
+      span.textContent = 'Loved the promo behind-the-scenes!';
+    });
+
+    // Include a non-focal Sponsored feed `<article>` so `ig_feed_filters` has `totalCount > 0`,
+    // making the "feed dock yields on /p/" assertion non-vacuous.
+    const adArticle = document.createElement('article');
+    const adLink = document.createElement('a');
+    adLink.href = '/p/OTHER_AD/';
+    const adBadge = document.createElement('span');
+    adBadge.textContent = 'Sponsored';
+    adArticle.append(adLink, adBadge);
+
+    ul.append(cleanParent, externalLinkComment, kwComment, keptComment);
+    main.append(adArticle, ul);
+    document.body.append(main);
+
+    const optionsKey = 'v2/instagram/555123/options';
+    const filtersKey = `v2/instagram/555123/${CUSTOM_FILTERS_KEY}`;
+    const { platform, store } = fakePlatform({
+      [optionsKey]: {
+        ig_hide_sponsored: true,
+        ig_hide_suggested: false,
+        [IG_POST_SHIELD_KEYS.linkMode]: 'external',
+        [IG_POST_SHIELD_KEYS.emojiMode]: 'emoji-only',
+        [IG_COMMENTS_MATCH_POSTS_KEY]: true,
+        [IG_COMMENT_SHIELD_KEYS.keywords!]: 'promo',
+      },
+      [filtersKey]: [
+        newFilter({
+          name: 'Keep vipfriend',
+          conditions: [{ ...newCondition(), part: 'author', values: ['vipfriend'] }],
+          actions: [{ kind: 'keep' }],
+        }),
+      ],
+    });
+
+    const failed = await startSite(instagramSite, platform);
+    cleanups.push(() => {
+      globalThis.dispatchEvent(new Event('pagehide'));
+    });
+    expect(failed).toEqual([]);
+
+    // Non-focal Sponsored feed article IS hidden, yet `ig-feed-dock` yields on `/p/` while `ig-comment-bar` mounts before `ul`.
+    expect(adArticle.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(document.querySelector(`[${OWN_ATTR}="ig-feed-dock"]`)).toBeNull();
+    const bar = document.querySelector<HTMLElement>(`[${OWN_ATTR}="ig-comment-bar"]`)!;
+    expect(bar).not.toBeNull();
+    expect(bar.nextElementSibling).toBe(ul);
+
+    expect(cleanParent.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(keptComment.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(childEmoji.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(externalLinkComment.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(kwComment.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // "Show all" pauses and popover Text-First (`linkMode: 'all'`) detaches from Feed Posts WITHOUT falsely hiding
+    // `cleanParent` (proving wrapped author & `/c/` permalink links do NOT leak into `internalLinkUrls`).
+    const revealBtn = bar.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="ig-comment-reveal"]`)!;
+    revealBtn.click();
+    expect(childEmoji.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(externalLinkComment.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    const modeBtn = bar.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="ig-comment-bar-trigger"]`)!;
+    modeBtn.click();
+    const popover = document.querySelector<HTMLElement>('#fs-ig-comment-popover')!;
+    const textFirstRadio = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (btn) => btn.textContent === 'Text-First',
+    )!;
+    textFirstRadio.click();
+    await vi.waitFor(async () => {
+      const saved = ((await store.get(optionsKey)) as Record<string, unknown> | undefined) ?? {};
+      expect(saved[IG_COMMENTS_MATCH_POSTS_KEY]).toBe(false);
+      expect(saved[IG_COMMENT_SHIELD_KEYS.mediaMode]).toBe('all');
+      expect(saved[IG_COMMENT_SHIELD_KEYS.linkMode]).toBe('all');
+      expect(cleanParent.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(externalLinkComment.getAttribute(HIDDEN_ATTR)).toBe('none');
+    });
+
+    // Navigating away to `/` tears down comment filtering & bar and restores `ig-feed-dock`.
+    history.pushState({}, '', '/');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(document.querySelector(`[${OWN_ATTR}="ig-comment-bar"]`)).toBeNull();
+      expect(externalLinkComment.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(document.querySelector(`[${OWN_ATTR}="ig-feed-dock"]`)).not.toBeNull();
+    });
   });
 });

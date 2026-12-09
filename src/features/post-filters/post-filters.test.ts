@@ -833,10 +833,13 @@ describe('post_filters', () => {
       expect(filtered(photoOnly)).toBe('hidden');
       await vi.waitFor(() => expect(adCard.getAttribute(HIDDEN_ATTR)).toBe('none'));
 
-      // Floating dock mounts and reflects the unified ledger count & popover breakdown.
-      await vi.waitFor(() => expect(dockEl()).not.toBeNull());
+      // Floating dock mounts and reflects both feed posts + hidden right-rail ad aux count.
+      await vi.waitFor(() =>
+        expect(dockEl()?.querySelector(`[${OWN_ATTR}="fb-feed-dock-badge"]`)?.textContent).toBe(
+          '3',
+        ),
+      );
       const dock = dockEl()!;
-      expect(dock.querySelector(`[${OWN_ATTR}="fb-feed-dock-badge"]`)?.textContent).toBe('2');
 
       const trigger = dock.querySelector<HTMLButtonElement>(
         `[${OWN_ATTR}="fb-feed-dock-trigger"]`,
@@ -844,9 +847,10 @@ describe('post_filters', () => {
       trigger.click();
       const popover = popoverEl()!;
       expect(popover.hidden).toBe(false);
-      expect(popover.textContent).toContain('Filtered 2 posts');
+      expect(popover.textContent).toContain('Filtered 3 posts');
       expect(popover.textContent).toContain('1 suggested');
       expect(popover.textContent).toContain('1 media');
+      expect(popover.textContent).toContain('1 ads');
 
       // Clicking "Show all" pauses feed filtering, reveals hidden posts & right-rail ads, and removes FEED_FILTERING.
       const revealBtn = popover.querySelector<HTMLButtonElement>(
@@ -888,8 +892,17 @@ describe('post_filters', () => {
       expect(dockEl()).toBeNull();
       expect(filtered(suggested)).toBe('hidden');
 
-      // Re-enabling mounts again; disabling post_filters unmounts cleanly.
+      // Re-enabling mounts again; SPA navigation away from Home clears right-rail aux counts cleanly.
       await options.set('fb_show_filter_dock', true);
+      await vi.waitFor(() => expect(dockEl()).not.toBeNull());
+      rail.remove();
+      posts.remove(suggested);
+      posts.remove(photoOnly);
+      posts.reset();
+      expect(dockEl()).toBeNull();
+
+      // Re-adding a hidden post mounts the dock; disabling post_filters unmounts cleanly.
+      posts.add(makePost(`${postHeader('Some Page', 'Follow')}<p>again</p>`), 'dock-sug-2');
       await vi.waitFor(() => expect(dockEl()).not.toBeNull());
       await options.set('post_filters', false);
       expect(dockEl()).toBeNull();

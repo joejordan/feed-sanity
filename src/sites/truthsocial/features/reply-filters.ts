@@ -9,6 +9,7 @@
 // Uses 1 px `collapse` hiding on Virtuoso `[data-index]` wrappers so
 // `react-virtuoso` never logs zero-size warnings, and stays 100% Trusted Types safe.
 
+import type { UrlChangeOptions } from '../../../core/page-watcher';
 import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
 import type { TruthSocialStatus } from '../statuses';
 import { testAgeCondition } from '../../../core/filter-engine';
@@ -48,8 +49,8 @@ export default defineTruthSocialFeature({
   options: REPLY_FILTER_OPTIONS,
   setup({ page, options, data, scope, badge }) {
     const isOnPostRoute = (): boolean => truthSocialPageType() === 'post';
-    const routeChange = (listener: () => void): (() => void) =>
-      onTruthSocialRouteChange(page.env.watcher, listener);
+    const routeChange = (listener: () => void, opts?: UrlChangeOptions): (() => void) =>
+      onTruthSocialRouteChange(page.env.watcher, listener, opts);
 
     const syncAll = (): void => {
       controller.sync();

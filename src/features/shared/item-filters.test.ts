@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FilterableItem, ItemFilterSource } from './item-filters';
+import type { FilterableItem } from './item-filters';
 import { getContentShieldTracker } from '../../core/content-signals';
 import { createDomEnvironment } from '../../core/dom-env';
 import { createLazyFields } from '../../core/filter-engine';
@@ -22,6 +22,7 @@ import {
 import { createItemFilterController, filterItemSource } from './item-filters';
 import { createDomItemStream } from './item-stream';
 import { buildQuickToggleOptionSpecs, createQuickToggleGroup } from './quick-toggles';
+import { createFakeItemSource } from './testing';
 
 interface FakeItem extends FilterableItem {
   readonly kind: 'post' | 'reply';
@@ -29,53 +30,7 @@ interface FakeItem extends FilterableItem {
   readonly isAd?: boolean;
 }
 
-function createFakeSource() {
-  const add = new Set<(item: FakeItem) => void>();
-  const update = new Set<(item: FakeItem) => void>();
-  const remove = new Set<(item: FakeItem) => void>();
-  const reset = new Set<() => void>();
-  const source: ItemFilterSource<FakeItem> = {
-    onAdd: (fn) => {
-      add.add(fn);
-      return () => add.delete(fn);
-    },
-    onUpdate: (fn) => {
-      update.add(fn);
-      return () => update.delete(fn);
-    },
-    onRemove: (fn) => {
-      remove.add(fn);
-      return () => remove.delete(fn);
-    },
-    onReset: (fn) => {
-      reset.add(fn);
-      return () => reset.delete(fn);
-    },
-  };
-  return {
-    source,
-    emitAdd: (item: FakeItem) => {
-      for (const fn of add) {
-        fn(item);
-      }
-    },
-    emitUpdate: (item: FakeItem) => {
-      for (const fn of update) {
-        fn(item);
-      }
-    },
-    emitRemove: (item: FakeItem) => {
-      for (const fn of remove) {
-        fn(item);
-      }
-    },
-    emitReset: () => {
-      for (const fn of reset) {
-        fn();
-      }
-    },
-  };
-}
+const createFakeSource = () => createFakeItemSource<FakeItem>();
 
 describe('Phase 1 shared filtering primitives', () => {
   afterEach(() => {
@@ -763,36 +718,12 @@ describe('Phase 1 shared filtering primitives', () => {
     const itemB = document.createElement('div');
     document.body.append(itemA, itemB);
 
-    const addListeners = new Set<
-      (item: { element: HTMLElement; id: string; isReply: boolean }) => void
-    >();
-    const removeListeners = new Set<
-      (item: { element: HTMLElement; id: string; isReply: boolean }) => void
-    >();
-    const resetListeners = new Set<() => void>();
-    const items = [
+    const base = createFakeItemSource([
       { element: itemA, id: 'a', isReply: true },
       { element: itemB, id: 'b', isReply: false },
-    ];
-    const baseSource = {
-      onAdd(fn: (item: { element: HTMLElement; id: string; isReply: boolean }) => void) {
-        addListeners.add(fn);
-        for (const item of items) {
-          fn(item);
-        }
-        return () => addListeners.delete(fn);
-      },
-      onRemove(fn: (item: { element: HTMLElement; id: string; isReply: boolean }) => void) {
-        removeListeners.add(fn);
-        return () => removeListeners.delete(fn);
-      },
-      onReset(fn: () => void) {
-        resetListeners.add(fn);
-        return () => resetListeners.delete(fn);
-      },
-    };
+    ]);
 
-    const filtered = filterItemSource(baseSource, (item) => onTargetRoute && item.isReply);
+    const filtered = filterItemSource(base.source, (item) => onTargetRoute && item.isReply);
     const events: string[] = [];
     const stopAdd = filtered.onAdd((item) => events.push(`add:${item.id}`));
     const stopRemove = filtered.onRemove((item) => events.push(`remove:${item.id}`));
@@ -802,17 +733,13 @@ describe('Phase 1 shared filtering primitives', () => {
 
     // Flipping route predicate true and emitting reset promotes connected matching items AFTER reset.
     onTargetRoute = true;
-    for (const fn of resetListeners) {
-      fn();
-    }
+    base.emitReset();
     expect(events).toEqual(['reset', 'add:a']);
 
     // Flipping route predicate false and emitting reset evicts items BEFORE reset.
     events.length = 0;
     onTargetRoute = false;
-    for (const fn of resetListeners) {
-      fn();
-    }
+    base.emitReset();
     expect(events).toEqual(['remove:a', 'reset']);
 
     stopAdd();
@@ -825,7 +752,7 @@ describe('Phase 1 shared filtering primitives', () => {
     const data = new SavedData(store, 'test');
     let routeActive = false;
     const controller = createItemFilterController({
-      source: baseSource,
+      source: base.source,
       data,
       scope,
       badge: () => undefined,

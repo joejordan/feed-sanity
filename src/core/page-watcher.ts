@@ -406,11 +406,25 @@ class SelectorSubscriber implements Subscriber {
  * Every callback is feature code: one that throws is logged and the others
  * still run.
  */
+export type UrlChangePhase = 'teardown' | 'default';
+
+export interface UrlChangeOptions {
+  /**
+   * Dispatch ordering phase for `onUrlChange`:
+   * - `'teardown'` runs strictly before `'default'` on every URL change, so
+   *   outgoing route scopes and controllers tear down before incoming route
+   *   watchers (`whileOnRoute`, `SiteFeed`, `createDomItemStream`) refresh.
+   * - `'default'` (default) runs after all `'teardown'` listeners finish.
+   */
+  readonly phase?: UrlChangePhase;
+}
+
 export class PageWatcher {
   readonly #log: Logger;
   readonly #customRoot: Document | ShadowRoot | undefined;
   /** Replaced, not changed, so a batch being handed out keeps the list it started with. */
   #subscribers: readonly Subscriber[] = [];
+  readonly #teardownUrlListeners: Listeners;
   readonly #urlListeners: Listeners;
   #observer: MutationObserver | undefined;
   /** The attributes the observer watches, joined, or undefined while it is stopped. */
@@ -423,7 +437,12 @@ export class PageWatcher {
   constructor(log: Logger = createLogger('page-watcher'), root?: Document | ShadowRoot) {
     this.#log = log;
     this.#customRoot = root;
+    this.#teardownUrlListeners = new Listeners(log);
     this.#urlListeners = new Listeners(log);
+  }
+
+  get #urlListenerCount(): number {
+    return this.#teardownUrlListeners.size + this.#urlListeners.size;
   }
 
   get #root(): Document | ShadowRoot {
@@ -502,8 +521,8 @@ export class PageWatcher {
    * the listener hears of the new address before any subscriber hears of the
    * content that came with it.
    */
-  onUrlChange(listener: () => void): () => void {
-    if (this.#urlListeners.size === 0) {
+  onUrlChange(listener: () => void, options?: UrlChangeOptions): () => void {
+    if (this.#urlListenerCount === 0) {
       const win = this.#window;
       this.#urlWindow = win;
       this.#lastHref = win.location.href;
@@ -511,7 +530,8 @@ export class PageWatcher {
       win.addEventListener('hashchange', this.#checkUrl);
       win.navigation?.addEventListener('currententrychange', this.#checkUrl);
     }
-    const remove = this.#urlListeners.add(listener);
+    const bucket = options?.phase === 'teardown' ? this.#teardownUrlListeners : this.#urlListeners;
+    const remove = bucket.add(listener);
     this.#sync();
     let removed = false;
     return () => {
@@ -520,7 +540,7 @@ export class PageWatcher {
       }
       removed = true;
       remove();
-      if (this.#urlListeners.size === 0) {
+      if (this.#urlListenerCount === 0) {
         const win = this.#urlWindow ?? this.#window;
         this.#urlWindow = undefined;
         win.removeEventListener('popstate', this.#checkUrl);
@@ -587,7 +607,9 @@ export class PageWatcher {
     const href = (this.#urlWindow ?? this.#window).location.href;
     if (href !== this.#lastHref) {
       this.#lastHref = href;
-      this.#urlListeners.emit();
+      const defaultSnapshot = this.#urlListeners.snapshot();
+      this.#teardownUrlListeners.emit();
+      this.#urlListeners.emitSnapshot(defaultSnapshot);
     }
   };
 
@@ -610,7 +632,7 @@ export class PageWatcher {
   };
 
   #deliver(records: readonly MutationRecord[]): void {
-    if (this.#urlListeners.size > 0) {
+    if (this.#urlListenerCount > 0) {
       this.#checkUrl();
     }
     if (this.#subscribers.length === 0) {
@@ -633,7 +655,7 @@ export class PageWatcher {
 
   /** Starts, stops or changes the observer to fit what is subscribed. */
   #sync(): void {
-    if (this.#subscribers.length === 0 && this.#urlListeners.size === 0) {
+    if (this.#subscribers.length === 0 && this.#urlListenerCount === 0) {
       this.#observer?.disconnect();
       this.#observed = undefined;
       return;

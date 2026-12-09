@@ -1,3 +1,4 @@
+import type { UrlChangeOptions } from './page-watcher';
 import { pageWatcher } from './page-watcher';
 
 /**
@@ -7,8 +8,8 @@ import { pageWatcher } from './page-watcher';
  * The check runs on the content script's shared page watcher; see
  * `PageWatcher.onUrlChange` in `src/core/page-watcher.ts`.
  */
-export function onUrlChange(listener: () => void): () => void {
-  return pageWatcher.onUrlChange(listener);
+export function onUrlChange(listener: () => void, options?: UrlChangeOptions): () => void {
+  return pageWatcher.onUrlChange(listener, options);
 }
 
 export interface RedirectGuard {

@@ -944,6 +944,23 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
 
       await expect(chatFrame.locator('#chat-dynamic-spam')).toBeHidden();
       await expect(chatFrame.locator('#chat-dynamic-ok')).toBeVisible();
+
+      // Verify the unified floating Live Chat dock mounts inside the real Chromium same-origin
+      // iframe, opens its popover, pauses via "Show all", and resumes cleanly.
+      await page.locator('#chatframe').scrollIntoViewIfNeeded();
+      const chatDock = chatFrame.locator('[data-feed-sanity="yt-chat-dock"]');
+      await expect(chatDock).toBeVisible();
+      await chatFrame.locator('[data-feed-sanity="yt-chat-dock-trigger"]').click();
+      const chatPopover = chatFrame.locator('#fs-yt-chat-popover');
+      await expect(chatPopover).toBeVisible();
+      await chatFrame.locator('[data-feed-sanity="yt-chat-pop-reveal"]').click();
+      await expect(chatFrame.locator('#chat-spam')).toBeVisible();
+      await expect(chatFrame.locator('#chat-emoji-unicode')).toBeVisible();
+      await chatFrame.locator('[data-feed-sanity="yt-chat-pop-reveal"]').click();
+      await expect(chatFrame.locator('#chat-spam')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-unicode')).toBeHidden();
+      await chatFrame.locator('[data-feed-sanity="yt-chat-dock-trigger"]').click();
+      await expect(chatPopover).toBeHidden();
       await expect
         .poll(() =>
           page.evaluate(() => {
@@ -1680,6 +1697,182 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
           ),
         )
         .toBeGreaterThan(20);
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test('Thread scopes E2E: Reddit Shadow DOM comments, X status replies + scroll-morph dock, and YouTube Watch comments render and toggle cleanly on real Chromium', async () => {
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      // 1. Reddit post thread: real open Shadow DOM comment host + nested `<shreddit-comment>`
+      // isolation + light-DOM inline bar anchoring (`lightDomAnchor`) + focal post protection.
+      await page.route(`${REDDIT_ORIGIN}/r/programming/comments/e2epost/test/`, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: `<!doctype html><html><head><title>Reddit Post</title></head><body>
+            <main>
+              <shreddit-post id="t3_e2epost" post-title="Blockedword focal post" permalink="/r/programming/comments/e2epost/test/">Focal post content</shreddit-post>
+              <div id="shadow-thread-host">
+                <template shadowrootmode="open">
+                  <shreddit-comment-tree id="comment-tree">
+                    <shreddit-comment id="c-parent" thingid="t1_parent" author="alice">
+                      <div slot="comment">Substantive parent discussion comment.</div>
+                      <div slot="children">
+                        <shreddit-comment id="c-child-media" thingid="t1_child" author="memer">
+                          <div slot="comment"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="40" height="40" /></div>
+                        </shreddit-comment>
+                      </div>
+                    </shreddit-comment>
+                    <shreddit-comment id="c-emoji" thingid="t1_emoji" author="reactbot">
+                      <div slot="comment"><img src="https://emoji.redditmedia.com/snoo" alt=":snoo_smile:" width="20" height="20" /></div>
+                    </shreddit-comment>
+                  </shreddit-comment-tree>
+                </template>
+              </div>
+            </main>
+          </body></html>`,
+        });
+      });
+
+      await installUserscriptHarness(
+        page,
+        {
+          'v2/sites': { reddit: true, x: true, youtube: true },
+          'v2/reddit/anonymous/options': {
+            reddit_keywords: 'blockedword',
+            reddit_comments_media_mode: 'media-only',
+            reddit_comments_emoji_mode: 'emoji-only',
+          },
+          'v2/x/42/options': {
+            x_hide_sponsored: true,
+            x_replies_media_mode: 'media-only',
+            x_reply_keywords: 'replyspam',
+          },
+          'v2/youtube/anonymous/options': {
+            yt_comments_link_mode: 'external',
+            yt_comments_emoji_mode: 'emoji-only',
+          },
+        },
+        'twid=u%3D42',
+      );
+
+      await page.goto(`${REDDIT_ORIGIN}/r/programming/comments/e2epost/test/`);
+      // Focal permalink post stays visible despite matching `reddit_keywords`.
+      await expect(page.locator('#t3_e2epost')).toBeVisible();
+      // Shadow-hosted comments are discovered & filtered across the open Shadow Root.
+      await expect(page.locator('#c-parent')).toBeVisible();
+      await expect(page.locator('#c-child-media')).toBeHidden();
+      await expect(page.locator('#c-emoji')).toBeHidden();
+      // Inline comment bar escapes the Shadow Root into light DOM right before `#shadow-thread-host`.
+      const redditBar = page.locator('[data-feed-sanity="reddit-comment-bar"]');
+      await expect(redditBar).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const bar = document.querySelector('[data-feed-sanity="reddit-comment-bar"]');
+            return (
+              bar?.getRootNode() === document && bar.nextElementSibling?.id === 'shadow-thread-host'
+            );
+          }),
+        )
+        .toBe(true);
+      await expect(redditBar.locator('[data-feed-sanity="reddit-comment-bar-badge"]')).toHaveText(
+        '2',
+      );
+      await redditBar.getByRole('button', { name: 'Show all' }).click();
+      await expect(page.locator('#c-child-media')).toBeVisible();
+      await expect(page.locator('#c-emoji')).toBeVisible();
+      await redditBar.getByRole('button', { name: 'Resume' }).click();
+      await expect(page.locator('#c-child-media')).toBeHidden();
+
+      // 2. X `/status/` thread: focal tweet protected, replies filtered, bar morphs to dock on scroll.
+      await page.route(`${X_ORIGIN}/alice/status/999`, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: `<!doctype html><html><head><title>X Status</title><style>body{min-height:2000px;margin:0}article{padding:24px}</style></head><body>
+            <div data-testid="primaryColumn">
+              <section role="region">
+                <article id="x-focal" data-testid="tweet"><a href="/alice/status/999">1m</a><div data-testid="tweetText">Focal tweet mentioning replyspam</div><div data-testid="tweetPhoto"></div></article>
+                <article id="x-clean" data-testid="tweet"><a href="/carol/status/1001">1m</a><div data-testid="tweetText">Thoughtful technical reply.</div></article>
+                <article id="x-media" data-testid="tweet"><a href="/bob/status/1002">1m</a><div data-testid="tweetPhoto"></div></article>
+                <article id="x-kw" data-testid="tweet"><a href="/troll/status/1003">1m</a><div data-testid="tweetText">Buying replyspam now</div></article>
+              </section>
+            </div>
+          </body></html>`,
+        });
+      });
+
+      await page.goto(`${X_ORIGIN}/alice/status/999`);
+      await expect(page.locator('#x-focal')).toBeVisible();
+      await expect(page.locator('#x-clean')).toBeVisible();
+      await expect(page.locator('#x-media')).toBeHidden();
+      await expect(page.locator('#x-kw')).toBeHidden();
+      const xBar = page.locator('[data-feed-sanity="x-reply-bar"]');
+      await expect(xBar).toBeVisible();
+      await expect(xBar.locator('[data-feed-sanity="x-reply-bar-badge"]')).toHaveText('2');
+
+      const xDock = page.locator('[data-feed-sanity="x-reply-dock"]');
+      await expect(xDock).toBeHidden();
+      await page.evaluate(() => window.scrollTo(0, 700));
+      await expect(xDock).toBeVisible();
+      await xDock.locator('[data-feed-sanity="x-reply-dock-trigger"]').click();
+      await expect(page.locator('#fs-x-reply-popover')).toBeVisible();
+      await page.locator('[data-feed-sanity="x-reply-pop-reveal"]').click();
+      await expect(page.locator('#x-media')).toBeVisible();
+      await expect(page.locator('#x-kw')).toBeVisible();
+
+      // 3. YouTube Watch comments: top-level isolation, redirect link & emoji shields, inline bar.
+      await page.route(`${YOUTUBE_ORIGIN}/watch?v=e2ewatch1`, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: `<!doctype html><html><head><title>YouTube Watch</title></head><body>
+            <ytd-watch-flexy>
+              <ytd-comments id="comments">
+                <div id="contents">
+                  <ytd-comment-thread-renderer id="yt-c-clean">
+                    <ytd-comment-view-model id="comment">
+                      <a id="author-text" href="/@dev">@dev</a>
+                      <span id="content-text">Great systems breakdown!</span>
+                    </ytd-comment-view-model>
+                  </ytd-comment-thread-renderer>
+                  <ytd-comment-thread-renderer id="yt-c-ext">
+                    <ytd-comment-view-model id="comment">
+                      <a id="author-text" href="/@spammer">@spammer</a>
+                      <span id="content-text">Visit <a href="https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com%2Fscam">link</a></span>
+                    </ytd-comment-view-model>
+                  </ytd-comment-thread-renderer>
+                  <ytd-comment-thread-renderer id="yt-c-emoji">
+                    <ytd-comment-view-model id="comment">
+                      <a id="author-text" href="/@react">@react</a>
+                      <span id="content-text">🔥🔥🔥</span>
+                    </ytd-comment-view-model>
+                  </ytd-comment-thread-renderer>
+                </div>
+              </ytd-comments>
+            </ytd-watch-flexy>
+          </body></html>`,
+        });
+      });
+
+      await page.goto(`${YOUTUBE_ORIGIN}/watch?v=e2ewatch1`);
+      await expect(page.locator('#yt-c-clean')).toBeVisible();
+      await expect(page.locator('#yt-c-ext')).toBeHidden();
+      await expect(page.locator('#yt-c-emoji')).toBeHidden();
+      const ytBar = page.locator('[data-feed-sanity="yt-comment-bar"]');
+      await expect(ytBar).toBeVisible();
+      await expect(ytBar.locator('[data-feed-sanity="yt-comment-bar-badge"]')).toHaveText('2');
+      await ytBar.getByRole('button', { name: 'Show all' }).click();
+      await expect(page.locator('#yt-c-ext')).toBeVisible();
+      await expect(page.locator('#yt-c-emoji')).toBeVisible();
 
       expect(pageErrors).toEqual([]);
     } finally {

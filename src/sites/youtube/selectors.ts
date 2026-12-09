@@ -97,6 +97,16 @@ export const YT_WATCH_COMMENTS = anyOf('yt-watch-comments', [
   { selector: 'ytd-watch-flexy ytd-comments#comments', seen: SEEN },
 ]);
 
+/** Watch page comment threads (`ytd-comment-thread-renderer`). */
+export const YT_COMMENT_THREAD = anyOf(
+  'yt-comment-thread',
+  [
+    { selector: 'ytd-watch-flexy ytd-comments#comments ytd-comment-thread-renderer', seen: SEEN },
+    { selector: 'ytd-comments#comments ytd-comment-thread-renderer', seen: SEEN },
+  ],
+  { optional: true },
+);
+
 /** Watch page right-hand sidebar recommendations (`#related`). */
 export const YT_WATCH_RELATED = anyOf('yt-watch-related', [
   { selector: 'ytd-watch-flexy #related', seen: SEEN },

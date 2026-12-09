@@ -19,7 +19,7 @@ export default createFeedFiltersFeature<InstagramPage>({
   floatingDock: {
     shouldShowOnRoute: () => {
       const kind = instagramPageType();
-      return kind !== 'direct' && kind !== 'stories';
+      return kind !== 'direct' && kind !== 'stories' && kind !== 'post';
     },
   },
 });

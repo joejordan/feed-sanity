@@ -3,6 +3,16 @@ import { anyOf } from '../../core/locator';
 /** Feed post cards on Instagram's Home, Following, and Favorites timelines. */
 export const IG_FEED_POST = anyOf('ig-feed-post', [{ selector: 'article', seen: '2026-11-22' }]);
 
+/** Comment items on Instagram `/p/<shortcode>` and `/reel/<shortcode>` routes. */
+export const IG_COMMENT = anyOf(
+  'ig-comment',
+  [
+    { selector: '[data-testid="post-comment-root"]', seen: '2026-12-09' },
+    { selector: 'article ul > li[data-testid="post-comment-item"]', seen: '2026-12-09' },
+  ],
+  { optional: true },
+);
+
 /** Video elements across Instagram feed posts, Reels, and Stories. */
 export const IG_VIDEO = anyOf('ig-video', [{ selector: 'video', seen: '2026-11-22' }], {
   optional: true,

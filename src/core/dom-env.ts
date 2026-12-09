@@ -1,5 +1,5 @@
 import type { Logger } from './log';
-import type { Watch, WatchHandlers } from './page-watcher';
+import type { UrlChangeOptions, Watch, WatchHandlers } from './page-watcher';
 import type { SlotPlacement } from './surface';
 import { SHADOW_ATTACHED_EVENT } from '../engines/shadow';
 import { addStyle } from './dom';
@@ -63,7 +63,7 @@ export interface DomEnvironment {
   scanShadowRoots: () => void;
   /** Subscribes to same-origin `<iframe>` child environments (when `includeIframes` is enabled). */
   onIframe: (listener: (childEnv: DomEnvironment, frame: HTMLIFrameElement) => void) => () => void;
-  onUrlChange: (listener: () => void) => () => void;
+  onUrlChange: (listener: () => void, options?: UrlChangeOptions) => () => void;
   /** Pauses or resumes background shadow/iframe discovery without disposing listeners. */
   setActive: (active: boolean) => void;
   dispose: () => void;
@@ -601,7 +601,7 @@ export function createDomEnvironment({
       }
       return envScope.add(remove);
     },
-    onUrlChange: (listener) => envScope.add(watcher.onUrlChange(listener)),
+    onUrlChange: (listener, options) => envScope.add(watcher.onUrlChange(listener, options)),
     setActive(next: boolean) {
       if (next === active || envScope.disposed) {
         return;

@@ -369,14 +369,19 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
 
       // Listen on `page.env.onUrlChange` only when route-gated so disabling all
       // feed filters still lets `SiteFeed.#maybeStop()` and `PageWatcher` tear down completely.
+      // When `isRouteActive` is set, run in `'teardown'` phase so outgoing feed scopes dispose
+      // strictly before `SiteFeed` refreshes or incoming thread scopes activate.
       if ((isRouteActive || (dockHost && dockConfig?.shouldShowOnRoute)) && page.env?.onUrlChange) {
         scope.add(
-          page.env.onUrlChange(() => {
-            if (isRouteActive) {
-              controller.sync(false);
-            }
-            dockHost?.scheduleFlush();
-          }),
+          page.env.onUrlChange(
+            () => {
+              if (isRouteActive) {
+                controller.sync(false);
+              }
+              dockHost?.scheduleFlush();
+            },
+            isRouteActive ? { phase: 'teardown' } : undefined,
+          ),
         );
       }
 

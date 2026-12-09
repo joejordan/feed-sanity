@@ -11,6 +11,7 @@ import type { InstagramNetworkStats } from './page-world';
 import {
   bindFeed,
   bindLocate,
+  bindUrlChange,
   bindVideos,
   bindWatch,
   createSiteBridgeRuntime,
@@ -49,7 +50,7 @@ export interface InstagramPage extends CapablePage {
   readonly env: DomEnvironment;
   readonly locate: Locate;
   readonly watch: PageWatcher['watch'];
-  readonly onUrlChange: (listener: () => void) => () => void;
+  readonly onUrlChange: PageWatcher['onUrlChange'];
   readonly bridge: VideoDownloadBridge;
   readonly feed: Pick<
     InstagramFeed,
@@ -140,7 +141,7 @@ export function createInstagramPage(
       env,
       locate: bindLocate(locate, binder),
       watch: bindWatch(env, binder),
-      onUrlChange: (listener) => binder.listen((guarded) => env.onUrlChange(guarded), listener),
+      onUrlChange: bindUrlChange(env, binder),
       bridge: {
         status: () => runtime.bridge.status(),
         onStatus: (listener: (status: BridgeStatus) => void) =>

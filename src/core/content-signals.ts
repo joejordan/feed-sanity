@@ -295,6 +295,8 @@ export interface BodySignalExtractOptions {
   readonly skipAttr?: string;
   /** Optional CSS selector whose matching element subtrees are skipped. */
   readonly skipSelector?: string;
+  /** Optional predicate whose matching element subtrees are skipped (neither text nor links). */
+  readonly skipElement?: (el: Element) => boolean;
   /** Optional `<img alt>` reader for inline emoji images (Twemoji / Facebook emoji `<img>`s). */
   readonly readImgAlt?: (img: HTMLImageElement) => string | null;
   /** Optional custom `#hashtag` anchor classifier (defaults to trimmed text starting with `#`). */
@@ -333,6 +335,7 @@ export function extractBodySignals(
     resolveHref,
     skipAttr,
     skipSelector,
+    skipElement,
     readImgAlt,
     isHashtagAnchor,
     isMentionAnchor,
@@ -344,7 +347,8 @@ export function extractBodySignals(
   const isSkipped = (el: Element): boolean =>
     BODY_NON_TEXT_TAGS.has(el.localName) ||
     Boolean(skipAttr && el.hasAttribute(skipAttr)) ||
-    Boolean(skipSelector && el.matches(skipSelector));
+    Boolean(skipSelector && el.matches(skipSelector)) ||
+    Boolean(skipElement?.(el));
 
   const walk = (node: Node, isRoot: boolean): void => {
     if (node.nodeType === Node.TEXT_NODE) {
