@@ -365,6 +365,10 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
     });
 
     expect(badges.at(-1)?.count).toBe(4);
+    await vi.waitFor(() =>
+      expect(document.querySelector(`[${OWN_ATTR}="hn-feed-dock"]`)).not.toBeNull(),
+    );
+    expect(document.querySelector(`[${OWN_ATTR}="hn-feed-dock-badge"]`)?.textContent).toBe('4');
   });
 
   it('keeps job listings visible on /jobs and supports keyboard navigation without touching .clicky', async () => {
@@ -587,7 +591,7 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
     const cChild = buildCommentRow({
       id: 'c2',
       indent: 1,
-      author: 'bob',
+      author: 'op_alice',
       text: 'Great point here.',
       fadeClass: 'c00',
     });
@@ -638,10 +642,14 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
     expect(cFaded.getAttribute(HIDDEN_ATTR)).toBe('none');
     expect(cFadedReply.getAttribute(HIDDEN_ATTR)).toBe('none');
 
-    // OP badge is added to `op_alice`'s comment without `.clicky`.
+    // OP badge is added to `op_alice`'s root AND depth-collapsed reply comments without `.clicky`.
     const opBadge = cRoot.querySelector(`[${OWN_ATTR}="hn-op-badge"]`);
     expect(opBadge?.textContent).toBe('OP');
     expect(opBadge?.classList.contains('clicky')).toBe(false);
+    expect(cChild.querySelector(`[${OWN_ATTR}="hn-op-badge"]`)?.textContent).toBe('OP');
+
+    // Story floating dock stays unmounted on `/item` pages so the comment bar owns the page.
+    expect(document.querySelector(`[${OWN_ATTR}="hn-feed-dock"]`)).toBeNull();
 
     // Depth-0 auto-collapse hides `cChild` locally and attaches a non-`.clicky` toggle button.
     expect(cChild.getAttribute(HIDDEN_ATTR)).toBe('none');
@@ -657,5 +665,48 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
     expect(cChild.getAttribute(HIDDEN_ATTR)).toBeNull();
     expect(cRoot.classList.contains('coll')).toBe(false);
     expect(toggleBtn?.textContent).toBe('[hide replies]');
+
+    // Unified inline comment filter bar mounts above `table.comment-tree` with faded chip & Show all pause.
+    const commentBar = document.querySelector(`[${OWN_ATTR}="hn-comments-bar"]`);
+    expect(commentBar).not.toBeNull();
+    expect(commentBar?.nextElementSibling).toBe(tree);
+    expect(commentBar?.textContent).toContain('1 faded');
+
+    const revealBtn = commentBar?.querySelector<HTMLButtonElement>(
+      `[${OWN_ATTR}="hn-comments-reveal"]`,
+    );
+    expect(revealBtn?.textContent).toBe('Show all');
+    revealBtn?.click();
+    expect(revealBtn?.textContent).toBe('Resume');
+    expect(cFaded.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(cFadedReply.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // After reading aids rebuild in the microtask, `hn_max_comment_depth: '0'` attaches
+    // a local `[+1 reply]` collapse toggle onto the newly revealed depth-0 `cFaded` row.
+    await Promise.resolve();
+    expect(
+      cFaded.querySelector<HTMLButtonElement>(`button[${OWN_ATTR}="hn-collapse-toggle"]`)
+        ?.textContent,
+    ).toBe('[+1 reply]');
+    expect(cFadedReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    revealBtn?.click();
+    await Promise.resolve();
+    expect(cFaded.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(cFadedReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(cFaded.querySelector(`button[${OWN_ATTR}="hn-collapse-toggle"]`)).toBeNull();
+
+    // Turning off `hn_comments_show_filter_bar` while paused unmounts the bar and auto-resumes hiding.
+    revealBtn?.click();
+    expect(cFaded.getAttribute(HIDDEN_ATTR)).toBeNull();
+    await store.set('v2/hackernews/anonymous/options', {
+      hn_keywords: 'crypto\n',
+      hn_hide_faded_comments: true,
+      hn_max_comment_depth: '0',
+      hn_highlight_op: true,
+      hn_comments_show_filter_bar: false,
+    });
+    expect(document.querySelector(`[${OWN_ATTR}="hn-comments-bar"]`)).toBeNull();
+    expect(cFaded.getAttribute(HIDDEN_ATTR)).toBe('none');
   });
 });

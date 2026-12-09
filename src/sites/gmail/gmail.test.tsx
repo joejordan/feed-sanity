@@ -141,6 +141,28 @@ describe('gmailSite adapter (zero React, strict Trusted Types, ThreadListCapabil
     expect(kwRow.getAttribute(HIDDEN_ATTR)).toBe('none');
     expect(badges.at(-1)).toEqual({ count: 3, failed: false });
 
+    // Floating inbox filter dock mounts with live breakdown and pause/resume.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock-badge"]')?.textContent).toBe(
+      '3',
+    );
+    document
+      .querySelector<HTMLButtonElement>('[data-feed-sanity="gmail-inbox-dock-trigger"]')!
+      .click();
+    const inboxPop = document.querySelector<HTMLDivElement>('#fs-gmail-inbox-popover')!;
+    expect(inboxPop.textContent).toContain('2 ads');
+    expect(inboxPop.textContent).toContain('1 muted');
+    inboxPop
+      .querySelector<HTMLButtonElement>('[data-feed-sanity="gmail-inbox-pop-reveal"]')!
+      .click();
+    expect(promoAdRow.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    inboxPop
+      .querySelector<HTMLButtonElement>('[data-feed-sanity="gmail-inbox-pop-reveal"]')!
+      .click();
+    expect(promoAdRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+
     // Custom stylesheet and clutter rules injected cleanly without touching HTML sinks.
     const extLink = document.querySelector(
       '#feed_sanity_custom_stylesheet',
@@ -172,7 +194,7 @@ describe('gmailSite adapter (zero React, strict Trusted Types, ThreadListCapabil
     history.pushState({}, '', '/mail/u/0/#sent');
     globalThis.dispatchEvent(new HashChangeEvent('hashchange'));
 
-    // Toggling filters off restores hidden rows and removes the custom stylesheet + clutter rules cleanly without reload.
+    // Toggling filters off restores hidden rows, unmounts the floating inbox dock, and removes stylesheet/clutter cleanly.
     await store.set('v2/gmail/u0/options', {
       gmail_hide_ads: false,
       gmail_keywords: '',
@@ -184,6 +206,7 @@ describe('gmailSite adapter (zero React, strict Trusted Types, ThreadListCapabil
     expect(kwRow.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(dynRow.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(badges.at(-1)).toEqual({ count: 0, failed: false });
+    expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock"]')).toBeNull();
     expect(document.querySelector('#feed_sanity_clutter_gmail_hide_side_panel')).toBeNull();
     expect(document.querySelector('#feed_sanity_custom_stylesheet')).toBeNull();
   });

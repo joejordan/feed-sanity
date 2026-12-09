@@ -9,7 +9,7 @@ import type { Scope } from '../../core/scope';
 import type { ScopeHideReason } from './page-tally';
 import type { ScopeExtraToggleItem } from './scope-filter-bar';
 
-export interface QuickToggleSpec<Item> {
+export interface QuickToggleSpec<Item = unknown> {
   /** Short stable identifier for popover switch DOM/ARIA (e.g. `'sponsored'`, `'retruths'`). */
   readonly id: string;
   /** Registered option key (e.g. `'x_hide_sponsored'`, `'ts_hide_retruths'`). */
@@ -32,15 +32,15 @@ export interface QuickToggleSpec<Item> {
   readonly reason?: ScopeHideReason;
   /** Stats for Nerds category when this toggle hides an item (defaults to `'other'`). */
   readonly statsCategory?: HiddenCategory;
-  /** Returns true when `item` should be hidden while this toggle is enabled. */
-  readonly matches: (item: Item) => boolean;
+  /** Optional item matcher evaluated by `group.match(item)` while enabled (omit for CSS-only / custom-classified toggles). */
+  readonly matches?: (item: Item) => boolean;
 }
 
 export interface QuickToggleGroupHooks {
   /** Called whenever any toggle's boolean value changes after initial read. */
   readonly onChange: (optionKey: string, enabled: boolean) => void;
   /** Optional hook invoked right after a popover switch writes its toggled option (e.g. resuming pause). */
-  readonly onAfterToggle?: () => void;
+  readonly onAfterToggle?: (optionKey: string) => void;
 }
 
 export interface QuickToggleGroup<Item> {
@@ -109,7 +109,7 @@ export function createQuickToggleGroup<Item>(
       checked: initial,
       onToggle: () => {
         void options.set(spec.optionKey, !active.has(spec));
-        hooks.onAfterToggle?.();
+        hooks.onAfterToggle?.(spec.optionKey);
       },
     };
     dockItemsView.push(item);
@@ -141,7 +141,7 @@ export function createQuickToggleGroup<Item>(
     hasActive: () => active.size > 0,
     match: (item) => {
       for (const spec of activeOrdered) {
-        if (spec.matches(item)) {
+        if (spec.matches?.(item)) {
           return spec.reason ?? 'extra';
         }
       }

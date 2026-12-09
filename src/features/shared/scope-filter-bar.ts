@@ -1211,6 +1211,12 @@ function formatModeTriggerLabel(state: ScopeFilterInstrumentState): string {
   return state.hasHideRule ? 'Filters' : 'Filters · Off';
 }
 
+function isDomNode(value: unknown): value is Node {
+  return (
+    value !== null && typeof value === 'object' && typeof (value as Node).nodeType === 'number'
+  );
+}
+
 function computeDockBottomPx(doc: Document, obstacleSelector?: string): number {
   if (!obstacleSelector) {
     return 20;
@@ -1220,7 +1226,8 @@ function computeDockBottomPx(doc: Document, obstacleSelector?: string): number {
     return 20;
   }
   const rect = trigger.getBoundingClientRect();
-  const vh = globalThis.innerHeight || 0;
+  const view = doc.defaultView ?? globalThis;
+  const vh = view.innerHeight || 0;
   // Only lift above compact bottom-corner buttons/collapsed drawers (ignore expanded chat drawers).
   if (
     rect.height > 0 &&
@@ -1261,6 +1268,7 @@ export function mountScopeFilterInstrument(
   if (!doc.body) {
     return null;
   }
+  const view = doc.defaultView ?? globalThis;
   const isFloatingOnly = config.mode === 'floating';
   const { tagPrefix, popoverId, nounSingular, nounPlural, scopeTitle } = config;
   const scopeTitleLower = scopeTitle.toLowerCase();
@@ -1663,8 +1671,8 @@ export function mountScopeFilterInstrument(
   };
 
   const positionPopover = (anchor: 'bar' | 'dock', knownDockBottomPx?: number): void => {
-    const vw = globalThis.innerWidth || 1280;
-    const vh = globalThis.innerHeight || 720;
+    const vw = view.innerWidth || 1280;
+    const vh = view.innerHeight || 720;
     const trigger = anchor === 'bar' && bar ? bar.modeBtn : dockTrigger;
     const rect = trigger.getBoundingClientRect();
     const hasRect = rect.width > 0 && rect.height > 0;
@@ -1693,12 +1701,7 @@ export function mountScopeFilterInstrument(
   const onOutsidePointerDown = (event: PointerEvent): void => {
     const target = event.target;
     const trigger = activeTriggerEl();
-    if (
-      trigger &&
-      target instanceof Node &&
-      !popover.contains(target) &&
-      !trigger.contains(target)
-    ) {
+    if (trigger && isDomNode(target) && !popover.contains(target) && !trigger.contains(target)) {
       setPopoverAnchor(null);
     }
   };
@@ -1757,11 +1760,11 @@ export function mountScopeFilterInstrument(
       doc.removeEventListener('keydown', onEscapeKey, true);
     }
     if (nextAnchor === 'bar' && prevAnchor !== 'bar') {
-      globalThis.addEventListener('scroll', onBarScrollOrResize, { passive: true });
-      globalThis.addEventListener('resize', onBarScrollOrResize, { passive: true });
+      view.addEventListener('scroll', onBarScrollOrResize, { passive: true });
+      view.addEventListener('resize', onBarScrollOrResize, { passive: true });
     } else if (nextAnchor !== 'bar' && prevAnchor === 'bar') {
-      globalThis.removeEventListener('scroll', onBarScrollOrResize);
-      globalThis.removeEventListener('resize', onBarScrollOrResize);
+      view.removeEventListener('scroll', onBarScrollOrResize);
+      view.removeEventListener('resize', onBarScrollOrResize);
     }
   };
 
@@ -1798,7 +1801,7 @@ export function mountScopeFilterInstrument(
       if (shouldAnimate && !dock.hidden && fromRect && fromRect.width > 0) {
         const toRect = dock.getBoundingClientRect();
         if (toRect.width > 0 && toRect.height > 0) {
-          const vh = globalThis.innerHeight || 800;
+          const vh = view.innerHeight || 800;
           const clampedTop = clampNumber(fromRect.top, 12, vh * 0.35);
           const dx = fromRect.left + fromRect.width / 2 - (toRect.left + toRect.width / 2);
           const dy = clampedTop + fromRect.height / 2 - (toRect.top + toRect.height / 2);
@@ -1890,10 +1893,11 @@ export function mountScopeFilterInstrument(
   };
 
   let observer: IntersectionObserver | undefined;
-  if (bar && typeof globalThis.IntersectionObserver === 'function') {
+  const IO = view.IntersectionObserver ?? globalThis.IntersectionObserver;
+  if (bar && typeof IO === 'function') {
     const observedBar = bar.root;
     let hasObservedInitial = false;
-    observer = new globalThis.IntersectionObserver(
+    observer = new IO(
       (entries) => {
         const entry = entries.at(-1);
         if (!entry) {

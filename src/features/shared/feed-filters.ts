@@ -366,9 +366,9 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           })
         : undefined;
 
-      // Listen on `page.env.onUrlChange` rather than `feed.onReset` so disabling all
-      // feed filters still lets `SiteFeed.#maybeStop()` tear down its MutationObserver.
-      if (dockHost && page.env?.onUrlChange) {
+      // Listen on `page.env.onUrlChange` only when route-gated so disabling all
+      // feed filters still lets `SiteFeed.#maybeStop()` and `PageWatcher` tear down completely.
+      if (dockHost && dockConfig?.shouldShowOnRoute && page.env?.onUrlChange) {
         scope.add(page.env.onUrlChange(() => dockHost.scheduleFlush()));
       }
 

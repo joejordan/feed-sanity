@@ -1004,8 +1004,38 @@ describe('youtubeSite adapter (Polymer/ViewModel, strict Trusted Types, Watch Qo
     expect(incomingSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
 
     // Disabling all filters removes the pre-hide stylesheet, strips checked attrs, and re-syncs height.
+    // First verify the floating Live Chat dock mounted inside the chat iframe with live count,
+    // pause `#item-offset` height sync, and CSS-only toggle isolation.
+    const chatDock = chatDoc.querySelector('[data-feed-sanity="yt-chat-dock"]');
+    expect(chatDock).not.toBeNull();
+    chatDock!
+      .querySelector<HTMLButtonElement>('[data-feed-sanity="yt-chat-dock-trigger"]')!
+      .click();
+    const chatPop = chatDoc.querySelector<HTMLDivElement>('#fs-yt-chat-popover')!;
+    expect(chatPop.textContent).toContain('emoji');
+
+    itemsHeight = 620;
+    chatPop.querySelector<HTMLButtonElement>('[data-feed-sanity="yt-chat-pop-reveal"]')!.click();
+    expect(initialSpam.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).toBeNull();
+    expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
+    expect(offset.style.height).toBe('620px');
+
+    // Toggling CSS-only `yt_hide_chat_paid` while paused must NOT unpause message filters.
+    chatPop.querySelector<HTMLButtonElement>('[data-feed-sanity="yt-chat-extra-paid"]')!.click();
+    await flush();
+    expect(initialSpam.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    itemsHeight = 580;
+    chatPop.querySelector<HTMLButtonElement>('[data-feed-sanity="yt-chat-pop-reveal"]')!.click();
+    expect(initialSpam.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).not.toBeNull();
+    expect(offset.style.height).toBe('580px');
+
     itemsHeight = 640;
     await setYouTubeOptions(platform, { yt_hide_chat_emoji_only: false });
+    expect(chatDoc.querySelector('[data-feed-sanity="yt-chat-dock"]')).toBeNull();
+    expect(chatDoc.querySelector('#fs-yt-chat-popover')).toBeNull();
     expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).toBeNull();
     expect(visibleRow.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
     expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);

@@ -445,21 +445,26 @@ describe('Phase 1 shared filtering primitives', () => {
     expect(badge).toHaveBeenLastCalledWith(3);
     expect(tracker.countFor('comments')).toBe(1);
 
-    // Controller-owned pause un-hides items, fires onPauseChange, and zeros badge/shield counts.
+    // Lazy onRouteChange is NOT subscribed until paused.
+    expect(routeListeners.size).toBe(0);
+
+    // Controller-owned pause un-hides items, attaches route watcher, fires onPauseChange, and zeros badge/shield counts.
     controller.togglePaused();
     expect(controller.isPaused()).toBe(true);
+    expect(routeListeners.size).toBe(1);
     expect(onPauseChange).toHaveBeenLastCalledWith(true);
     expect(parent.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(childReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(badge).toHaveBeenLastCalledWith(0);
     expect(tracker.countFor('comments')).toBe(0);
 
-    // Route change auto-resumes paused controller via microtask and restores surviving auxCount badge.
+    // Route change auto-resumes paused controller via microtask, detaches route watcher, and restores surviving auxCount badge.
     for (const listener of routeListeners) {
       listener();
     }
     await Promise.resolve();
     expect(controller.isPaused()).toBe(false);
+    expect(routeListeners.size).toBe(0);
     expect(onPauseChange).toHaveBeenLastCalledWith(false);
     expect(badge).toHaveBeenLastCalledWith(2);
 
@@ -467,6 +472,12 @@ describe('Phase 1 shared filtering primitives', () => {
     onPauseChange.mockClear();
     controller.setPaused(false);
     expect(onPauseChange).not.toHaveBeenCalled();
+
+    // Disposing while paused detaches lazy route watcher cleanly.
+    controller.setPaused(true);
+    expect(routeListeners.size).toBe(1);
+    controller.setPaused(false);
+    expect(routeListeners.size).toBe(0);
 
     // Stable-ID hidden items keep their ledger reason when a pending update arrives before hydration.
     const pendingEl = document.createElement('div');
@@ -488,6 +499,57 @@ describe('Phase 1 shared filtering primitives', () => {
     scope.dispose();
     expect(badge).toHaveBeenLastCalledWith(0);
     expect(tracker.hasReported('comments')).toBe(false);
+  });
+
+  it('ignores site custom filters when useCustomFilters is false and auto-clears pause when no rules remain', async () => {
+    const fake = createFakeSource();
+    const store = inMemoryStore({
+      [`v2/test/built-in-only/${CUSTOM_FILTERS_KEY}`]: [
+        newFilter({
+          name: 'Hide everything',
+          conditions: [{ ...newCondition(), values: ['hello'] }],
+          actions: [{ kind: 'hide', note: false }],
+        }),
+      ],
+    });
+    const data = new SavedData(store, 'v2/test/built-in-only');
+    const scope = new Scope();
+    const badge = vi.fn();
+    let builtInOn = false;
+
+    const controller = createItemFilterController<FakeItem, 'faded' | null>({
+      source: fake.source,
+      data,
+      scope,
+      badge,
+      itemNoun: 'comment',
+      useCustomFilters: false,
+      hasBuiltInRules: () => builtInOn,
+      shouldBuiltInHide: (item) => (builtInOn && item.text.includes('hello') ? 'faded' : null),
+    });
+
+    const el = document.createElement('div');
+    document.body.append(el);
+    controller.sync();
+    expect(controller.hasActiveRules()).toBe(false);
+    fake.emitAdd({ element: el, id: '1', kind: 'reply', text: 'hello world' });
+    await Promise.resolve();
+    // Custom filter is ignored when `useCustomFilters: false`.
+    expect(el.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    // Enabling built-in rule hides item; pausing then disabling all built-in rules auto-clears pause.
+    builtInOn = true;
+    controller.sync();
+    fake.emitAdd({ element: el, id: '1', kind: 'reply', text: 'hello world' });
+    await Promise.resolve();
+    expect(el.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    controller.setPaused(true);
+    expect(controller.isPaused()).toBe(true);
+    builtInOn = false;
+    controller.sync();
+    expect(controller.isPaused()).toBe(false);
+    scope.dispose();
   });
 
   it('derives option specs, reactive matching, and pre-bound dock switches from createQuickToggleGroup', async () => {
@@ -545,10 +607,11 @@ describe('Phase 1 shared filtering primitives', () => {
       ['reblogs', 'Hide reblogs', false],
     ]);
 
-    // Toggling from the popover writes the option, fires onAfterToggle, and keeps declaration precedence.
+    // Toggling from the popover writes the option, fires onAfterToggle(optionKey), and keeps declaration precedence.
     items[1]!.onToggle();
     await Promise.resolve();
     expect(afterToggle).toHaveBeenCalledTimes(1);
+    expect(afterToggle).toHaveBeenCalledWith('demo_hide_reblogs');
     expect(changes).toHaveBeenCalledWith('demo_hide_reblogs', true);
     expect(group.match({ isAd: false, isReblog: true })).toBe('retruth');
     expect(group.dockItems()[1]!.checked).toBe(true);

@@ -291,6 +291,30 @@ export class Options implements FeatureOptions<OptionSpecs> {
 }
 
 /**
+ * Watches `key` on `options` inside `scope`, skipping `options.watch`'s
+ * synchronous initial emission so callers only react to subsequent changes.
+ */
+export function watchOptionChange<S extends OptionSpecs, K extends keyof S & string>(
+  options: Pick<FeatureOptions<S>, 'watch'>,
+  scope: Scope,
+  key: K,
+  listener: (value: OptionValues<S>[K]) => void,
+): () => void {
+  if (scope.disposed) {
+    return () => undefined;
+  }
+  let ready = false;
+  const stop = options.watch(key, (value) => {
+    if (!ready) {
+      return;
+    }
+    listener(value);
+  });
+  ready = true;
+  return scope.add(stop);
+}
+
+/**
  * Ties a child `Scope` to an option's active state: creates the child scope and
  * invokes `activate` when `isActive(value)` becomes true, and disposes it when
  * `isActive(value)` becomes false (or when the parent `scope` disposes).

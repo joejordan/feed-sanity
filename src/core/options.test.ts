@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { extensionStore } from '../platform/extension-store';
-import { Options } from './options';
+import { Options, watchOptionChange } from './options';
+import { Scope } from './scope';
 
 const specs = {
   greeting: { section: 'General', title: 'Greeting', description: '', default: 'hello' },
@@ -292,6 +293,49 @@ describe('Options', () => {
       await options.setMany({ greeting: undefined, enabled: true });
       expect(options.get('greeting')).toBe('trigger');
       expect(options.get('enabled')).toBe(true);
+    });
+  });
+
+  describe('watchOptionChange', () => {
+    it('skips synchronous initial emit, forwards subsequent changes, handles async watch mocks, and respects scope disposal', async () => {
+      const options = newOptions();
+      await options.load();
+      const scope = new Scope();
+      const seen: unknown[] = [];
+
+      watchOptionChange(options, scope, 'greeting', (val) => seen.push(val));
+      expect(seen).toEqual([]);
+
+      await options.set('greeting', 'next');
+      expect(seen).toEqual(['next']);
+
+      scope.dispose();
+      await options.set('greeting', 'after-dispose');
+      expect(seen).toEqual(['next']);
+
+      // Already-disposed scope skips subscribing altogether.
+      const disposedWatch = vi.fn(() => () => undefined);
+      watchOptionChange({ watch: disposedWatch }, scope, 'greeting', () => undefined);
+      expect(disposedWatch).not.toHaveBeenCalled();
+
+      // Non-synchronous watch mock does not drop its first change.
+      let asyncEmit: ((val: string) => void) | undefined;
+      const asyncScope = new Scope();
+      const asyncSeen: unknown[] = [];
+      watchOptionChange(
+        {
+          watch: (_key, listener) => {
+            asyncEmit = listener as (val: string) => void;
+            return () => undefined;
+          },
+        },
+        asyncScope,
+        'greeting',
+        (val) => asyncSeen.push(val),
+      );
+      asyncEmit?.('first-async');
+      expect(asyncSeen).toEqual(['first-async']);
+      asyncScope.dispose();
     });
   });
 });

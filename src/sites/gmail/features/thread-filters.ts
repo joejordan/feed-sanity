@@ -3,7 +3,8 @@ import { createThreadFiltersFeature } from '../../../features/shared/thread-filt
 
 /**
  * Hides inline Promotions/Social ad rows and keyword-matched email threads in
- * Gmail using the cross-site `ThreadListCapability` (zero React, Trusted Types safe).
+ * Gmail using the cross-site `ThreadListCapability` (zero React, Trusted Types safe),
+ * paired with a compact lower-right floating inbox filter dock.
  */
 export default createThreadFiltersFeature<GmailPage>({
   id: 'gmail_thread_filters',
@@ -13,4 +14,5 @@ export default createThreadFiltersFeature<GmailPage>({
   keywordsTitle: 'Hide threads containing keywords',
   keywordsDescription:
     'Hide inbox threads whose sender, subject, or snippet matches any keyword (one per line).',
+  floatingDock: {},
 });

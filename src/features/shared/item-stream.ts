@@ -218,6 +218,10 @@ export interface DomItemStream<Item extends FilterableItem> extends ItemFilterSo
  * `DomEnvironment.watch`. Starts watching when the first subscriber attaches
  * and tears down all observers automatically when the last subscriber leaves.
  */
+function isHtmlElement(el: Element | null): el is HTMLElement {
+  return el !== null && el.nodeType === 1 && 'style' in el;
+}
+
 export function createDomItemStream<Item extends FilterableItem>(
   config: DomItemStreamConfig<Item>,
 ): DomItemStream<Item> {
@@ -225,7 +229,7 @@ export function createDomItemStream<Item extends FilterableItem>(
   let activeWatch: Watch | undefined;
 
   const syncElement = (hub: LazyItemSourceEmit<Item>, raw: Element): void => {
-    if (!(raw instanceof HTMLElement)) {
+    if (!isHtmlElement(raw)) {
       return;
     }
     const next = config.parse(raw);
@@ -245,7 +249,7 @@ export function createDomItemStream<Item extends FilterableItem>(
     let attrFlushQueued = false;
 
     const handleChanged = (raw: Element): void => {
-      if (!(raw instanceof HTMLElement)) {
+      if (!isHtmlElement(raw)) {
         return;
       }
       if (!coalesceAttrChanges) {
@@ -284,7 +288,7 @@ export function createDomItemStream<Item extends FilterableItem>(
         added: (raw) => syncElement(activeHub, raw),
         ...(watchOptions ? { changed: handleChanged } : {}),
         removed: (raw) => {
-          if (raw instanceof HTMLElement) {
+          if (isHtmlElement(raw)) {
             pendingAttrEls.delete(raw);
             activeHub.evict(raw);
           }

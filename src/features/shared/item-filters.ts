@@ -29,6 +29,7 @@ import { createLazyItemSource } from './item-stream';
 import { DEFAULT_MAX_TALLY_IDS, normalizeScopeHideReason, ScopeLedger } from './page-tally';
 
 const EMPTY_MATCHES: readonly Filter[] = [];
+const EMPTY_FIELDS: FilterFields = { get: () => null };
 const log = createLogger('item-filters');
 
 export interface FilterableItem {
@@ -77,6 +78,8 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly scope: Scope;
   readonly badge: (count: number) => void;
   readonly itemNoun: string;
+  /** When false, evaluates only built-in rules and skips subscribing to site-wide custom Filter Rules (default `true`). */
+  readonly useCustomFilters?: boolean;
   /** Returns true when at least one built-in quick toggle or keyword list is active. */
   readonly hasBuiltInRules: () => boolean;
   /** Optional route-change stream (e.g. `page.env?.onUrlChange`) that auto-resumes when paused. */
@@ -97,8 +100,8 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
     item: Item,
     reason: BuiltInHideReason<BuiltIn>,
   ) => FilterHiding | null | undefined;
-  /** Fallback `FilterFields` when `item.readFields` is not supplied. */
-  readonly fallbackFields: (item: Item) => FilterFields;
+  /** Fallback `FilterFields` when `item.readFields` is not supplied (unneeded when `useCustomFilters: false`). */
+  readonly fallbackFields?: (item: Item) => FilterFields;
   /** Optional side effect run when an item is hidden (e.g. pausing `<video>`/`<audio>`). */
   readonly onHide?: (element: HTMLElement) => void;
   /** Optional handler for `set_read` / `set_unread` filter actions. */
@@ -224,6 +227,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   scope,
   badge,
   itemNoun,
+  useCustomFilters = true,
   hasBuiltInRules,
   onRouteChange,
   onPauseChange,
@@ -244,7 +248,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   maxTallyIds = DEFAULT_MAX_TALLY_IDS,
   persistAcrossUnmount = true,
 }: ItemFilterControllerConfig<Item, BuiltIn>): ItemFilterController {
-  const customSaved = savedFilters(data);
+  const customSaved = useCustomFilters ? savedFilters(data) : undefined;
   const hitTracker = getFilterHitTracker(data);
   const statsRecorder = getNerdStatsRecorder(data);
   const shieldTracker = shieldScope ? getContentShieldTracker(data) : undefined;
@@ -255,7 +259,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   });
   const flushListeners = new Listeners<[]>(log);
 
-  let customFilters: readonly Filter[] = customSaved.get().filter(isRunnable);
+  let customFilters: readonly Filter[] = customSaved ? customSaved.get().filter(isRunnable) : [];
   let customUsesSignalFields = filtersUseContentSignals(customFilters);
   let paused = false;
   let activeScope: Scope | undefined;
@@ -264,6 +268,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   let lastShieldCount = -1;
   let flushQueued = false;
   let initializing = false;
+  let stopRouteWatch: (() => void) | undefined;
 
   const hasActiveRules = (): boolean => hasBuiltInRules() || customFilters.length > 0;
 
@@ -305,6 +310,8 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
 
   scope.add(() => {
     flushQueued = false;
+    stopRouteWatch?.();
+    stopRouteWatch = undefined;
     ledger.clearAll();
     shieldTracker?.clearScope(shieldScopeId);
     if (lastBadge !== 0) {
@@ -327,14 +334,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         showNotes: showNotes as boolean,
       };
 
-  const resolveApplyOptions = (item: Item): ApplyFilterOutcomeOptions => {
+  const resolveApplyOptions = (item: Item, includeCascade: boolean): ApplyFilterOutcomeOptions => {
     const base = staticApplyOptions ?? {
       ...(onHide ? { onHide } : {}),
       hideMode,
       pierceShadow,
       showNotes: resolveShowNotes!(),
     };
-    if (!cascadeHide) {
+    if (!includeCascade || !cascadeHide) {
       return base;
     }
     const extraElements = cascadeHide(item);
@@ -416,7 +423,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (customFilters.length > 0) {
           let matched: Filter[] | undefined;
           const itemTestCondition = getTestCondition?.(item);
-          const baseFields = item.readFields ? item.readFields() : fallbackFields(item);
+          const baseFields = item.readFields?.() ?? fallbackFields?.(item) ?? EMPTY_FIELDS;
           const fields =
             customUsesSignalFields && item.readSignals
               ? withContentSignalFields(baseFields, item.readSignals)
@@ -461,7 +468,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
             item.element,
             outcome,
             builtInSpec,
-            resolveApplyOptions(item),
+            resolveApplyOptions(item, willHide),
           );
         }
         const hidden = Boolean(next?.hidden);
@@ -578,6 +585,10 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     if (scope.disposed) {
       return;
     }
+    if (paused && !hasActiveRules()) {
+      setPaused(false);
+      return;
+    }
     const want = !paused && hasActiveRules();
     if (want && !activeScope) {
       activeScope = scope.child();
@@ -598,6 +609,21 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       return;
     }
     paused = nextPaused;
+    if (paused && onRouteChange && !stopRouteWatch) {
+      stopRouteWatch = onRouteChange(() => {
+        if (!paused) {
+          return;
+        }
+        queueMicrotask(() => {
+          if (!scope.disposed && paused) {
+            setPaused(false);
+          }
+        });
+      });
+    } else if (!paused && stopRouteWatch) {
+      stopRouteWatch();
+      stopRouteWatch = undefined;
+    }
     onPauseChange?.(paused);
     sync();
   };
@@ -612,28 +638,15 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     scheduleFlush();
   };
 
-  if (onRouteChange) {
+  if (customSaved) {
     scope.add(
-      onRouteChange(() => {
-        if (!paused) {
-          return;
-        }
-        queueMicrotask(() => {
-          if (!scope.disposed && paused) {
-            setPaused(false);
-          }
-        });
+      customSaved.onChange((next) => {
+        customFilters = next.filter(isRunnable);
+        customUsesSignalFields = filtersUseContentSignals(customFilters);
+        sync();
       }),
     );
   }
-
-  scope.add(
-    customSaved.onChange((next) => {
-      customFilters = next.filter(isRunnable);
-      customUsesSignalFields = filtersUseContentSignals(customFilters);
-      sync();
-    }),
-  );
 
   return {
     sync,
