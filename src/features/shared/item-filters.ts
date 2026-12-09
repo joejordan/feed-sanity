@@ -223,9 +223,11 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         matchedFilters = matched;
       }
       const tallyId = ephemeral || !persistAcrossUnmount ? null : item.id;
-      tally.setMatches(item.element, tallyId, matchedFilters);
       const willHide = outcome.hiding !== null || (builtInHide && !outcome.kept);
       const settled = willHide || item.pending !== true;
+      if (settled || !tallyId || matchedFilters.length > 0) {
+        tally.setMatches(item.element, tallyId, matchedFilters);
+      }
       if (conceal && settled && !checkedRemovers.has(item.element)) {
         checkedRemovers.set(
           item.element,
@@ -234,7 +236,9 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       }
       const next = applyFilterOutcome(subScope, item.element, outcome, builtInHide, applyOptions);
       const hidden = Boolean(next?.hidden);
-      tally.setHidden(item.element, tallyId, hidden);
+      if (settled || !tallyId) {
+        tally.setHidden(item.element, tallyId, hidden);
+      }
       if (hidden) {
         statsRecorder.recordHidden(
           item.element,

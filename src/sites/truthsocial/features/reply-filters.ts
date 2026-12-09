@@ -12,15 +12,16 @@
 import type { ContentHideReason, ContentShieldState } from '../../../core/content-signals';
 import type { OptionSpec } from '../../../core/options';
 import type { TruthSocialStatus } from '../statuses';
+import type { ReplyBarHideReason, ReplyFilterBarController } from './reply-filter-bar';
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
   getContentShieldTracker,
   hasActiveContentShields,
+  sameContentShieldState,
 } from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { watchOptionScope } from '../../../core/options';
-import { OWN_ATTR } from '../../../core/surface';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
   buildContentShieldOptionSpecs,
@@ -37,213 +38,9 @@ import {
   TS_REPLY_SHIELD_KEYS,
 } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
-import { truthSocialPageType } from '../page';
+import { onTruthSocialRouteChange, truthSocialPageType } from '../page';
 import { filterStatusSource } from '../statuses';
-
-const REPLY_BAR_STYLE_ID = 'feed_sanity_ts_reply_bar';
-const REPLY_BAR_CSS = `
-.fs-ts-reply-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
-  margin: 4px 0 8px;
-  border: 1px solid var(--fs-host-border, rgba(128, 128, 160, 0.28));
-  border-radius: 12px;
-  background: var(--fs-host-surface, rgba(128, 128, 160, 0.08));
-  color: var(--fs-host-text, inherit);
-  font-size: 12.5px;
-  line-height: 1.35;
-}
-.fs-ts-reply-bar-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-.fs-ts-reply-bar-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.fs-ts-reply-pill {
-  appearance: none;
-  border: 1px solid var(--fs-host-border, rgba(128, 128, 160, 0.34));
-  border-radius: 999px;
-  padding: 3px 10px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.fs-ts-reply-pill:hover {
-  border-color: var(--fs-host-accent, #5448ee);
-}
-.fs-ts-reply-pill[aria-pressed="true"] {
-  background: var(--fs-host-accent, #5448ee);
-  border-color: var(--fs-host-accent, #5448ee);
-  color: var(--fs-host-accent-text, #ffffff);
-}
-`.trim();
-
-type HideReason = ContentHideReason | 'keyword' | 'custom';
-
-interface ReplyFilterBar {
-  readonly root: HTMLDivElement;
-  readonly stats: HTMLSpanElement;
-  readonly pillNoMediaOnly: HTMLButtonElement;
-  readonly pillTextOnly: HTMLButtonElement;
-  readonly pillNoTagSpam: HTMLButtonElement;
-  readonly pillNoLinks: HTMLButtonElement;
-  readonly pillReveal: HTMLButtonElement;
-}
-
-function mountReplyFilterBar(
-  doc: Document,
-  handlers: {
-    readonly toggleMediaOnly: () => void;
-    readonly toggleTextOnly: () => void;
-    readonly toggleTagSpam: () => void;
-    readonly toggleLinks: () => void;
-    readonly toggleReveal: () => void;
-  },
-): ReplyFilterBar | null {
-  const main = doc.querySelector('main');
-  if (!main) {
-    return null;
-  }
-  const root = doc.createElement('div');
-  root.className = 'fs-ts-reply-bar';
-  root.setAttribute(OWN_ATTR, 'ts-reply-bar');
-  root.setAttribute('role', 'region');
-  root.setAttribute('aria-label', 'Feed Sanity reply filters');
-
-  const stats = doc.createElement('span');
-  stats.className = 'fs-ts-reply-bar-stats';
-
-  const pills = doc.createElement('div');
-  pills.className = 'fs-ts-reply-bar-pills';
-
-  const makePill = (label: string, onClick: () => void): HTMLButtonElement => {
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = 'fs-ts-reply-pill';
-    btn.setAttribute(OWN_ATTR, 'ts-reply-pill');
-    btn.setAttribute('aria-pressed', 'false');
-    btn.textContent = label;
-    btn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onClick();
-    });
-    return btn;
-  };
-
-  const pillNoMediaOnly = makePill('No media-only', handlers.toggleMediaOnly);
-  const pillTextOnly = makePill('Text only', handlers.toggleTextOnly);
-  const pillNoTagSpam = makePill('No tag spam', handlers.toggleTagSpam);
-  const pillNoLinks = makePill('No links', handlers.toggleLinks);
-  const pillReveal = makePill('Reveal all', handlers.toggleReveal);
-
-  pills.append(pillNoMediaOnly, pillTextOnly, pillNoTagSpam, pillNoLinks, pillReveal);
-  root.append(stats, pills);
-
-  const list = main.querySelector('[data-testid="virtuoso-item-list"]');
-  if (list?.parentElement) {
-    list.before(root);
-  } else {
-    main.prepend(root);
-  }
-
-  return {
-    root,
-    stats,
-    pillNoMediaOnly,
-    pillTextOnly,
-    pillNoTagSpam,
-    pillNoLinks,
-    pillReveal,
-  };
-}
-
-function updateReplyFilterBar(
-  bar: ReplyFilterBar,
-  state: {
-    readonly hiddenReasons: ReadonlyMap<string | HTMLElement, HideReason>;
-    readonly hasHideRule: boolean;
-    readonly revealAllActive: boolean;
-    readonly shields: ContentShieldState;
-  },
-): void {
-  const counts = { media: 0, tags: 0, links: 0, emoji: 0, other: 0 };
-  for (const reason of state.hiddenReasons.values()) {
-    if (reason === 'media-only' || reason === 'media') {
-      counts.media++;
-    } else if (reason === 'tag-only' || reason === 'mention-spam') {
-      counts.tags++;
-    } else if (reason === 'external-link' || reason === 'internal-link') {
-      counts.links++;
-    } else if (reason === 'emoji-only' || reason === 'emoji-spam') {
-      counts.emoji++;
-    } else {
-      counts.other++;
-    }
-  }
-  const total = state.hiddenReasons.size;
-  if (state.revealAllActive) {
-    bar.stats.textContent = 'Reply shields paused (showing all replies)';
-  } else if (total > 0) {
-    const parts: string[] = [];
-    if (counts.media > 0) {
-      parts.push(`${counts.media} media`);
-    }
-    if (counts.tags > 0) {
-      parts.push(`${counts.tags} tags`);
-    }
-    if (counts.links > 0) {
-      parts.push(`${counts.links} links`);
-    }
-    if (counts.emoji > 0) {
-      parts.push(`${counts.emoji} emoji`);
-    }
-    if (counts.other > 0) {
-      parts.push(`${counts.other} other`);
-    }
-    const noun = total === 1 ? 'reply' : 'replies';
-    bar.stats.textContent = `Filtered ${total} ${noun} (${parts.join(' · ')})`;
-  } else if (state.hasHideRule) {
-    bar.stats.textContent = 'Reply shields active (0 hidden)';
-  } else {
-    bar.stats.textContent = 'Reply shields';
-  }
-
-  const active = !state.revealAllActive;
-  bar.pillNoMediaOnly.setAttribute(
-    'aria-pressed',
-    active && state.shields.mediaMode === 'media-only' ? 'true' : 'false',
-  );
-  bar.pillTextOnly.setAttribute(
-    'aria-pressed',
-    active && state.shields.mediaMode === 'all' ? 'true' : 'false',
-  );
-  bar.pillNoTagSpam.setAttribute(
-    'aria-pressed',
-    active && (state.shields.hideTagOnly || state.shields.limitMentions) ? 'true' : 'false',
-  );
-  bar.pillNoLinks.setAttribute(
-    'aria-pressed',
-    active && state.shields.linkMode !== 'allow' ? 'true' : 'false',
-  );
-  bar.pillReveal.hidden = !state.revealAllActive && total === 0;
-  bar.pillReveal.setAttribute('aria-pressed', state.revealAllActive ? 'true' : 'false');
-  bar.pillReveal.textContent = state.revealAllActive ? 'Re-hide filtered' : 'Reveal all';
-}
+import { mountReplyFilterBar, REPLY_BAR_CSS, REPLY_BAR_STYLE_ID } from './reply-filter-bar';
 
 const REPLY_FILTER_OPTIONS: Record<string, OptionSpec> = {
   [TS_REPLIES_MATCH_POSTS_KEY]: {
@@ -285,13 +82,12 @@ export default defineTruthSocialFeature({
     let keywords: string[] = [];
     let showFilterBar = true;
     let revealAllActive = false;
-    let lastRoutePath = location.pathname;
 
-    const hiddenReasons = new Map<string | HTMLElement, HideReason>();
+    const hiddenReasons = new Map<string | HTMLElement, ReplyBarHideReason>();
     let shieldHiddenCount = 0;
-    const seenReplies = new Set<HTMLElement>();
+    let hadRepliesOnRoute = false;
 
-    const setHiddenReason = (key: string | HTMLElement, reason: HideReason): void => {
+    const setHiddenReason = (key: string | HTMLElement, reason: ReplyBarHideReason): void => {
       const prev = hiddenReasons.get(key);
       if (prev === reason) {
         return;
@@ -321,7 +117,7 @@ export default defineTruthSocialFeature({
       shieldHiddenCount = 0;
     };
     let barStyleStop: (() => void) | undefined;
-    let bar: ReplyFilterBar | null = null;
+    let bar: ReplyFilterBarController | null = null;
     let uiFlushQueued = false;
 
     const effectiveShields = (): ContentShieldState =>
@@ -337,7 +133,7 @@ export default defineTruthSocialFeature({
     };
 
     const removeBar = (): void => {
-      bar?.root.remove();
+      bar?.dispose();
       bar = null;
       barStyleStop?.();
       barStyleStop = undefined;
@@ -345,7 +141,7 @@ export default defineTruthSocialFeature({
 
     scope.add(() => {
       clearHiddenReasons();
-      seenReplies.clear();
+      hadRepliesOnRoute = false;
       removeBar();
       shieldTracker.clearScope('replies');
     });
@@ -361,13 +157,17 @@ export default defineTruthSocialFeature({
       }
     };
 
-    /** Updates reply shields from an inline thread bar pill, detaching cleanly from `matchPosts` if needed. */
+    /** Updates reply shields from the top bar or floating dock, detaching cleanly from `matchPosts` if needed. */
     const updateReplyShieldsFromBar = (
       patch: (current: ContentShieldState, wasRevealed: boolean) => ContentShieldState,
     ): void => {
       const wasRevealed = revealAllActive;
+      const cur = effectiveShields();
+      const next = patch(cur, wasRevealed);
+      if (!wasRevealed && sameContentShieldState(cur, next)) {
+        return;
+      }
       revealAllActive = false;
-      const next = patch(effectiveShields(), wasRevealed);
       batching = true;
       try {
         const writes: Promise<void>[] = [
@@ -391,7 +191,7 @@ export default defineTruthSocialFeature({
       const wantBar =
         showFilterBar &&
         onPostPage &&
-        (revealAllActive || hasHideRule() || hiddenReasons.size > 0 || seenReplies.size > 0);
+        (revealAllActive || hasHideRule() || hiddenReasons.size > 0 || hadRepliesOnRoute);
       if (wantBar) {
         barStyleStop ??= addStyle(REPLY_BAR_STYLE_ID, REPLY_BAR_CSS, page.doc);
       } else {
@@ -399,42 +199,21 @@ export default defineTruthSocialFeature({
         return;
       }
       if (!bar || !bar.root.isConnected) {
+        bar?.dispose();
         bar = mountReplyFilterBar(page.doc, {
-          toggleMediaOnly: () => {
-            updateReplyShieldsFromBar((cur, wasRevealed) => ({
-              ...cur,
-              mediaMode: !wasRevealed && cur.mediaMode === 'media-only' ? 'allow' : 'media-only',
-            }));
-          },
-          toggleTextOnly: () => {
-            updateReplyShieldsFromBar((cur, wasRevealed) => ({
-              ...cur,
-              mediaMode: !wasRevealed && cur.mediaMode === 'all' ? 'allow' : 'all',
-            }));
-          },
-          toggleTagSpam: () => {
-            updateReplyShieldsFromBar((cur, wasRevealed) => {
-              const turnOn = wasRevealed || !(cur.hideTagOnly || cur.limitMentions);
-              return { ...cur, hideTagOnly: turnOn, limitMentions: turnOn };
-            });
-          },
-          toggleLinks: () => {
-            updateReplyShieldsFromBar((cur, wasRevealed) => ({
-              ...cur,
-              linkMode: wasRevealed || cur.linkMode === 'allow' ? 'all' : 'allow',
-            }));
-          },
           toggleReveal: () => {
             revealAllActive = !revealAllActive;
             syncAll();
           },
+          patchShields: updateReplyShieldsFromBar,
         });
       }
       if (bar) {
-        updateReplyFilterBar(bar, {
+        bar.update({
           hiddenReasons,
           hasHideRule: hasHideRule(),
           revealAllActive,
+          matchPosts,
           shields: effectiveShields(),
         });
       }
@@ -475,7 +254,9 @@ export default defineTruthSocialFeature({
         if (result.customHidden) {
           setHiddenReason(key, 'custom');
         } else if (result.builtInReason === null) {
-          deleteHiddenReason(key);
+          if (!status.pending || stableId === null) {
+            deleteHiddenReason(key);
+          }
         } else {
           setHiddenReason(key, result.builtInReason);
         }
@@ -510,19 +291,16 @@ export default defineTruthSocialFeature({
         () => truthSocialPageType() === 'post',
         (routeScope) => {
           routeScope.add(
-            replySource.onAdd((status) => {
-              seenReplies.add(status.statusElement);
-              scheduleBarFlush();
-            }),
-          );
-          routeScope.add(
-            replySource.onRemove((status) => {
-              seenReplies.delete(status.statusElement);
-              scheduleBarFlush();
+            replySource.onAdd(() => {
+              const shouldFlush = !hadRepliesOnRoute || !bar?.root.isConnected;
+              hadRepliesOnRoute = true;
+              if (shouldFlush) {
+                scheduleBarFlush();
+              }
             }),
           );
           routeScope.add(() => {
-            seenReplies.clear();
+            hadRepliesOnRoute = false;
             removeBar();
           });
         },
@@ -530,19 +308,18 @@ export default defineTruthSocialFeature({
     });
 
     scope.add(
-      page.env.watcher.onUrlChange(() => {
-        if (location.pathname !== lastRoutePath) {
-          lastRoutePath = location.pathname;
-          const wasRevealed = revealAllActive;
-          revealAllActive = false;
-          if (wasRevealed) {
-            queueMicrotask(() => {
-              if (!scope.disposed) {
-                syncAll();
-              }
-            });
-            return;
-          }
+      onTruthSocialRouteChange(page.env.watcher, () => {
+        hadRepliesOnRoute = false;
+        removeBar();
+        const wasRevealed = revealAllActive;
+        revealAllActive = false;
+        if (wasRevealed) {
+          queueMicrotask(() => {
+            if (!scope.disposed) {
+              syncAll();
+            }
+          });
+          return;
         }
         scheduleBarFlush();
       }),
@@ -585,7 +362,9 @@ export default defineTruthSocialFeature({
 
     options.watch('ts_replies_show_filter_bar', (val) => {
       showFilterBar = val === true;
-      syncIfReady();
+      if (ready && !scope.disposed) {
+        flushBar();
+      }
     });
 
     ownShieldState = readContentShieldState(options, TS_REPLY_SHIELD_KEYS);

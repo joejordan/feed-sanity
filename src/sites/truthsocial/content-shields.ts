@@ -17,6 +17,9 @@ export function classifyStatusContentShield(
   state: ContentShieldState,
   keywords: readonly string[],
 ): ContentHideReason | 'keyword' | null {
+  if (status.pending) {
+    return null;
+  }
   if (hasActiveContentShields(state)) {
     const shieldReason = evaluateContentShields(status.signals, state);
     if (shieldReason !== null) {

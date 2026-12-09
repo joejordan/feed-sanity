@@ -18,7 +18,7 @@ import { createLazyFields, listPart } from '../../core/filter-engine';
 import { callSafely, Listeners } from '../../core/listeners';
 import { createLogger } from '../../core/log';
 import { OWN_ATTR } from '../../core/surface';
-import { truthSocialPageType } from './page';
+import { onTruthSocialRouteChange, truthSocialPageType } from './page';
 import {
   TS_MARKUP_SELECTOR,
   TS_QUOTED_STATUS_SELECTOR,
@@ -172,21 +172,82 @@ export function parseCompactCount(raw: string | null | undefined): number | null
   return Math.round(num);
 }
 
+const STATUS_PERMALINK_ID_RE = /(?:^|\/)(?:@[^/?#]+\/(?:posts\/)?|statuses\/)(\d+)(?:[/?#]|$)/;
+const STATUS_DOM_ID_RE = /^status-(\d+)$/;
+
+/**
+ * Zero-allocation pruned walk testing whether `container` holds a second non-quoted
+ * `div[data-testid="status"]` beside `self` (pruning `self` and `quoted-status` subtrees).
+ */
+function hasSiblingStatusInContainer(container: Element, self: HTMLElement): boolean {
+  const walk = (parent: Element): boolean => {
+    for (let el = parent.firstElementChild; el !== null; el = el.nextElementSibling) {
+      if (el === self) {
+        continue;
+      }
+      const testId = el.getAttribute('data-testid');
+      if (testId === 'quoted-status') {
+        continue;
+      }
+      if (testId === 'status' && el.localName === 'div') {
+        return true;
+      }
+      if (el.firstElementChild !== null && walk(el)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return walk(container);
+}
+
 /**
  * Resolves the hideable wrapper for a `div[data-testid="status"]`:
- * - Inside `react-virtuoso`, returns the direct `[data-index]` wrapper so
- *   hiding collapses it cleanly to 1 px.
- * - Outside Virtuoso, returns the status card itself.
+ * - Inside `react-virtuoso`, returns the direct `[data-index]` wrapper when it
+ *   wraps a single status card so hiding collapses it cleanly to 1 px.
+ * - When a Virtuoso slot wraps a grouped multi-reply thread (multiple non-quoted
+ *   status cards) or outside Virtuoso, returns the status card itself so sibling
+ *   replies never collide on the same container key.
  */
 export function resolveStatusContainer(statusElement: HTMLElement): {
   readonly element: HTMLElement;
   readonly isVirtualized: boolean;
+  readonly virtuosoItem: HTMLElement | null;
 } {
   const virtuosoItem = statusElement.closest<HTMLElement>(TS_VIRTUOSO_ITEM_SELECTOR);
-  if (virtuosoItem) {
-    return { element: virtuosoItem, isVirtualized: true };
+  if (virtuosoItem && !hasSiblingStatusInContainer(virtuosoItem, statusElement)) {
+    return { element: virtuosoItem, isVirtualized: true, virtuosoItem };
   }
-  return { element: statusElement, isVirtualized: false };
+  return { element: statusElement, isVirtualized: false, virtuosoItem };
+}
+
+function readStatusIdFromHref(href: string | null | undefined): string | null {
+  if (!href) {
+    return null;
+  }
+  return STATUS_PERMALINK_ID_RE.exec(href.trim())?.[1] ?? null;
+}
+
+function readAncestorDataId(statusElement: HTMLElement, boundary: HTMLElement): string | null {
+  for (let cur: Element | null = statusElement; cur !== null; cur = cur.parentElement) {
+    const raw = cur.getAttribute('data-id')?.trim();
+    if (raw) {
+      return raw;
+    }
+    if (cur === boundary || TRACKED_WALK_STOP_TAGS.has(cur.localName)) {
+      break;
+    }
+  }
+  return null;
+}
+
+function fnv1a32Hex(input: string): string {
+  let hash = 0x81_1c_9d_c5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01_00_01_93) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
 }
 
 function readHandleFromHref(href: string | null | undefined): string | null {
@@ -322,6 +383,7 @@ function extractMarkup(
 interface ScannedStatusNodes {
   inner: HTMLElement | null;
   fallbackDataIdEl: HTMLElement | null;
+  permalinkId: string | null;
   accountEl: Element | null;
   quotedEl: Element | null;
   contentMarkupEl: Element | null;
@@ -364,6 +426,7 @@ function scanStatusNodes(statusElement: HTMLElement): ScannedStatusNodes {
   const result: ScannedStatusNodes = {
     inner: null,
     fallbackDataIdEl: null,
+    permalinkId: null,
     accountEl: null,
     quotedEl: null,
     contentMarkupEl: null,
@@ -397,15 +460,18 @@ function scanStatusNodes(statusElement: HTMLElement): ScannedStatusNodes {
         result.quotedEl ??= el;
         continue;
       }
-      if (!result.inner && el instanceof HTMLElement) {
-        if (isInnerStatusCard(el)) {
+      if ((!result.inner || !result.fallbackDataIdEl) && el instanceof HTMLElement) {
+        if (!result.inner && isInnerStatusCard(el)) {
           result.inner = el;
-        } else if (!result.fallbackDataIdEl && el.hasAttribute('data-id')) {
+        }
+        if (!result.fallbackDataIdEl && el !== result.inner && el.getAttribute('data-id')?.trim()) {
           result.fallbackDataIdEl = el;
         }
       }
 
-      if (tag === 'time' && !result.fallbackTimeEl) {
+      if (tag === 'a' && !inContent && !result.permalinkId) {
+        result.permalinkId = readStatusIdFromHref(el.getAttribute('href'));
+      } else if (tag === 'time' && !result.fallbackTimeEl) {
         result.fallbackTimeEl = el;
       } else if (tag === 'img' && inGallery && inStill) {
         result.imageCount++;
@@ -684,16 +750,19 @@ export function buildTruthSocialStatus(
   const isVerified = Boolean(accountEl?.querySelector('[data-testid="verified-badge"]'));
   const isPremium = Boolean(accountEl?.querySelector('[data-testid="premium-badge"]'));
 
-  let id =
-    inner?.getAttribute('data-id')?.trim() || /^status-(\d+)$/.exec(statusElement.id)?.[1] || null;
-  if (!id && accountEl) {
-    const postLink = accountEl.querySelector<HTMLAnchorElement>('a[href*="/posts/"]');
-    id = /\/posts\/(\d+)/.exec(postLink?.getAttribute('href') ?? '')?.[1] ?? null;
-  }
-
   const timeEl = accountEl?.querySelector('time') ?? scanned.fallbackTimeEl;
   const rawTimeTitle = timeEl?.getAttribute('title') ?? null;
   const rawTimeDatetime = timeEl?.getAttribute('datetime') ?? null;
+
+  let id =
+    readAncestorDataId(statusElement, element) ||
+    scanned.inner?.getAttribute('data-id')?.trim() ||
+    scanned.fallbackDataIdEl?.getAttribute('data-id')?.trim() ||
+    STATUS_DOM_ID_RE.exec(statusElement.id)?.[1] ||
+    STATUS_DOM_ID_RE.exec(scanned.inner?.id ?? '')?.[1] ||
+    readStatusIdFromHref(timeEl?.closest<HTMLAnchorElement>('a[href]')?.getAttribute('href')) ||
+    scanned.permalinkId ||
+    null;
 
   const markupEl = scanned.contentMarkupEl ?? scanned.fallbackMarkupEl;
   const {
@@ -776,6 +845,29 @@ export function buildTruthSocialStatus(
   };
 
   const { replies, retruths, likes } = readActionBarCounts(scanned.actionBarEl);
+
+  const isEmptyShell =
+    accountEl === null &&
+    markupEl === null &&
+    mediaCount === 0 &&
+    !hasLinkCard &&
+    !isQuoted &&
+    !hasPoll;
+
+  // Fallback content-identity key when a reply DOM lacks explicit `data-id`/permalink
+  // attributes so virtualized unmounts preserve cumulative filtered counts across scrolls.
+  if (!id && !isEmptyShell && (author || rawTimeTitle || rawTimeDatetime)) {
+    const fpSource = [
+      kind,
+      author ?? '',
+      rawTimeTitle ?? rawTimeDatetime ?? '',
+      bodyText,
+      mediaCount > 0 ? '1' : '0',
+      hasLinkCard ? '1' : '',
+      isQuoted ? '1' : '',
+    ].join('\u001f');
+    id = `ts-fp:${fnv1a32Hex(fpSource)}:${fpSource.length}`;
+  }
 
   const signature = [
     id ?? '',
@@ -876,6 +968,7 @@ export function buildTruthSocialStatus(
     statusElement,
     isVirtualized,
     id,
+    pending: isEmptyShell,
     kind,
     isReply,
     isGroup,
@@ -934,6 +1027,8 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
   readonly #locate: Locate;
   /** Keyed by the inner `div[data-testid="status"]` element. */
   readonly #tracked = new Map<HTMLElement, TruthSocialStatus>();
+  /** Maps a claimed Virtuoso `[data-index]` wrapper to the sole status element owning it. */
+  readonly #claimedWrappers = new Map<HTMLElement, HTMLElement>();
   readonly #dirty = new Set<HTMLElement>();
   readonly #addListeners = new Listeners<[TruthSocialStatus]>(log);
   readonly #updateListeners = new Listeners<[TruthSocialStatus]>(log);
@@ -1059,10 +1154,13 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
         }
       },
     });
-    this.#stopUrl = this.#env.watcher.onUrlChange(() => {
+    this.#stopUrl = onTruthSocialRouteChange(this.#env.watcher, () => {
       for (const [statusEl, status] of [...this.#tracked]) {
         if (!statusEl.isConnected) {
           this.#tracked.delete(statusEl);
+          if (status.isVirtualized && this.#claimedWrappers.get(status.element) === statusEl) {
+            this.#claimedWrappers.delete(status.element);
+          }
           this.#dirty.delete(statusEl);
           this.#removeListeners.emit(status);
         }
@@ -1117,6 +1215,12 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
         }
         const next = buildTruthSocialStatus(statusEl);
         if (next.signature !== prev.signature || next.element !== prev.element) {
+          if (prev.isVirtualized && this.#claimedWrappers.get(prev.element) === statusEl) {
+            this.#claimedWrappers.delete(prev.element);
+          }
+          if (next.isVirtualized) {
+            this.#claimedWrappers.set(next.element, statusEl);
+          }
           this.#tracked.set(statusEl, next);
           this.#updateListeners.emit(next);
         }
@@ -1142,6 +1246,7 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
     this.#stopUrl?.();
     this.#stopUrl = undefined;
     this.#tracked.clear();
+    this.#claimedWrappers.clear();
     this.#dirty.clear();
   }
 
@@ -1157,8 +1262,22 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
     if (isFocalPostOnPermalink(statusEl, resolved)) {
       return;
     }
+    // If a second status mounts inside a Virtuoso wrapper that an earlier sibling
+    // previously claimed as its hide container, re-evaluate that sibling in O(1)
+    // so it releases the shared `[data-index]` wrapper cleanly.
+    if (!resolved.isVirtualized && resolved.virtuosoItem) {
+      const ownerEl = this.#claimedWrappers.get(resolved.virtuosoItem);
+      if (ownerEl) {
+        this.#claimedWrappers.delete(resolved.virtuosoItem);
+        this.#dirty.add(ownerEl);
+        this.#scheduleFlush();
+      }
+    }
     const status = buildTruthSocialStatus(statusEl, resolved);
     this.#tracked.set(statusEl, status);
+    if (status.isVirtualized) {
+      this.#claimedWrappers.set(status.element, statusEl);
+    }
     this.#addListeners.emit(status);
   }
 
@@ -1169,6 +1288,9 @@ export class TruthSocialStatusList implements ItemFilterSource<TruthSocialStatus
       return;
     }
     this.#tracked.delete(statusEl);
+    if (status.isVirtualized && this.#claimedWrappers.get(status.element) === statusEl) {
+      this.#claimedWrappers.delete(status.element);
+    }
     this.#removeListeners.emit(status);
   }
 }

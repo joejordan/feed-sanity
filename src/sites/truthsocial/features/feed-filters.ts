@@ -29,7 +29,7 @@ import {
 import { createItemFilterController } from '../../../features/shared/item-filters';
 import { classifyStatusContentShield, TS_POST_SHIELD_KEYS } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
-import { truthSocialPageType } from '../page';
+import { onTruthSocialRouteChange, truthSocialPageType } from '../page';
 import {
   TS_AD_ITEM_SELECTOR,
   TS_AD_SLOT,
@@ -183,7 +183,7 @@ export default defineTruthSocialFeature({
           }),
         );
         adSlotScope.add(
-          page.env.watcher.onUrlChange(() => {
+          onTruthSocialRouteChange(page.env.watcher, () => {
             if (seenVirtuosoAdIndices.size > 0) {
               seenVirtuosoAdIndices.clear();
               emitBadge();

@@ -52,6 +52,9 @@ export interface ModeChoice<T extends string> {
   readonly label: string;
 }
 
+/** Upper bound for the minimum written-words shield control shared by Settings and quick popovers. */
+export const MAX_MIN_WORDS_CAP = 50;
+
 export const MEDIA_MODE_CHOICES: readonly ModeChoice<MediaFilterMode>[] = [
   { value: 'allow', label: 'Allow' },
   { value: 'media-only', label: 'Media-only' },
@@ -158,7 +161,10 @@ export function createShieldScopeTally(
     controllerHooks: (isShield) => ({
       onEvaluated: (item, result) => {
         const stableId = !result.ephemeral && item.id ? item.id : null;
-        set(item.element, stableId, isShield(result));
+        const shieldHidden = isShield(result);
+        if (shieldHidden || item.pending !== true || stableId === null) {
+          set(item.element, stableId, shieldHidden);
+        }
       },
       onForgotten: (item) => {
         unmount(item.element);

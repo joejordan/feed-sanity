@@ -544,6 +544,20 @@ export function countActiveContentShields(state: ContentShieldState): number {
   return count;
 }
 
+/** True when two `ContentShieldState` values have identical fields. */
+export function sameContentShieldState(a: ContentShieldState, b: ContentShieldState): boolean {
+  return (
+    a.mediaMode === b.mediaMode &&
+    a.linkMode === b.linkMode &&
+    a.hideTagOnly === b.hideTagOnly &&
+    a.limitMentions === b.limitMentions &&
+    a.maxMentions === b.maxMentions &&
+    a.emojiMode === b.emojiMode &&
+    a.maxEmojis === b.maxEmojis &&
+    a.minWords === b.minWords
+  );
+}
+
 function sameEffectiveShieldState(a: ContentShieldState, b: ContentShieldState): boolean {
   return (
     a.mediaMode === b.mediaMode &&

@@ -26,6 +26,7 @@ import {
   EMOJI_MODE_CHOICES,
   LINK_MODE_CHOICES,
   listContentShieldOptionKeys,
+  MAX_MIN_WORDS_CAP,
   MEDIA_MODE_CHOICES,
   readContentShieldState,
   writeContentShieldState,
@@ -43,7 +44,6 @@ import { watchOptionChanges } from '../use-option-value';
 
 const MAX_MENTIONS_CAP = 20;
 const MAX_EMOJIS_CAP = 20;
-const MAX_MIN_WORDS_CAP = 50;
 const KEYWORDS_PLACEHOLDER = 'crypto\nairdrop\nclick here';
 const NOOP = () => undefined;
 

@@ -1631,4 +1631,375 @@ describe('truthSocialSite adapter', () => {
       expect(hitTracker.countFor(hideSpamToken)).toBe(0);
     });
   });
+
+  it('preserves filtered reply counts across same-post URL query/hash changes, missing data-id variants, grouped Virtuoso reply threads, and filter-bar toggles', async () => {
+    const { list } = mountShell('/@realDonaldTrump/posts/55555');
+
+    // Reply A: no `data-id` or `id`, only `/@handle/<id>` permalink (without `/posts/`).
+    const rShortPermalink = buildStatusItem({
+      index: 1,
+      id: '70001',
+      author: 'alpha',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const statusA = rShortPermalink.querySelector<HTMLElement>('[data-testid="status"]')!;
+    statusA.removeAttribute('id');
+    rShortPermalink.querySelector('.status-reply')?.removeAttribute('data-id');
+    rShortPermalink.querySelector('a[href*="/posts/"]')?.setAttribute('href', '/@alpha/70001');
+
+    // Reply B: no `data-id`, no `id`, no status permalink -> falls back to stable content fingerprint.
+    const rFingerprintOnly = buildStatusItem({
+      index: 2,
+      id: '70002',
+      author: 'beta',
+      timestamp: 'Dec 08, 2026, 4:15 PM',
+      bodyHtml: '🔥🔥🔥',
+      isReply: true,
+    });
+    const statusB = rFingerprintOnly.querySelector<HTMLElement>('[data-testid="status"]')!;
+    statusB.removeAttribute('id');
+    rFingerprintOnly.querySelector('.status-reply')?.removeAttribute('data-id');
+    rFingerprintOnly.querySelector('a[href*="/posts/"]')?.removeAttribute('href');
+
+    // Grouped Virtuoso `[data-index]` containing TWO replies: a visible parent + a spam child.
+    const groupedSlot = buildStatusItem({
+      index: 3,
+      id: '70003',
+      author: 'parent_user',
+      bodyHtml: 'Thoughtful written reply that should stay visible.',
+      isReply: true,
+    });
+    const childReplyWrap = buildStatusItem({
+      index: 99,
+      id: '70004',
+      author: 'child_spammer',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const childStatus = childReplyWrap.querySelector<HTMLElement>('[data-testid="status"]')!;
+    groupedSlot.append(childStatus);
+
+    list.append(rShortPermalink, rFingerprintOnly, groupedSlot);
+
+    const session = await bootTruthSocial({
+      'v2/truthsocial/test/options': {
+        ts_replies_media_mode: 'media-only',
+        ts_replies_emoji_mode: 'emoji-only',
+        ts_replies_show_filter_bar: true,
+      },
+    });
+    cleanups.push(session.dispose);
+
+    await vi.waitFor(() => {
+      expect(rShortPermalink.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(rFingerprintOnly.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(groupedSlot.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(childStatus.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 3 replies',
+      );
+    });
+
+    // Unmount rShortPermalink & rFingerprintOnly (simulating scrolling far down),
+    // and trigger a same-post hash/query URL update — count must stay at 3!
+    rShortPermalink.remove();
+    rFingerprintOnly.remove();
+    history.replaceState({}, '', '/@realDonaldTrump/posts/55555?sort=newest#reply-70003');
+    globalThis.dispatchEvent(new HashChangeEvent('hashchange'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain('Filtered 3 replies');
+
+    // Toggling the filter bar off and back on must NOT wipe accumulated off-screen counts.
+    session.options.set('ts_replies_show_filter_bar', false);
+    expect(document.querySelector('.fs-ts-reply-bar')).toBeNull();
+    session.options.set('ts_replies_show_filter_bar', true);
+    await vi.waitFor(() => {
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 3 replies',
+      );
+    });
+
+    // Remounting fresh clones of both the short-permalink reply and the fingerprint-only reply
+    // (simulating scrolling back up) must deduplicate and keep the count at 3 (never 5).
+    const rShortClone = buildStatusItem({
+      index: 1,
+      id: '70001',
+      author: 'alpha',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    rShortClone.querySelector<HTMLElement>('[data-testid="status"]')?.removeAttribute('id');
+    rShortClone.querySelector('.status-reply')?.removeAttribute('data-id');
+    rShortClone.querySelector('a[href*="/posts/"]')?.setAttribute('href', '/@alpha/70001');
+
+    const rFpClone = buildStatusItem({
+      index: 2,
+      id: '70002',
+      author: 'beta',
+      timestamp: 'Dec 08, 2026, 4:15 PM',
+      bodyHtml: '🔥🔥🔥',
+      isReply: true,
+    });
+    rFpClone.querySelector<HTMLElement>('[data-testid="status"]')?.removeAttribute('id');
+    rFpClone.querySelector('.status-reply')?.removeAttribute('data-id');
+    rFpClone.querySelector('a[href*="/posts/"]')?.removeAttribute('href');
+
+    list.prepend(rShortClone, rFpClone);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain('Filtered 3 replies');
+
+    // Dynamic `#claimedWrappers` split: mount a single hidden reply in a Virtuoso wrapper
+    // first (claims `[data-index]`), then dynamically append a visible sibling reply into that
+    // same wrapper — the wrapper must release `HIDDEN_ATTR` while only the spam card stays hidden.
+    const dynamicSlot = buildStatusItem({
+      index: 4,
+      id: '70005',
+      author: 'spam_first',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const dynamicSpamStatus = dynamicSlot.querySelector<HTMLElement>('[data-testid="status"]')!;
+    list.append(dynamicSlot);
+    await vi.waitFor(() => {
+      expect(dynamicSlot.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 4 replies',
+      );
+    });
+    const lateVisibleWrap = buildStatusItem({
+      index: 98,
+      id: '70006',
+      author: 'visible_second',
+      bodyHtml: 'Second sibling mounted into the same Virtuoso slot.',
+      isReply: true,
+    });
+    const lateVisibleStatus = lateVisibleWrap.querySelector<HTMLElement>('[data-testid="status"]')!;
+    dynamicSlot.append(lateVisibleStatus);
+    await vi.waitFor(() => {
+      expect(dynamicSlot.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(dynamicSpamStatus.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(lateVisibleStatus.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain(
+        'Filtered 4 replies',
+      );
+    });
+
+    // Empty loading-skeleton remount (`pending: true`) carrying an existing `data-id` must NOT
+    // wipe previously tallied reply counts or get falsely collapsed even when `minWords > 0`.
+    session.options.set('ts_replies_min_words', 3);
+    const shortKnown = buildStatusItem({
+      index: 5,
+      id: '70007',
+      author: 'short_author',
+      bodyHtml: 'Hi!',
+      isReply: true,
+    });
+    list.append(shortKnown);
+    await vi.waitFor(() => {
+      expect(shortKnown.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    });
+    const countBeforeSkeleton = document.querySelector('.fs-ts-reply-bar')?.textContent ?? '';
+    shortKnown.remove();
+    const skeletonWrap = document.createElement('div');
+    skeletonWrap.setAttribute('data-index', '5');
+    const skeletonStatus = document.createElement('div');
+    skeletonStatus.setAttribute('data-testid', 'status');
+    const skeletonInner = document.createElement('div');
+    skeletonInner.className = 'status-reply';
+    skeletonInner.setAttribute('data-id', '70007');
+    skeletonStatus.append(skeletonInner);
+    skeletonWrap.append(skeletonStatus);
+    list.append(skeletonWrap);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(skeletonWrap.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toBe(countBeforeSkeleton);
+  });
+
+  it('morphs the top reply bar into a lower-right floating filter dock on scroll, exposes live filter settings in a popover, and flies back at the top', async () => {
+    const { list } = mountShell('/@realDonaldTrump/posts/88888');
+
+    // Stub IntersectionObserver so we can drive scrolling past the top bar and back cleanly.
+    const origObserver = globalThis.IntersectionObserver;
+    let ioCallback: ((entries: IntersectionObserverEntry[]) => void) | null = null;
+    const observedTargets = new Set<Element>();
+    class MockIntersectionObserver {
+      constructor(cb: (entries: IntersectionObserverEntry[]) => void) {
+        ioCallback = cb;
+      }
+      observe(target: Element): void {
+        observedTargets.add(target);
+      }
+      unobserve(target: Element): void {
+        observedTargets.delete(target);
+      }
+      disconnect(): void {
+        observedTargets.clear();
+      }
+    }
+    globalThis.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+    cleanups.push(() => {
+      globalThis.IntersectionObserver = origObserver;
+    });
+
+    const msgTrigger = document.createElement('div');
+    msgTrigger.className = 'messages-trigger';
+    msgTrigger.getBoundingClientRect = () => new DOMRect(1100, 668, 160, 52);
+    document.body.append(msgTrigger);
+
+    const mediaReply = buildStatusItem({
+      index: 1,
+      id: '81001',
+      author: 'img_user',
+      bodyHtml: null,
+      hasImage: true,
+      isReply: true,
+    });
+    const linkReply = buildStatusItem({
+      index: 2,
+      id: '81002',
+      author: 'link_user',
+      bodyHtml: 'Check out <a href="https://example.org/promo">this link</a> right now',
+      isReply: true,
+    });
+    const shortReply = buildStatusItem({
+      index: 3,
+      id: '81003',
+      author: 'short_user',
+      bodyHtml: 'Yes!',
+      isReply: true,
+    });
+    list.append(mediaReply, linkReply, shortReply);
+
+    const session = await bootTruthSocial({
+      'v2/truthsocial/test/options': {
+        ts_replies_media_mode: 'media-only',
+        ts_replies_show_filter_bar: true,
+      },
+    });
+    cleanups.push(session.dispose);
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('.fs-ts-reply-bar')).not.toBeNull();
+      expect(document.querySelector('.fs-ts-reply-dock')).not.toBeNull();
+    });
+
+    const topBar = document.querySelector<HTMLDivElement>('.fs-ts-reply-bar')!;
+    const dock = document.querySelector<HTMLDivElement>('.fs-ts-reply-dock')!;
+    const dockTrigger = dock.querySelector<HTMLButtonElement>('.fs-ts-reply-dock-trigger')!;
+    const popover = dock.querySelector<HTMLDivElement>('.fs-ts-reply-popover')!;
+
+    topBar.getBoundingClientRect = () => new DOMRect(200, 120, 620, 44);
+    dock.getBoundingClientRect = () => new DOMRect(1080, 620, 160, 38);
+    const dockAnimate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null }) as unknown as Animation);
+    const barAnimate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null }) as unknown as Animation);
+    dock.animate = dockAnimate;
+    topBar.animate = barAnimate;
+
+    const makeIoEntry = (
+      target: Element,
+      isIntersecting: boolean,
+      rect: DOMRect,
+    ): IntersectionObserverEntry => ({
+      target,
+      isIntersecting,
+      boundingClientRect: rect,
+      intersectionRatio: isIntersecting ? 1 : 0,
+      intersectionRect: isIntersecting ? rect : new DOMRect(0, 0, 0, 0),
+      rootBounds: new DOMRect(0, 0, 1280, 720),
+      time: 0,
+    });
+
+    // Initial observation at top of post: dock stays hidden.
+    expect(observedTargets.has(topBar)).toBe(true);
+    ioCallback!([makeIoEntry(topBar, true, new DOMRect(200, 120, 620, 44))]);
+    expect(dock.hidden).toBe(true);
+    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(false);
+
+    // Scroll down past the permanent top bar -> whimsical FLIP morph into lower-right dock!
+    topBar.getBoundingClientRect = () => new DOMRect(200, -40, 620, 44);
+    ioCallback!([makeIoEntry(topBar, false, new DOMRect(200, -40, 620, 44))]);
+    expect(dock.hidden).toBe(false);
+    expect(dock.style.bottom).toBe('68px');
+    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(true);
+    expect(dockAnimate).toHaveBeenCalledTimes(1);
+    expect(dockTrigger.textContent).toContain('Filtered');
+    expect(dockTrigger.textContent).toContain('1');
+
+    // Open the lower-right popup settings menu and toggle Links -> External & Min words -> 2+.
+    dockTrigger.click();
+    expect(popover.hidden).toBe(false);
+    expect(dockTrigger.getAttribute('aria-expanded')).toBe('true');
+
+    const externalLinkBtn = Array.from(
+      popover.querySelectorAll<HTMLButtonElement>('.fs-ts-reply-seg-btn'),
+    ).find((b) => b.textContent === 'External')!;
+    externalLinkBtn.click();
+
+    await vi.waitFor(() => {
+      expect(linkReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(dockTrigger.textContent).toContain('2');
+      expect(popover.textContent).toContain('Filtered 2 replies');
+    });
+
+    const incMinWords = popover.querySelector<HTMLButtonElement>(
+      'button[aria-label="Increase minimum written words"]',
+    )!;
+    incMinWords.click();
+    incMinWords.click();
+    await vi.waitFor(() => {
+      expect(shortReply.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(dockTrigger.textContent).toContain('3');
+      expect(popover.textContent).toContain('2+');
+    });
+
+    // Clicking an already-selected segmented button is a no-op and must NOT clear off-screen counts.
+    mediaReply.remove();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const mediaOnlySegBtn = Array.from(
+      popover.querySelectorAll<HTMLButtonElement>('.fs-ts-reply-seg-btn'),
+    ).find((b) => b.textContent === 'Media-only')!;
+    mediaOnlySegBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(dockTrigger.textContent).toContain('3');
+
+    // Clicking outside the dock dismisses the popover; pressing Escape also dismisses it.
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    expect(popover.hidden).toBe(true);
+    dockTrigger.click();
+    expect(popover.hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(popover.hidden).toBe(true);
+    expect(dockTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    // Re-open, then scroll back up to the top bar -> popover closes, dock hides, top bar flies back!
+    dockTrigger.click();
+    expect(popover.hidden).toBe(false);
+    topBar.getBoundingClientRect = () => new DOMRect(200, 80, 620, 44);
+    ioCallback!([makeIoEntry(topBar, true, new DOMRect(200, 80, 620, 44))]);
+    expect(popover.hidden).toBe(true);
+    expect(dock.hidden).toBe(true);
+    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(false);
+    expect(barAnimate).toHaveBeenCalledTimes(1);
+    expect(topBar.textContent).toContain('Filtered 3 replies');
+
+    // Zero-size / detached IntersectionObserver entry (e.g. display:none) must NOT dock falsely.
+    ioCallback!([makeIoEntry(topBar, false, new DOMRect(0, 0, 0, 0))]);
+    expect(dock.hidden).toBe(true);
+
+    // Post-to-post SPA navigation tears down the previous post's floating dock cleanly.
+    ioCallback!([makeIoEntry(topBar, false, new DOMRect(200, -40, 620, 44))]);
+    expect(dock.hidden).toBe(false);
+    history.pushState({}, '', '/@other/posts/99999');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(dock.isConnected).toBe(false);
+    });
+  });
 });

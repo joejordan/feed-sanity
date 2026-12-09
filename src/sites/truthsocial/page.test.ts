@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { scrubTruthSocialPii, truthSocialAccountId, truthSocialPageType } from './page';
+import {
+  scrubTruthSocialPii,
+  truthSocialAccountId,
+  truthSocialPageType,
+  truthSocialRouteKey,
+} from './page';
 import { parseCompactCount, parseTruthSocialTimestamp } from './statuses';
 import { isTruthSocialHost, isTruthSocialMediaAddress } from './urls';
 
@@ -82,6 +87,23 @@ describe('truthsocial/page', () => {
       'search',
     );
     expect(truthSocialPageType({ pathname: '/about/terms', search: '' })).toBe('other');
+  });
+
+  it('derives stable logical route keys that ignore same-post query/hash noise', () => {
+    expect(truthSocialRouteKey({ pathname: '/@realDonaldTrump/posts/123/', search: '' })).toBe(
+      '/@realDonaldTrump/posts/123',
+    );
+    expect(
+      truthSocialRouteKey({ pathname: '/@realDonaldTrump/posts/123', search: '?sort=newest' }),
+    ).toBe('/@realDonaldTrump/posts/123');
+    expect(truthSocialRouteKey({ pathname: '/', search: '?ref=nav' })).toBe('/');
+    expect(truthSocialRouteKey({ pathname: '/', search: '?watch=true&v=99' })).toBe('/?watch=true');
+    expect(truthSocialRouteKey({ pathname: '/search', search: '?q=cats&type=statuses' })).toBe(
+      '/search?q=cats&type=statuses',
+    );
+    expect(truthSocialRouteKey({ pathname: '/search', search: '?q=dogs&type=statuses' })).toBe(
+      '/search?q=dogs&type=statuses',
+    );
   });
 
   it('scrubs Truth Social URLs, handles, post IDs, group slugs, query values, and bearer tokens', () => {

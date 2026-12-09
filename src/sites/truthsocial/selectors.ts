@@ -8,8 +8,11 @@ const SEEN = '2026-12-08';
 /** Primary post/reply card selector across timelines, profiles, groups, and threads. */
 export const TS_STATUS_SELECTOR = 'div[data-testid="status"]';
 
+/** Virtualized `react-virtuoso` item list container across feeds, profiles, and post threads. */
+export const TS_VIRTUOSO_LIST_SELECTOR = '[data-testid="virtuoso-item-list"]';
+
 /** Direct item wrapper inside `react-virtuoso` lists (requires 1 px collapse rather than display: none). */
-export const TS_VIRTUOSO_ITEM_SELECTOR = '[data-testid="virtuoso-item-list"] > div[data-index]';
+export const TS_VIRTUOSO_ITEM_SELECTOR = `${TS_VIRTUOSO_LIST_SELECTOR} > div[data-index]`;
 
 /** Primary post/reply element rendered across feeds, profiles, groups, search, and threads. */
 export const TS_STATUS: LocatorSpec = {
@@ -32,7 +35,7 @@ export const TS_NON_STATUS_AD_MARKER_SELECTOR = [
 ].join(', ');
 
 /** Virtualized list items containing a non-status ad slot (status-level ads/boosts are handled by `createItemFilterController` so `/settings/boosts`, `keep`, and `showNote` work). */
-export const TS_AD_ITEM_SELECTOR = `[data-testid="virtuoso-item-list"] > [data-index]:has(${TS_NON_STATUS_AD_MARKER_SELECTOR})`;
+export const TS_AD_ITEM_SELECTOR = `${TS_VIRTUOSO_LIST_SELECTOR} > [data-index]:has(${TS_NON_STATUS_AD_MARKER_SELECTOR})`;
 
 /** Top banner GPT slot (outside virtuoso lists). */
 export const TS_TOP_BANNER_AD_SELECTOR = '[data-testid="top-banner-ad"]';

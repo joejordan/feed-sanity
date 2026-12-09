@@ -1,3 +1,4 @@
+import type { PageWatcher } from '../../core/page-watcher';
 import { scrubCommonPii } from '../../core/pii';
 
 const AUTH_STORAGE_KEY = 'truth:auth';
@@ -91,14 +92,21 @@ let cachedPathname = '';
 let cachedSearch = '';
 let cachedPageType: TruthSocialPageType | null = null;
 
+function normalizeTruthSocialPath(pathname: string): string {
+  return pathname.replace(/\/+$/, '') || '/';
+}
+
+function isWatchSearch(search: string): boolean {
+  if (!search || !search.includes('watch=')) {
+    return false;
+  }
+  return new URLSearchParams(search).get('watch') === 'true';
+}
+
 function classifyTruthSocialPath(pathname: string, search: string): TruthSocialPageType {
-  const path = pathname.replace(/\/+$/, '') || '/';
+  const path = normalizeTruthSocialPath(pathname);
   if (path === '/') {
-    if (!search || !search.includes('watch=')) {
-      return 'home';
-    }
-    const params = new URLSearchParams(search);
-    return params.get('watch') === 'true' ? 'watch' : 'home';
+    return isWatchSearch(search) ? 'watch' : 'home';
   }
   if (/^\/@[^/]+\/(?:posts\/)?\d+$/.test(path)) {
     return 'post';
@@ -141,6 +149,46 @@ export function truthSocialPageType(
   cachedSearch = search;
   cachedPageType = classifyTruthSocialPath(pathname, search);
   return cachedPageType;
+}
+
+/**
+ * Canonical route key for resetting per-page feed/reply tallies on SPA navigation.
+ * Preserves tallies across same-post hash or ephemeral query changes while resetting
+ * on distinct paths, Home <-> Watch flips (`/?watch=true`), and Search query changes.
+ */
+export function truthSocialRouteKey(loc: Pick<Location, 'pathname' | 'search'> = location): string {
+  const path = normalizeTruthSocialPath(loc.pathname);
+  if (path === '/') {
+    return isWatchSearch(loc.search) ? '/?watch=true' : '/';
+  }
+  if (path === '/search' && loc.search) {
+    const params = new URLSearchParams(loc.search);
+    const q = params.get('q') ?? '';
+    const type = params.get('type') ?? '';
+    if (q || type) {
+      return `/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}`;
+    }
+  }
+  return path;
+}
+
+/**
+ * Runs `listener` only when `truthSocialRouteKey()` actually changes, ignoring
+ * same-post hashes or unrelated query updates on the current page.
+ */
+export function onTruthSocialRouteChange(
+  watcher: Pick<PageWatcher, 'onUrlChange'>,
+  listener: (nextRouteKey: string) => void,
+): () => void {
+  let lastKey = truthSocialRouteKey();
+  return watcher.onUrlChange(() => {
+    const nextKey = truthSocialRouteKey();
+    if (nextKey === lastKey) {
+      return;
+    }
+    lastKey = nextKey;
+    listener(nextKey);
+  });
 }
 
 /**
