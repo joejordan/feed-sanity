@@ -19,4 +19,5 @@ export default createFeedFiltersFeature<RedditPage>({
   suggestedDescription:
     'Hide algorithmic "Because you visited" and "Popular near you" recommendations.',
   shields: { keys: REDDIT_POST_SHIELD_KEYS },
+  floatingDock: {},
 });

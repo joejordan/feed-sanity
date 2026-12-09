@@ -8,6 +8,8 @@
 
 import type { OptionSpec } from '../../../core/options';
 import type { Scope } from '../../../core/scope';
+import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
+import type { ScopeExtraToggleItem } from '../../../features/shared/scope-filter-bar';
 import type { TruthSocialStatus } from '../statuses';
 import { hasActiveContentShields } from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
@@ -18,9 +20,15 @@ import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
   bindContentShieldScope,
   buildContentShieldOptionSpecs,
+  createShieldPatchHandler,
   createShieldScopeTally,
+  isContentShieldReason,
 } from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
+import {
+  createHiddenReasonLedger,
+  createScopeFilterHost,
+} from '../../../features/shared/scope-filter-bar';
 import { classifyStatusContentShield, TS_POST_SHIELD_KEYS } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
 import { onTruthSocialRouteChange, truthSocialPageType } from '../page';
@@ -28,6 +36,7 @@ import {
   TS_AD_ITEM_SELECTOR,
   TS_AD_SLOT,
   TS_INTERSTITIAL_AD_SELECTOR,
+  TS_MESSAGES_TRIGGER_SELECTOR,
   TS_TOP_BANNER_AD_SELECTOR,
   TS_VIRTUOSO_ITEM_SELECTOR,
 } from '../selectors';
@@ -82,6 +91,15 @@ const FEED_FILTER_OPTIONS: Record<string, OptionSpec> = {
     keywords: ['group', 'groups', 'community'],
     default: false,
   },
+  ts_posts_show_filter_dock: {
+    section: 'Filtering',
+    group: 'Platform quick shields',
+    title: 'Show floating feed filter dock',
+    description:
+      'Show a compact lower-right filter pill on feeds with live filtered counts, presets, and quick toggles.',
+    keywords: ['dock', 'floating', 'toolbar', 'pill', 'counter'],
+    default: true,
+  },
   ...buildContentShieldOptionSpecs(TS_POST_SHIELD_KEYS, {
     section: 'Filtering',
     group: 'Content shields',
@@ -103,16 +121,27 @@ export default defineTruthSocialFeature({
       hideQuotes: false,
       hideGroupPosts: false,
     };
+    let showDock = true;
+    let revealAllActive = false;
     let ready = false;
     let syncController: (() => void) | undefined;
-    const syncIfReady = (updateAds = false): void => {
+
+    type TsFeedBuiltInReason = 'ad' | 'retruth' | 'quote' | 'group' | ContentShieldHideReason;
+
+    const reasonLedger = createHiddenReasonLedger<
+      TruthSocialStatus,
+      TsFeedBuiltInReason | 'custom'
+    >({
+      elementOf: (status) => status.statusElement,
+    });
+
+    const syncIfReady = (): void => {
       if (!ready || scope.disposed) {
         return;
       }
-      if (updateAds) {
-        syncAdSlots();
-      }
+      syncAdSlots();
       syncController?.();
+      dockHost.flush();
     };
 
     const shieldBinding = bindContentShieldScope(options, scope, {
@@ -128,13 +157,117 @@ export default defineTruthSocialFeature({
     const adNodeToWrapper = new Map<Element, HTMLElement>();
     const wrapperRefCounts = new Map<HTMLElement, number>();
     let adSlotScope: Scope | undefined;
+    let lastExtraAds = -1;
+
+    const extraAdCount = (): number => seenVirtuosoAdIndices.size + wrapperRefCounts.size;
+
+    const hasHideRule = (): boolean =>
+      flags.hideAds ||
+      flags.hideReTruths ||
+      flags.hideQuotes ||
+      flags.hideGroupPosts ||
+      hasActiveContentShields(shieldBinding.getState()) ||
+      shieldBinding.getKeywords().length > 0;
+
+    const quickToggles: Array<{
+      readonly flag: keyof PlatformShieldFlags;
+      readonly item: {
+        readonly id: string;
+        readonly label: string;
+        checked: boolean;
+        readonly onToggle: () => void;
+      };
+    }> = (
+      [
+        ['ads', 'Hide ads & promoted posts', 'ts_hide_ads', 'hideAds'],
+        ['retruths', 'Hide ReTruths', 'ts_hide_retruths', 'hideReTruths'],
+        ['quotes', 'Hide quote posts', 'ts_hide_quotes', 'hideQuotes'],
+        ['groups', 'Hide group posts in main feeds', 'ts_hide_group_posts', 'hideGroupPosts'],
+      ] as const
+    ).map(([id, label, optionKey, flag]) => ({
+      flag,
+      item: {
+        id,
+        label,
+        checked: flags[flag],
+        onToggle: () => {
+          revealAllActive = false;
+          void options.set(optionKey, !flags[flag]);
+        },
+      },
+    }));
+    const quickToggleItems: readonly ScopeExtraToggleItem[] = quickToggles.map((t) => t.item);
+    const syncQuickToggles = (): readonly ScopeExtraToggleItem[] => {
+      for (const entry of quickToggles) {
+        entry.item.checked = flags[entry.flag];
+      }
+      return quickToggleItems;
+    };
+
+    const patchFeedShields = createShieldPatchHandler(
+      shieldBinding,
+      () => revealAllActive,
+      () => {
+        revealAllActive = false;
+      },
+    );
+
+    const dockHost = createScopeFilterHost({
+      doc: page.doc,
+      scope,
+      config: {
+        mode: 'floating',
+        tagPrefix: 'ts-feed',
+        popoverId: 'fs-ts-feed-popover',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        scopeTitle: 'Feed',
+        dockObstacleSelector: TS_MESSAGES_TRIGGER_SELECTOR,
+      },
+      handlers: {
+        toggleReveal: () => {
+          revealAllActive = !revealAllActive;
+          syncIfReady();
+        },
+        patchShields: patchFeedShields,
+      },
+      shouldMount: () => {
+        // On post pages, `ts_reply_filters` owns the lower-right dock slot.
+        const onFeedRoute = truthSocialPageType() !== 'post';
+        const totalHidden = reasonLedger.reasons.size + extraAdCount();
+        const want = showDock && onFeedRoute && (revealAllActive || totalHidden > 0);
+        if (!want) {
+          lastExtraAds = -1;
+        }
+        return want;
+      },
+      canSchedule: () => showDock && truthSocialPageType() !== 'post',
+      getState: () => {
+        const ads = extraAdCount();
+        lastExtraAds = ads;
+        reasonLedger.markClean();
+        return {
+          hiddenReasons: reasonLedger.reasons,
+          bucketCounts: reasonLedger.bucketCounts,
+          extraAdCount: ads,
+          hasHideRule: hasHideRule(),
+          revealAllActive,
+          shields: shieldBinding.getState(),
+          extraToggles: syncQuickToggles(),
+        };
+      },
+    });
 
     const emitBadge = (): void => {
-      badge(statusBadgeCount + seenVirtuosoAdIndices.size + wrapperRefCounts.size);
+      const ads = extraAdCount();
+      badge(statusBadgeCount + ads);
+      if (ads !== lastExtraAds || (ads > 0 && !dockHost.isConnected())) {
+        dockHost.scheduleFlush();
+      }
     };
 
     const syncAdSlots = (): void => {
-      if (flags.hideAds && !adSlotScope && !scope.disposed) {
+      if (flags.hideAds && !revealAllActive && !adSlotScope && !scope.disposed) {
         adSlotScope = scope.child();
         adSlotScope.add(addStyle(AD_HIDE_STYLE_ID, AD_HIDE_CSS, page.doc));
         adSlotScope.add(
@@ -204,40 +337,37 @@ export default defineTruthSocialFeature({
           wrapperRefCounts.clear();
           emitBadge();
         });
-      } else if (!flags.hideAds && adSlotScope) {
+      } else if ((!flags.hideAds || revealAllActive) && adSlotScope) {
         adSlotScope.dispose();
         adSlotScope = undefined;
       }
     };
 
-    const shouldBuiltInHide = (
-      status: TruthSocialStatus,
-    ): 'ad' | 'platform' | 'shield' | 'keyword' | null => {
+    const shouldBuiltInHide = (status: TruthSocialStatus): TsFeedBuiltInReason | null => {
       if (flags.hideAds && status.isAd && truthSocialPageType() !== 'boosts') {
         return 'ad';
       }
-      if (
-        (flags.hideReTruths && status.isReTruth) ||
-        (flags.hideQuotes && status.isQuoted) ||
-        (flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group')
-      ) {
-        return 'platform';
+      if (flags.hideReTruths && status.isReTruth) {
+        return 'retruth';
       }
-      const shieldReason = classifyStatusContentShield(
+      if (flags.hideQuotes && status.isQuoted) {
+        return 'quote';
+      }
+      if (flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group') {
+        return 'group';
+      }
+      return classifyStatusContentShield(
         status,
         shieldBinding.getState(),
         shieldBinding.getKeywords(),
       );
-      if (shieldReason === null) {
-        return null;
-      }
-      return shieldReason === 'keyword' ? 'keyword' : 'shield';
     };
 
-    const { sync } = createItemFilterController<
-      TruthSocialStatus,
-      'ad' | 'platform' | 'shield' | 'keyword' | null
-    >({
+    const shieldHooks = shieldTally.controllerHooks<TruthSocialStatus, TsFeedBuiltInReason | null>(
+      (result) => isContentShieldReason(result.builtInReason, true),
+    );
+
+    const { sync } = createItemFilterController<TruthSocialStatus, TsFeedBuiltInReason | null>({
       source: filterStatusSource(page.statuses, (status) => !status.isReply),
       data,
       scope,
@@ -248,17 +378,27 @@ export default defineTruthSocialFeature({
       itemNoun: 'post',
       hideMode: 'collapse',
       pierceShadow: false,
-      hasBuiltInRules: () =>
-        flags.hideAds ||
-        flags.hideReTruths ||
-        flags.hideQuotes ||
-        flags.hideGroupPosts ||
-        hasActiveContentShields(shieldBinding.getState()) ||
-        shieldBinding.getKeywords().length > 0,
+      isPaused: () => revealAllActive,
+      hasBuiltInRules: hasHideRule,
       shouldBuiltInHide,
-      ...shieldTally.controllerHooks(
-        (result) => result.builtInReason === 'shield' || result.builtInReason === 'keyword',
-      ),
+      onEvaluated: (status, result) => {
+        shieldHooks.onEvaluated(status, result);
+        reasonLedger.onEvaluated(status, result);
+      },
+      onForgotten: (status) => {
+        shieldHooks.onForgotten(status);
+        reasonLedger.onForgotten(status);
+      },
+      onClearTally: () => {
+        shieldHooks.onClearTally();
+        reasonLedger.onClearTally();
+      },
+      onFlush: () => {
+        shieldHooks.onFlush();
+        if (reasonLedger.isDirty() || (reasonLedger.reasons.size > 0 && !dockHost.isConnected())) {
+          dockHost.scheduleFlush();
+        }
+      },
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (_status, result) => {
         if (result.customHidden || result.builtInReason === 'keyword') {
@@ -278,26 +418,56 @@ export default defineTruthSocialFeature({
 
     syncController = sync;
 
+    scope.add(
+      onTruthSocialRouteChange(page.env.watcher, () => {
+        lastExtraAds = -1;
+        if (revealAllActive) {
+          revealAllActive = false;
+          queueMicrotask(() => syncIfReady());
+          return;
+        }
+        dockHost.scheduleFlush();
+      }),
+    );
+
     const watchPlatformFlag = (
       optionKey: 'ts_hide_ads' | 'ts_hide_retruths' | 'ts_hide_quotes' | 'ts_hide_group_posts',
       flag: keyof PlatformShieldFlags,
-      updateAds = false,
     ): void => {
       options.watch(optionKey, (val) => {
-        flags[flag] = val === true;
-        syncIfReady(updateAds);
+        const next = val === true;
+        if (next === flags[flag]) {
+          return;
+        }
+        flags[flag] = next;
+        syncIfReady();
       });
     };
 
-    watchPlatformFlag('ts_hide_ads', 'hideAds', true);
+    watchPlatformFlag('ts_hide_ads', 'hideAds');
     watchPlatformFlag('ts_hide_retruths', 'hideReTruths');
     watchPlatformFlag('ts_hide_quotes', 'hideQuotes');
     watchPlatformFlag('ts_hide_group_posts', 'hideGroupPosts');
+    options.watch('ts_posts_show_filter_dock', (val) => {
+      const next = val === true;
+      if (next === showDock) {
+        return;
+      }
+      showDock = next;
+      if (!showDock && revealAllActive) {
+        revealAllActive = false;
+        syncIfReady();
+        return;
+      }
+      if (ready && !scope.disposed) {
+        dockHost.flush();
+      }
+    });
 
     ready = true;
     syncAdSlots();
     sync();
-    emitBadge();
+    dockHost.flush();
     shieldTally.flush();
   },
 });

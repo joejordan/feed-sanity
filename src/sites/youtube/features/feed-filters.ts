@@ -31,7 +31,9 @@ export default createFeedFiltersFeature<YouTubePage>({
       description: 'Hide videos that already show a watched progress bar on their thumbnail.',
       default: false,
       keywords: ['watched', 'seen', 'progress', 'already'],
+      reason: 'watched',
       matches: (item) => isWatchedYouTubeCard(item.element, (item as SiteFeedItem).meta),
     },
   ],
+  floatingDock: {},
 });

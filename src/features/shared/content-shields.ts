@@ -19,6 +19,7 @@ import {
   getContentShieldTracker,
   hasActiveContentShields,
   normalizeContentShieldState,
+  sameContentShieldState,
 } from '../../core/content-signals';
 import { DEFAULT_EMOJI_SPAM_MAX } from '../../core/emoji';
 import { watchOptionScope } from '../../core/options';
@@ -340,6 +341,46 @@ export async function writeContentShieldState(
 }
 
 export type ContentShieldHideReason = ContentHideReason | 'keyword';
+
+const CONTENT_HIDE_REASON_SET: ReadonlySet<string> = new Set<ContentHideReason>([
+  'media-only',
+  'media',
+  'external-link',
+  'internal-link',
+  'tag-only',
+  'mention-spam',
+  'emoji-only',
+  'emoji-spam',
+  'short',
+]);
+
+/** Returns true when `reason` came from a Content Shield (or muted keywords when `includeKeyword` is true). */
+export function isContentShieldReason(reason: string | null, includeKeyword = true): boolean {
+  if (reason === null) {
+    return false;
+  }
+  return CONTENT_HIDE_REASON_SET.has(reason) || (includeKeyword && reason === 'keyword');
+}
+
+/**
+ * Builds a patch handler for in-page filter bars/docks that skips no-op writes
+ * when not paused, clears pause state on any edit, and writes through `binding`.
+ */
+export function createShieldPatchHandler(
+  binding: ContentShieldScopeBinding,
+  isPaused: () => boolean,
+  clearPaused: () => void,
+): (patch: (current: ContentShieldState) => ContentShieldState) => void {
+  return (patch) => {
+    const cur = binding.getState();
+    const next = patch(cur);
+    if (!isPaused() && sameContentShieldState(cur, next)) {
+      return;
+    }
+    clearPaused();
+    void binding.writeOwnState(next);
+  };
+}
 
 /**
  * Evaluates Content Shields and muted keywords lazily: reads `readSignals()`

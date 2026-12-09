@@ -1,6 +1,7 @@
 import type { XPage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
 import { X_POST_SHIELD_KEYS } from '../content-shields';
+import { xPageType } from '../page';
 
 /**
  * Hides Promoted ads (both by stripping promoted entries from GraphQL timeline
@@ -18,6 +19,13 @@ export default createFeedFiltersFeature<XPage>({
   suggestedTitle: 'Hide Suggested topic posts',
   suggestedDescription: 'Hides algorithmic topic and community recommendations in your timeline.',
   shields: { keys: X_POST_SHIELD_KEYS },
+  floatingDock: {
+    dockObstacleSelector: '[data-testid="DMDrawer"]',
+    shouldShowOnRoute: () => {
+      const kind = xPageType();
+      return kind !== 'messages' && kind !== 'settings' && kind !== 'grok';
+    },
+  },
   onSponsoredChange: (() => {
     const cleanedScopes = new WeakSet<object>();
     return (page, enabled, scope) => {

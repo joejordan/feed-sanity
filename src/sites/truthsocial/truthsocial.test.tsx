@@ -656,7 +656,7 @@ describe('truthSocialSite adapter', () => {
 
     // Inline thread filter bar shows live count badge, named breakdown chips (zero "other"),
     // one-click Show all, and shared settings popover with Presets + Hide all media.
-    const bar = main.querySelector<HTMLElement>('.fs-ts-reply-bar');
+    const bar = main.querySelector<HTMLElement>('.fs-rf-bar');
     expect(bar?.querySelector('[data-feed-sanity="ts-reply-bar-badge"]')?.textContent).toBe('4');
     expect(bar?.textContent).toContain('short');
     expect(bar?.textContent).not.toContain('other');
@@ -679,9 +679,9 @@ describe('truthSocialSite adapter', () => {
     );
     expect(barPopover?.hidden).toBe(false);
     expect(barPopover?.getAttribute('data-placement')).toBe('down');
-    expect(
-      barPopover?.querySelector('.fs-ts-reply-popover-rows')?.getAttribute('data-paused'),
-    ).toBe('true');
+    expect(barPopover?.querySelector('.fs-rf-popover-rows')?.getAttribute('data-paused')).toBe(
+      'true',
+    );
     const textFirstPreset = Array.from(
       barPopover?.querySelectorAll<HTMLButtonElement>('[data-feed-sanity="ts-reply-preset"]') ?? [],
     ).find((b) => b.textContent === 'Text-First');
@@ -726,7 +726,7 @@ describe('truthSocialSite adapter', () => {
 
     // Opening the shared popover from the top bar and setting Links -> Hide all detaches from
     // match-posts and hides linkReply while preserving tag-only!
-    const bar = main.querySelector<HTMLElement>('.fs-ts-reply-bar');
+    const bar = main.querySelector<HTMLElement>('.fs-rf-bar');
     bar?.querySelector<HTMLButtonElement>('[data-feed-sanity="ts-reply-bar-trigger"]')?.click();
     const popover = document.querySelector<HTMLDivElement>('[data-feed-sanity="ts-reply-popover"]');
     expect(popover?.textContent).toContain('Mirroring Feed Posts shields');
@@ -1282,10 +1282,10 @@ describe('truthSocialSite adapter', () => {
     // Clicking "Show all" on the inline thread bar pauses BOTH reply shields and custom
     // rules on replies (leaving feed post hits untouched) and restores them on "Resume".
     await vi.waitFor(() => {
-      expect(document.querySelector('.fs-ts-reply-bar')).not.toBeNull();
+      expect(document.querySelector('.fs-rf-bar')).not.toBeNull();
     });
     const revealBtn = document.querySelector<HTMLButtonElement>(
-      '.fs-ts-reply-bar [data-feed-sanity="ts-reply-reveal"]',
+      '.fs-rf-bar [data-feed-sanity="ts-reply-reveal"]',
     );
     expect(revealBtn?.textContent).toBe('Show all');
     revealBtn?.click();
@@ -1574,7 +1574,7 @@ describe('truthSocialSite adapter', () => {
       expect(document.querySelector('[data-feed-sanity="ts-reply-bar-badge"]')?.textContent).toBe(
         '3',
       );
-      expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toContain('1 rules');
+      expect(document.querySelector('.fs-rf-bar')?.textContent).toContain('1 rules');
     });
 
     // Simulate Virtuoso scrolling down: unmount earlier GPT ad + replies r1, r2, r3,
@@ -1740,7 +1740,7 @@ describe('truthSocialSite adapter', () => {
 
     // Toggling the filter bar off and back on must NOT wipe accumulated off-screen counts.
     session.options.set('ts_replies_show_filter_bar', false);
-    expect(document.querySelector('.fs-ts-reply-bar')).toBeNull();
+    expect(document.querySelector('.fs-rf-bar')).toBeNull();
     session.options.set('ts_replies_show_filter_bar', true);
     await vi.waitFor(() => {
       expect(document.querySelector('[data-feed-sanity="ts-reply-bar-badge"]')?.textContent).toBe(
@@ -1831,7 +1831,7 @@ describe('truthSocialSite adapter', () => {
     await vi.waitFor(() => {
       expect(shortKnown.hasAttribute(HIDDEN_ATTR)).toBe(true);
     });
-    const countBeforeSkeleton = document.querySelector('.fs-ts-reply-bar')?.textContent ?? '';
+    const countBeforeSkeleton = document.querySelector('.fs-rf-bar')?.textContent ?? '';
     shortKnown.remove();
     const skeletonWrap = document.createElement('div');
     skeletonWrap.setAttribute('data-index', '5');
@@ -1845,7 +1845,7 @@ describe('truthSocialSite adapter', () => {
     list.append(skeletonWrap);
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(skeletonWrap.hasAttribute(HIDDEN_ATTR)).toBe(false);
-    expect(document.querySelector('.fs-ts-reply-bar')?.textContent).toBe(countBeforeSkeleton);
+    expect(document.querySelector('.fs-rf-bar')?.textContent).toBe(countBeforeSkeleton);
   });
 
   it('morphs the top reply bar into a lower-right floating filter dock on scroll, exposes live filter settings in a popover, and flies back at the top', async () => {
@@ -1913,13 +1913,13 @@ describe('truthSocialSite adapter', () => {
     cleanups.push(session.dispose);
 
     await vi.waitFor(() => {
-      expect(document.querySelector('.fs-ts-reply-bar')).not.toBeNull();
-      expect(document.querySelector('.fs-ts-reply-dock')).not.toBeNull();
+      expect(document.querySelector('.fs-rf-bar')).not.toBeNull();
+      expect(document.querySelector('.fs-rf-dock')).not.toBeNull();
     });
 
-    const topBar = document.querySelector<HTMLDivElement>('.fs-ts-reply-bar')!;
-    const dock = document.querySelector<HTMLDivElement>('.fs-ts-reply-dock')!;
-    const dockTrigger = dock.querySelector<HTMLButtonElement>('.fs-ts-reply-dock-trigger')!;
+    const topBar = document.querySelector<HTMLDivElement>('.fs-rf-bar')!;
+    const dock = document.querySelector<HTMLDivElement>('.fs-rf-dock')!;
+    const dockTrigger = dock.querySelector<HTMLButtonElement>('.fs-rf-dock-trigger')!;
     const popover = document.querySelector<HTMLDivElement>(
       '[data-feed-sanity="ts-reply-popover"]',
     )!;
@@ -1949,14 +1949,14 @@ describe('truthSocialSite adapter', () => {
     expect(observedTargets.has(topBar)).toBe(true);
     ioCallback!([makeIoEntry(topBar, true, new DOMRect(200, 120, 620, 44))]);
     expect(dock.hidden).toBe(true);
-    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(false);
+    expect(topBar.classList.contains('fs-rf-bar--docked')).toBe(false);
 
     // Scroll down past the permanent top bar -> whimsical FLIP morph into lower-right dock!
     topBar.getBoundingClientRect = () => new DOMRect(200, -40, 620, 44);
     ioCallback!([makeIoEntry(topBar, false, new DOMRect(200, -40, 620, 44))]);
     expect(dock.hidden).toBe(false);
     expect(dock.style.bottom).toBe('68px');
-    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(true);
+    expect(topBar.classList.contains('fs-rf-bar--docked')).toBe(true);
     expect(dockAnimate).toHaveBeenCalledTimes(1);
     expect(dockTrigger.textContent).toContain('Filtered');
     expect(dockTrigger.textContent).toContain('1');
@@ -1967,7 +1967,7 @@ describe('truthSocialSite adapter', () => {
     expect(dockTrigger.getAttribute('aria-expanded')).toBe('true');
 
     const externalLinkBtn = Array.from(
-      popover.querySelectorAll<HTMLButtonElement>('.fs-ts-reply-seg-btn'),
+      popover.querySelectorAll<HTMLButtonElement>('.fs-rf-seg-btn'),
     ).find((b) => b.textContent === 'External')!;
     externalLinkBtn.click();
 
@@ -1992,7 +1992,7 @@ describe('truthSocialSite adapter', () => {
     mediaReply.remove();
     await new Promise((resolve) => setTimeout(resolve, 15));
     const mediaOnlySegBtn = Array.from(
-      popover.querySelectorAll<HTMLButtonElement>('.fs-ts-reply-seg-btn'),
+      popover.querySelectorAll<HTMLButtonElement>('.fs-rf-seg-btn'),
     ).find((b) => b.textContent === 'Media-only')!;
     mediaOnlySegBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 15));
@@ -2017,7 +2017,7 @@ describe('truthSocialSite adapter', () => {
     ioCallback!([makeIoEntry(topBar, true, new DOMRect(200, 80, 620, 44))]);
     expect(popover.hidden).toBe(true);
     expect(dock.hidden).toBe(true);
-    expect(topBar.classList.contains('fs-ts-reply-bar--docked')).toBe(false);
+    expect(topBar.classList.contains('fs-rf-bar--docked')).toBe(false);
     expect(barAnimate).toHaveBeenCalledTimes(1);
     expect(topBar.querySelector('[data-feed-sanity="ts-reply-bar-badge"]')?.textContent).toBe('3');
     expect(topBar.textContent).toContain('1 short');
@@ -2142,7 +2142,7 @@ describe('truthSocialSite adapter', () => {
       'button[role="switch"][aria-label="Hide tag-only replies"]',
     )!;
     expect(tagOnlySwitch.getAttribute('aria-checked')).toBe('true');
-    expect(popover.querySelector('.fs-ts-reply-popover-note--paused')?.hasAttribute('hidden')).toBe(
+    expect(popover.querySelector('.fs-rf-popover-note--paused')?.hasAttribute('hidden')).toBe(
       false,
     );
     tagOnlySwitch.click();

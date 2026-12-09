@@ -9,23 +9,18 @@
 // Uses 1 px `collapse` hiding on Virtuoso `[data-index]` wrappers so
 // `react-virtuoso` never logs zero-size warnings, and stays 100% Trusted Types safe.
 
-import type { ContentShieldState } from '../../../core/content-signals';
 import type { OptionSpec } from '../../../core/options';
 import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
 import type { TruthSocialStatus } from '../statuses';
 import type { ReplyBarHideReason, ReplyFilterBarController } from './reply-filter-bar';
-import {
-  getContentShieldTracker,
-  hasActiveContentShields,
-  sameContentShieldState,
-} from '../../../core/content-signals';
-import { addStyle } from '../../../core/dom';
+import { getContentShieldTracker, hasActiveContentShields } from '../../../core/content-signals';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { watchOptionScope } from '../../../core/options';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
   bindContentShieldScope,
   buildContentShieldOptionSpecs,
+  createShieldPatchHandler,
 } from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
 import {
@@ -37,7 +32,7 @@ import {
 import { defineTruthSocialFeature } from '../feature';
 import { onTruthSocialRouteChange, truthSocialPageType } from '../page';
 import { filterStatusSource } from '../statuses';
-import { mountReplyFilterBar, REPLY_BAR_CSS, REPLY_BAR_STYLE_ID } from './reply-filter-bar';
+import { mountReplyFilterBar } from './reply-filter-bar';
 
 const REPLY_FILTER_OPTIONS: Record<string, OptionSpec> = {
   [TS_REPLIES_MATCH_POSTS_KEY]: {
@@ -122,7 +117,6 @@ export default defineTruthSocialFeature({
       hiddenReasons.clear();
       shieldHiddenCount = 0;
     };
-    let barStyleStop: (() => void) | undefined;
     let bar: ReplyFilterBarController | null = null;
     let uiFlushQueued = false;
 
@@ -138,8 +132,6 @@ export default defineTruthSocialFeature({
     const removeBar = (): void => {
       bar?.dispose();
       bar = null;
-      barStyleStop?.();
-      barStyleStop = undefined;
     };
 
     scope.add(() => {
@@ -152,19 +144,13 @@ export default defineTruthSocialFeature({
     const classifyReplyHide = (status: TruthSocialStatus): ContentShieldHideReason | null =>
       classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords());
 
-    /** Updates reply shields from the top bar or floating dock, detaching cleanly from `matchPosts` if needed. */
-    const updateReplyShieldsFromBar = (
-      patch: (current: ContentShieldState) => ContentShieldState,
-    ): void => {
-      const wasRevealed = revealAllActive;
-      const cur = shieldBinding.getState();
-      const next = patch(cur);
-      if (!wasRevealed && sameContentShieldState(cur, next)) {
-        return;
-      }
-      revealAllActive = false;
-      void shieldBinding.writeOwnState(next);
-    };
+    const updateReplyShieldsFromBar = createShieldPatchHandler(
+      shieldBinding,
+      () => revealAllActive,
+      () => {
+        revealAllActive = false;
+      },
+    );
 
     const flushBar = (): void => {
       uiFlushQueued = false;
@@ -176,9 +162,7 @@ export default defineTruthSocialFeature({
         showFilterBar &&
         onPostPage &&
         (revealAllActive || hasHideRule() || hiddenReasons.size > 0 || hadRepliesOnRoute);
-      if (wantBar) {
-        barStyleStop ??= addStyle(REPLY_BAR_STYLE_ID, REPLY_BAR_CSS, page.doc);
-      } else {
+      if (!wantBar) {
         removeBar();
         return;
       }
