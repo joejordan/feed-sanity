@@ -22,7 +22,7 @@ import tsReplyFilters from './features/reply-filters';
 import tsThreadAids from './features/thread-aids';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from './filter-schema';
 import { truthSocialFeatures, truthSocialSite } from './index';
-import { TS_INTERSTITIAL_AD_SELECTOR } from './selectors';
+import { TS_DROPDOWN_MENU_SELECTOR, TS_INTERSTITIAL_AD_SELECTOR } from './selectors';
 import { buildTruthSocialStatus, filterStatusSource } from './statuses';
 import { truthSocialThemeMapping } from './theme-mapping';
 import { readTruthSocialVideoSources } from './videos';
@@ -2166,5 +2166,173 @@ describe('truthSocialSite adapter', () => {
     await vi.waitFor(() => {
       expect(dock.isConnected).toBe(false);
     });
+  });
+
+  it('switches Truth Social [data-testid="dropdown-menu"] reply sort links and dismisses unmatched menus on timeout', async () => {
+    const buildDropdownMenu = (
+      labels: readonly string[],
+      onSelect: (label: string) => void,
+      opts?: { closing?: boolean; disabledLabel?: string },
+    ): HTMLDivElement => {
+      const menu = document.createElement('div');
+      menu.setAttribute('data-testid', 'dropdown-menu');
+      menu.className = opts?.closing ? 'z-1003 pointer-events-none opacity-0' : 'z-1003';
+      const ul = document.createElement('ul');
+      labels.forEach((label, idx) => {
+        const li = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = '#';
+        link.setAttribute('role', 'button');
+        link.tabIndex = 0;
+        link.dataset.index = String(idx);
+        link.title = label;
+        if (opts?.disabledLabel === label) {
+          link.setAttribute('aria-disabled', 'true');
+        }
+        const span = document.createElement('span');
+        span.textContent = label;
+        link.append(span);
+        link.addEventListener('click', (event) => {
+          event.preventDefault();
+          onSelect(label);
+          menu.remove();
+        });
+        li.append(link);
+        ul.append(li);
+      });
+      menu.append(ul);
+      return menu;
+    };
+
+    // 1. Real Truth Social Floating UI dropdown portal (`div[data-testid="dropdown-menu"] > ul > li > a[role="button"]`),
+    //    ignoring a stale closing menu (`pointer-events-none`) and a disabled item, then selecting the live async menu item.
+    const { main } = mountShell('/@realDonaldTrump/posts/117753510317091760');
+    const staleSelected = vi.fn();
+    const staleMenu = buildDropdownMenu(['Trending', 'Newest', 'Oldest'], staleSelected, {
+      closing: true,
+    });
+    const disabledSelected = vi.fn();
+    const disabledMenu = buildDropdownMenu(['Newest'], disabledSelected, {
+      disabledLabel: 'Newest',
+    });
+    document.body.append(staleMenu, disabledMenu);
+
+    const liveSelected = vi.fn();
+    const sortBtn = document.createElement('button');
+    sortBtn.type = 'button';
+    const btnSpan = document.createElement('span');
+    btnSpan.textContent = 'Trending';
+    sortBtn.append(btnSpan);
+    sortBtn.addEventListener('click', () => {
+      queueMicrotask(() => {
+        const menu = buildDropdownMenu(
+          ['Trending', 'Newest', 'Oldest', 'Controversial'],
+          (label) => {
+            btnSpan.textContent = label;
+            liveSelected(label);
+          },
+        );
+        document.body.append(menu);
+      });
+    });
+    main.prepend(sortBtn);
+
+    const session = await bootTruthSocial();
+    cleanups.push(session.dispose);
+    session.options.set('ts_replies_default_sort', 'newest');
+
+    await vi.waitFor(() => {
+      expect(liveSelected).toHaveBeenCalledWith('Newest');
+      expect(btnSpan.textContent).toBe('Newest');
+      expect(
+        document.querySelectorAll(`${TS_DROPDOWN_MENU_SELECTOR}:not(.pointer-events-none)`).length,
+      ).toBe(1);
+    });
+    expect(staleSelected).not.toHaveBeenCalled();
+    expect(disabledSelected).not.toHaveBeenCalled();
+    staleMenu.remove();
+    disabledMenu.remove();
+
+    // 2. Class-transition dropdown: portal mounts with `pointer-events-none` and opens by removing
+    //    that class on the next frame (must still be matched via `{ attributes: ['class'] }`).
+    sortBtn.remove();
+    history.pushState({}, '', '/@realDonaldTrump/posts/117753510317091761');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const transitionSelected = vi.fn();
+    const transitionBtn = document.createElement('button');
+    transitionBtn.type = 'button';
+    transitionBtn.textContent = 'Trending';
+    transitionBtn.addEventListener('click', () => {
+      const menu = buildDropdownMenu(
+        ['Trending', 'Newest', 'Oldest'],
+        (label) => {
+          transitionBtn.textContent = label;
+          transitionSelected(label);
+        },
+        { closing: true },
+      );
+      document.body.append(menu);
+      queueMicrotask(() => {
+        menu.classList.remove('pointer-events-none', 'opacity-0');
+      });
+    });
+    main.prepend(transitionBtn);
+
+    await vi.waitFor(() => {
+      expect(transitionSelected).toHaveBeenCalledWith('Newest');
+      expect(transitionBtn.textContent).toBe('Newest');
+    });
+
+    // 3. If the opened dropdown never contains a matching option (e.g. localized labels),
+    //    timeout dispatches Escape directly on that opened menu element (never on unrelated
+    //    pre-existing open menus) so the Trending menu is never left stuck open.
+    vi.useFakeTimers();
+    try {
+      transitionBtn.remove();
+      const unrelatedMenu = buildDropdownMenu(['Profile', 'Settings'], () => undefined);
+      const unrelatedEsc = vi.fn();
+      unrelatedMenu.addEventListener('keydown', unrelatedEsc);
+      document.body.append(unrelatedMenu);
+      cleanups.push(() => unrelatedMenu.remove());
+
+      history.pushState({}, '', '/@realDonaldTrump/posts/117753510317091762');
+      globalThis.dispatchEvent(new PopStateEvent('popstate'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const unmatchedMenu: { current: HTMLDivElement | null } = { current: null };
+      const menuEscTarget = vi.fn();
+      const onEscape = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape' && unmatchedMenu.current) {
+          menuEscTarget(event.target);
+          unmatchedMenu.current.remove();
+          unmatchedMenu.current = null;
+        }
+      };
+      document.addEventListener('keydown', onEscape);
+      cleanups.push(() => document.removeEventListener('keydown', onEscape));
+
+      const localizedBtn = document.createElement('button');
+      localizedBtn.type = 'button';
+      localizedBtn.textContent = 'Trending';
+      localizedBtn.addEventListener('click', () => {
+        unmatchedMenu.current = buildDropdownMenu(['Tendencias', 'Más recientes'], () => undefined);
+        document.body.append(unmatchedMenu.current);
+      });
+      main.prepend(localizedBtn);
+
+      await vi.advanceTimersByTimeAsync(10);
+      const openedRef = unmatchedMenu.current;
+      expect(openedRef?.isConnected).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(menuEscTarget).toHaveBeenCalledWith(openedRef);
+      expect(unrelatedEsc).not.toHaveBeenCalled();
+      expect(unrelatedMenu.isConnected).toBe(true);
+      expect(document.querySelectorAll(TS_DROPDOWN_MENU_SELECTOR).length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -108,5 +108,7 @@ export const TS_AI_SEARCH_NAV_SELECTOR = 'aside a[href="/ai-search"], nav a[href
 export const TS_SIGN_UP_PANEL_SELECTOR = '[data-testid="sign-up-panel"]';
 export const TS_MEDIA_PANEL_GRID_SELECTOR = '[data-testid="media-panel-grid"]';
 export const TS_SIGN_UP_BANNER_SELECTOR = '[data-testid="banner"], [data-testid="cta-banner"]';
+/** Floating UI dropdown menu portal rendered by Truth Social (`ul > li > a[role="button"]`). */
+export const TS_DROPDOWN_MENU_SELECTOR = '[data-testid="dropdown-menu"]';
 /** Right sidebar rail (`ASIDE + MAIN + ASIDE` layout; avoids matching the left nav rail). */
 export const TS_RIGHT_RAIL_SELECTOR = 'main + aside';

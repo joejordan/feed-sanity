@@ -9,6 +9,7 @@ import {
 } from '../../core/theming';
 import {
   TS_ANNOUNCEMENT_SELECTOR,
+  TS_DROPDOWN_MENU_SELECTOR,
   TS_QUOTED_STATUS_SELECTOR,
   TS_RIGHT_RAIL_SELECTOR,
   TS_SIGN_UP_PANEL_SELECTOR,
@@ -78,7 +79,7 @@ const TRUTHSOCIAL_MODAL_CARD_SELECTOR =
   '[data-testid="modal-component"] > div.rounded-2xl:not(:has([data-testid="video-container"]))';
 const TRUTHSOCIAL_POPUP_SELECTORS = [
   TRUTHSOCIAL_MODAL_CARD_SELECTOR,
-  '[data-testid="dropdown-menu"]',
+  TS_DROPDOWN_MENU_SELECTOR,
   '[role="menu"]',
   '[role="listbox"]',
 ] as const;
@@ -301,7 +302,7 @@ div.messages-trigger {
 [data-testid="sidebar-navigation-link"]:is(:hover, :focus-visible),
 aside:not(${TS_RIGHT_RAIL_SELECTOR}) ${navInteractive},
 nav ${navInteractive},
-[data-testid="dropdown-menu"] :is(a, button):not(:where(.bg-danger-500, :disabled, [aria-disabled="true"])):is(:hover, :focus-visible) {
+${TS_DROPDOWN_MENU_SELECTOR} :is(a, button):not(:where(.bg-danger-500, :disabled, [aria-disabled="true"])):is(:hover, :focus-visible) {
   background-color: ${navHoverTint} !important;
 }
 button[data-testid="button"]${neutralControlExclude}:hover,

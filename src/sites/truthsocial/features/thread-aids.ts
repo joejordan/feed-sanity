@@ -11,7 +11,7 @@ import { watchOnce } from '../../../core/page-watcher';
 import { OWN_ATTR } from '../../../core/surface';
 import { defineTruthSocialFeature } from '../feature';
 import { truthSocialPageType } from '../page';
-import { TS_ACCOUNT_SELECTOR, TS_STATUS_SELECTOR } from '../selectors';
+import { TS_ACCOUNT_SELECTOR, TS_DROPDOWN_MENU_SELECTOR, TS_STATUS_SELECTOR } from '../selectors';
 import { filterStatusSource } from '../statuses';
 
 const OP_BADGE_STYLE_ID = 'feed_sanity_ts_op_badge';
@@ -41,10 +41,28 @@ const VALID_REPLY_SORTS: ReadonlySet<string> = new Set<ReplySortTarget>([
   'controversial',
 ]);
 
-const SORT_MENU_OPTION_SELECTOR =
-  '[role="menuitem"], [role="option"], [role="menu"] button, [role="listbox"] button';
+const ARIA_MENU_SELECTOR = '[role="menu"], [role="listbox"]';
+const OPEN_DROPDOWN_SELECTOR = `${TS_DROPDOWN_MENU_SELECTOR}:not(.pointer-events-none)`;
+const CLOSING_DROPDOWN_SELECTOR = `${TS_DROPDOWN_MENU_SELECTOR}.pointer-events-none`;
+const OPEN_SORT_MENU_SELECTOR = `${OPEN_DROPDOWN_SELECTOR}, ${ARIA_MENU_SELECTOR}`;
+const SORT_TRIGGER_EXCLUDED_ANCESTOR_SELECTOR = `${TS_STATUS_SELECTOR}, ${TS_DROPDOWN_MENU_SELECTOR}, ${ARIA_MENU_SELECTOR}`;
+// Truth Social renders its Floating UI sort menu as `[data-testid="dropdown-menu"] > ul > li > a[role="button"]`
+// (without ARIA menu/menuitem roles); keep ARIA menu/listbox selectors too for forward compatibility.
+const SORT_MENU_ITEM_SELECTOR = 'a, button, [role="menuitem"], [role="option"]';
+const SORT_MENU_OPTION_SELECTOR = [
+  `${OPEN_DROPDOWN_SELECTOR} :is(a, button)`,
+  '[role="menuitem"]',
+  '[role="option"]',
+  `:is(${ARIA_MENU_SELECTOR}) button`,
+].join(', ');
 const SORT_MENU_WAIT_MS = 1500;
 const SORT_TRIGGER_WAIT_MS = 4000;
+const WHITESPACE_RE = /\s+/g;
+
+function normalizeLabel(el: Element): string {
+  const raw = el.textContent;
+  return raw ? raw.replaceAll(WHITESPACE_RE, ' ').trim().toLowerCase() : '';
+}
 
 function parseReplySort(raw: string): ReplySortChoice {
   return VALID_REPLY_SORTS.has(raw) ? (raw as ReplySortTarget) : 'default';
@@ -55,45 +73,53 @@ function readPostOpHandle(): string | null {
   return match?.[1]?.toLowerCase() ?? null;
 }
 
+function isMatchingSortOption(el: Element, targetSort: ReplySortTarget): el is HTMLElement {
+  if (
+    !(el instanceof HTMLElement) ||
+    el.hasAttribute(OWN_ATTR) ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    (el instanceof HTMLButtonElement && el.disabled) ||
+    normalizeLabel(el) !== targetSort
+  ) {
+    return false;
+  }
+  return el.closest(CLOSING_DROPDOWN_SELECTOR) === null;
+}
+
 function classifyReplySortButton(
   btn: HTMLButtonElement,
   targetSort: ReplySortTarget,
   ignoreButton: HTMLButtonElement | null,
 ): 'done' | 'trigger' | null {
-  if (btn.hasAttribute(OWN_ATTR) || btn.closest(TS_STATUS_SELECTOR) !== null) {
+  if (btn.hasAttribute(OWN_ATTR)) {
     return null;
   }
-  const text = (btn.textContent ?? '').trim().toLowerCase();
+  const text = normalizeLabel(btn);
+  let result: 'done' | 'trigger' | null = null;
   if (text === targetSort) {
-    return btn === ignoreButton ? null : 'done';
+    result = btn === ignoreButton ? null : 'done';
+  } else if (text === 'trending' || VALID_REPLY_SORTS.has(text) || text.startsWith('sort by')) {
+    result = 'trigger';
   }
-  if (text === 'trending' || VALID_REPLY_SORTS.has(text) || text.startsWith('sort by')) {
-    return 'trigger';
+  if (result === null || btn.closest(SORT_TRIGGER_EXCLUDED_ANCESTOR_SELECTOR) !== null) {
+    return null;
   }
-  return null;
+  return result;
 }
 
-function trySelectReplySortButton(
-  doc: Document,
-  btn: HTMLButtonElement,
-  targetSort: ReplySortTarget,
-  ignoreButton: HTMLButtonElement | null,
-): 'done' | 'clicked' | 'missing' {
-  const match = classifyReplySortButton(btn, targetSort, ignoreButton);
-  if (match === 'done') {
-    return 'done';
+function dismissMenu(menu: Element | null): void {
+  if (!menu?.isConnected || !menu.matches(OPEN_SORT_MENU_SELECTOR)) {
+    return;
   }
-  if (match !== 'trigger') {
-    return 'missing';
-  }
-  btn.click();
-  for (const opt of doc.querySelectorAll<HTMLElement>(SORT_MENU_OPTION_SELECTOR)) {
-    if ((opt.textContent ?? '').trim().toLowerCase() === targetSort) {
-      opt.click();
-      return 'done';
-    }
-  }
-  return 'clicked';
+  menu.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    }),
+  );
 }
 
 export default defineTruthSocialFeature({
@@ -147,10 +173,10 @@ export default defineTruthSocialFeature({
           let lastAppliedSortButton: HTMLButtonElement | null = null;
           let sortWaitScope: Scope | undefined;
 
-          const watchTimedOnce = (
-            selector: string,
+          const withTimedWaitScope = (
             timeoutMs: number,
-            onMatch: (el: Element) => boolean | (() => void),
+            setup: (waitScope: Scope) => void,
+            onTimeout?: () => void,
           ): void => {
             sortWaitScope?.dispose();
             if (routeScope.disposed) {
@@ -168,22 +194,84 @@ export default defineTruthSocialFeature({
                 sortWaitScope = undefined;
               }
             });
-            waitScope.add(
-              watchOnce(page.watch, selector, (el) => {
-                const outcome = onMatch(el);
-                if (!outcome) {
-                  return false;
-                }
-                waitScope.dispose();
-                if (typeof outcome === 'function') {
-                  outcome();
-                }
-                return true;
-              }),
-            );
+            setup(waitScope);
             if (!waitScope.disposed) {
-              timer = globalThis.setTimeout(() => waitScope.dispose(), timeoutMs);
+              timer = globalThis.setTimeout(() => {
+                waitScope.dispose();
+                onTimeout?.();
+              }, timeoutMs);
             }
+          };
+
+          const waitForSortMenuOption = (
+            path: string,
+            existingMenus: ReadonlySet<Element>,
+          ): void => {
+            let openedMenu: Element | null = null;
+            withTimedWaitScope(
+              SORT_MENU_WAIT_MS,
+              (waitScope) => {
+                const selectAndFinish = (opt: HTMLElement): void => {
+                  waitScope.dispose();
+                  opt.click();
+                };
+                const tryMenu = (menu: Element): void => {
+                  if (waitScope.disposed) {
+                    return;
+                  }
+                  if (location.pathname !== path) {
+                    waitScope.dispose();
+                    return;
+                  }
+                  if (menu.hasAttribute(OWN_ATTR) || existingMenus.has(menu)) {
+                    return;
+                  }
+                  openedMenu = menu;
+                  for (const item of menu.querySelectorAll(SORT_MENU_ITEM_SELECTOR)) {
+                    if (isMatchingSortOption(item, targetSort)) {
+                      selectAndFinish(item);
+                      return;
+                    }
+                  }
+                };
+                waitScope.add(
+                  page.watch(
+                    OPEN_SORT_MENU_SELECTOR,
+                    { added: tryMenu },
+                    { attributes: ['class'] },
+                  ),
+                );
+                if (waitScope.disposed) {
+                  return;
+                }
+                waitScope.add(
+                  page.watch(SORT_MENU_OPTION_SELECTOR, {
+                    added: (opt) => {
+                      if (waitScope.disposed) {
+                        return;
+                      }
+                      if (location.pathname !== path) {
+                        waitScope.dispose();
+                        return;
+                      }
+                      const menu = opt.closest(OPEN_SORT_MENU_SELECTOR);
+                      if (menu && (menu.hasAttribute(OWN_ATTR) || existingMenus.has(menu))) {
+                        return;
+                      }
+                      if (!isMatchingSortOption(opt, targetSort)) {
+                        return;
+                      }
+                      selectAndFinish(opt);
+                    },
+                  }),
+                );
+              },
+              () => {
+                if (location.pathname === path) {
+                  dismissMenu(openedMenu);
+                }
+              },
+            );
           };
 
           const startOnCurrentPost = (): void => {
@@ -192,40 +280,32 @@ export default defineTruthSocialFeature({
               return;
             }
             sortAttemptedForPath = path;
-            watchTimedOnce('main button', SORT_TRIGGER_WAIT_MS, (el) => {
-              if (location.pathname !== path) {
-                return true;
-              }
-              if (!(el instanceof HTMLButtonElement)) {
-                return false;
-              }
-              const status = trySelectReplySortButton(
-                page.doc,
-                el,
-                targetSort,
-                lastAppliedSortButton,
-              );
-              if (status === 'missing') {
-                return false;
-              }
-              lastAppliedSortButton = el;
-              if (status !== 'clicked') {
-                return true;
-              }
-              return () => {
-                watchTimedOnce(SORT_MENU_OPTION_SELECTOR, SORT_MENU_WAIT_MS, (opt) => {
+            withTimedWaitScope(SORT_TRIGGER_WAIT_MS, (waitScope) => {
+              waitScope.add(
+                watchOnce(page.watch, 'main button', (el) => {
                   if (location.pathname !== path) {
+                    waitScope.dispose();
                     return true;
                   }
-                  if ((opt.textContent ?? '').trim().toLowerCase() !== targetSort) {
+                  if (!(el instanceof HTMLButtonElement)) {
                     return false;
                   }
-                  if (opt instanceof HTMLElement) {
-                    opt.click();
+                  const match = classifyReplySortButton(el, targetSort, lastAppliedSortButton);
+                  if (match === null) {
+                    return false;
+                  }
+                  lastAppliedSortButton = el;
+                  waitScope.dispose();
+                  if (match === 'trigger') {
+                    const existingMenus = new Set(
+                      page.doc.querySelectorAll(OPEN_SORT_MENU_SELECTOR),
+                    );
+                    el.click();
+                    waitForSortMenuOption(path, existingMenus);
                   }
                   return true;
-                });
-              };
+                }),
+              );
             });
           };
 
