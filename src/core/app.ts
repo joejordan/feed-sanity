@@ -32,6 +32,7 @@ function bindOptions(options: Options, { listen }: Binder): FeatureOptions<Optio
   return {
     get: (key) => options.get(key),
     set: (key, value) => options.set(key, value),
+    setMany: (patch) => options.setMany(patch),
     watch: (key, listener) => listen((guarded) => options.watch(key, guarded), listener),
   };
 }

@@ -316,15 +316,9 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
     }
     const matchKey = activeScope.matchPrimaryKey;
     const prevReplyState = readContentShieldState(options, activeScope.keys);
-    void Promise.all([
-      writeContentShieldState(options, activeScope.keys, primaryState),
-      options.set(matchKey, false),
-    ]);
+    void writeContentShieldState(options, activeScope.keys, primaryState, { [matchKey]: false });
     notify?.(`Copied ${primaryScope.label} shields into ${activeScope.label}`, () => {
-      void Promise.all([
-        writeContentShieldState(options, activeScope.keys, prevReplyState),
-        options.set(matchKey, true),
-      ]);
+      void writeContentShieldState(options, activeScope.keys, prevReplyState, { [matchKey]: true });
     });
   };
 

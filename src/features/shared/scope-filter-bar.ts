@@ -15,7 +15,6 @@
 // and respects `prefers-reduced-motion` and fullscreen media playback.
 
 import type {
-  ContentHideReason,
   ContentShieldPresetId,
   ContentShieldState,
   EmojiFilterMode,
@@ -24,7 +23,8 @@ import type {
 } from '../../core/content-signals';
 import type { Scope } from '../../core/scope';
 import type { ModeChoice } from './content-shields';
-import type { FilterableItem, ItemEvaluationResult } from './item-filters';
+import type { ItemFilterController } from './item-filters';
+import type { ScopeHideReason, ScopeLedgerView } from './page-tally';
 import {
   CONTENT_SHIELD_PRESETS,
   countActiveContentShields,
@@ -33,8 +33,11 @@ import {
 } from '../../core/content-signals';
 import { addStyle } from '../../core/dom';
 import { OWN_ATTR } from '../../core/surface';
+import { detectConfirmedHostColorScheme } from '../../core/theming/host-scheme';
 import { EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from './content-shields';
-import { DEFAULT_MAX_TALLY_IDS, trimFifo } from './page-tally';
+import { SCOPE_REASON_BUCKET_LABEL } from './page-tally';
+
+export type { ScopeHideReason } from './page-tally';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_INLINE_CHIPS = 3;
@@ -69,44 +72,6 @@ const PRESET_CHOICES: readonly (ModeChoice<ContentShieldPresetId> & {
   title: p.description,
 }));
 
-export type ScopeHideReason =
-  | ContentHideReason
-  | 'keyword'
-  | 'custom'
-  | 'ad'
-  | 'suggested'
-  | 'retruth'
-  | 'quote'
-  | 'group'
-  | 'watched'
-  | 'faded'
-  | 'paid'
-  | 'extra';
-
-// Exhaustive compile-time mapping from every hide reason to its plain-English chip label (zero "other").
-export const SCOPE_REASON_BUCKET_LABEL: Readonly<Record<ScopeHideReason, string>> = {
-  'media-only': 'media',
-  media: 'media',
-  'tag-only': 'tags',
-  'mention-spam': 'tags',
-  'external-link': 'links',
-  'internal-link': 'links',
-  'emoji-only': 'emoji',
-  'emoji-spam': 'emoji',
-  short: 'short',
-  keyword: 'muted',
-  custom: 'rules',
-  ad: 'ads',
-  suggested: 'suggested',
-  retruth: 'retruths',
-  quote: 'quotes',
-  group: 'groups',
-  watched: 'watched',
-  faded: 'faded',
-  paid: 'paid',
-  extra: 'filtered',
-};
-
 interface ReasonBucket {
   readonly label: string;
   readonly count: number;
@@ -131,21 +96,12 @@ export interface ScopeExtraToggleItem {
   readonly onToggle: () => void;
 }
 
-export interface ScopeFilterControlsConfig {
-  readonly presets?: boolean;
-  readonly media?: boolean;
-  readonly links?: boolean;
-  readonly emojis?: boolean;
-  readonly tagOnly?: boolean;
-  readonly mentions?: boolean;
-  readonly minWords?: boolean;
-}
-
 export interface ScopeFilterInstrumentState {
-  readonly hiddenReasons: ReadonlyMap<string | HTMLElement, ScopeHideReason>;
-  /** Optional pre-aggregated O(1) bucket counts (from `createHiddenReasonLedger`) to avoid O(N) rescans. */
-  readonly bucketCounts?: ReadonlyMap<string, number>;
-  /** Optional count of auxiliary hidden items (e.g. non-status ad slots) added to the total & `'ads'` chip. */
+  /** Unified controller ledger (O(1) totalCount & bucketCounts including aux channels). */
+  readonly ledger?: ScopeLedgerView;
+  /** Optional explicit hidden-reason map (used by standalone callers/tests without a `ledger`). */
+  readonly hiddenReasons?: ReadonlyMap<string | HTMLElement, ScopeHideReason>;
+  /** Optional count of auxiliary hidden items added when not using `ledger.setAuxCount`. */
   readonly extraAdCount?: number;
   readonly hasHideRule: boolean;
   readonly revealAllActive: boolean;
@@ -174,8 +130,6 @@ interface ScopeFilterInstrumentBaseConfig {
   readonly primaryScopeLabel?: string;
   /** Optional selector for a bottom-right host button/drawer that the floating dock should lift above. */
   readonly dockObstacleSelector?: string;
-  /** Optional capability flags for hiding irrelevant shield rows on scopes that don't support them. */
-  readonly controls?: ScopeFilterControlsConfig;
 }
 
 export type ScopeFilterInstrumentConfig =
@@ -198,8 +152,8 @@ export interface ScopeFilterInstrumentController {
 
 export const SCOPE_FILTER_BAR_STYLE_ID = 'feed_sanity_scope_filter_bar';
 
-export const SCOPE_FILTER_BAR_CSS = `
-/* Shared visual tokens across expanded inline bar, floating dock, and shared popover */
+const SCOPE_FILTER_BAR_CSS = `
+/* Shared visual tokens & defensive host-CSS resets across inline bar, floating dock, and popover */
 .fs-rf-bar,
 .fs-rf-dock,
 .fs-rf-popover {
@@ -210,11 +164,47 @@ export const SCOPE_FILTER_BAR_CSS = `
   --fs-rf-border: var(--fs-host-border, rgba(100, 110, 140, 0.28));
   --fs-rf-accent: var(--fs-host-accent, #5448ee);
   --fs-rf-accent-text: var(--fs-host-accent-text, #ffffff);
+  box-sizing: border-box;
   font-family: inherit;
   font-size: 12.5px;
+  font-style: normal;
+  font-weight: 400;
   line-height: 1.35;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  text-decoration: none;
+  text-shadow: none;
   color: var(--fs-rf-text);
 }
+.fs-rf-ghost,
+.fs-rf-mode-btn,
+.fs-rf-dock-trigger,
+.fs-rf-seg-btn,
+.fs-rf-switch,
+.fs-rf-step-btn {
+  box-sizing: border-box;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+  letter-spacing: normal;
+  text-transform: none;
+  text-decoration: none;
+  text-shadow: none;
+}
+.fs-rf-segmented,
+.fs-rf-stepper,
+.fs-rf-popover-note,
+.fs-rf-popover-section,
+.fs-rf-popover-head,
+.fs-rf-chip,
+.fs-rf-badge {
+  box-sizing: border-box;
+}
+.fs-rf-bar[data-fs-scheme="dark"],
+.fs-rf-dock[data-fs-scheme="dark"],
+.fs-rf-popover[data-fs-scheme="dark"],
 .dark .fs-rf-bar,
 [data-theme="dark"] .fs-rf-bar,
 html[dark] .fs-rf-bar,
@@ -684,109 +674,10 @@ function acquireFilterBarStyle(doc: Document): () => void {
   };
 }
 
-/**
- * Shared cumulative hidden-reason ledger with O(1) incremental bucket counts,
- * FIFO eviction, and a `consumeDirty()` change signal so scrolling past visible
- * items performs zero dock/UI work.
- */
-export interface HiddenReasonLedger<
-  Item extends FilterableItem,
-  Reason extends ScopeHideReason = ScopeHideReason,
-> {
-  readonly reasons: ReadonlyMap<string | HTMLElement, Reason>;
-  readonly bucketCounts: ReadonlyMap<string, number>;
-  readonly isDirty: () => boolean;
-  readonly markClean: () => void;
-  readonly onEvaluated: (item: Item, result: ItemEvaluationResult<Reason | null>) => void;
-  readonly onForgotten: (item: Item) => void;
-  readonly onClearTally: () => void;
-}
-
-export function createHiddenReasonLedger<
-  Item extends FilterableItem,
-  Reason extends ScopeHideReason = ScopeHideReason,
->(
-  opts: { readonly elementOf?: (item: Item) => HTMLElement; readonly maxIds?: number } = {},
-): HiddenReasonLedger<Item, Reason> {
-  const elementOf = opts.elementOf ?? ((item: Item) => item.element);
-  const maxIds = Math.max(1, opts.maxIds ?? DEFAULT_MAX_TALLY_IDS);
-  const reasons = new Map<string | HTMLElement, Reason>();
-  const bucketCounts = new Map<string, number>();
-  let dirty = false;
-
-  const adjustBucket = (reason: Reason, delta: -1 | 1): void => {
-    const label = SCOPE_REASON_BUCKET_LABEL[reason];
-    const next = (bucketCounts.get(label) ?? 0) + delta;
-    if (next <= 0) {
-      bucketCounts.delete(label);
-    } else {
-      bucketCounts.set(label, next);
-    }
-  };
-
-  const setReason = (key: string | HTMLElement, reason: Reason): void => {
-    const prev = reasons.get(key);
-    if (prev === reason) {
-      return;
-    }
-    if (prev !== undefined) {
-      adjustBucket(prev, -1);
-    }
-    adjustBucket(reason, 1);
-    reasons.set(key, reason);
-    dirty = true;
-    trimFifo(reasons, maxIds, (oldest) => {
-      const evicted = reasons.get(oldest);
-      if (evicted !== undefined) {
-        adjustBucket(evicted, -1);
-      }
-    });
-  };
-
-  const deleteReason = (key: string | HTMLElement): void => {
-    const prev = reasons.get(key);
-    if (prev === undefined) {
-      return;
-    }
-    adjustBucket(prev, -1);
-    reasons.delete(key);
-    dirty = true;
-  };
-
-  return {
-    reasons,
-    bucketCounts,
-    isDirty: () => dirty,
-    markClean: () => {
-      dirty = false;
-    },
-    onEvaluated: (item, result) => {
-      const el = elementOf(item);
-      const stableId = !result.ephemeral && item.id ? item.id : null;
-      const key: string | HTMLElement = stableId ?? el;
-      if (stableId !== null) {
-        deleteReason(el);
-      }
-      if (result.customHidden) {
-        setReason(key, 'custom' as Reason);
-      } else if (result.builtInReason !== null) {
-        setReason(key, result.builtInReason as Reason);
-      } else if (!item.pending || stableId === null) {
-        deleteReason(key);
-      }
-    },
-    onForgotten: (item) => {
-      deleteReason(elementOf(item));
-    },
-    onClearTally: () => {
-      if (reasons.size === 0) {
-        return;
-      }
-      reasons.clear();
-      bucketCounts.clear();
-      dirty = true;
-    },
-  };
+export interface ScopeFilterHostExtraState {
+  readonly matchPrimary?: boolean;
+  readonly shields?: ContentShieldState;
+  readonly extraToggles?: readonly ScopeExtraToggleItem[];
 }
 
 export interface ScopeFilterHost {
@@ -797,25 +688,41 @@ export interface ScopeFilterHost {
 }
 
 /**
- * Manages a `ScopeFilterInstrument`'s mount/reconnect, microtask-coalesced
- * flush, and `Scope`-bound teardown lifecycle cleanly for any feature.
+ * Manages a `ScopeFilterInstrument`'s mount/reconnect, version-gated
+ * controller-flush subscription, default `toggleReveal` handler, auto-resume on
+ * unmount while paused, and `Scope`-bound teardown lifecycle.
  */
 export function createScopeFilterHost(opts: {
   readonly doc: Document;
   readonly scope: Scope;
   readonly config: ScopeFilterInstrumentConfig;
-  readonly handlers: ScopeFilterInstrumentHandlers;
+  readonly controller: ItemFilterController;
+  readonly handlers?: ScopeFilterInstrumentHandlers;
   readonly shouldMount: () => boolean;
   readonly canSchedule?: () => boolean;
-  readonly getState: () => ScopeFilterInstrumentState;
+  readonly getExtraState?: () => ScopeFilterHostExtraState;
 }): ScopeFilterHost {
   let instrument: ScopeFilterInstrumentController | null = null;
   let flushQueued = false;
+  let lastRenderedVersion = -1;
+  let lastRenderedPaused = false;
+  let lastRenderedActive = false;
+
+  const isConnected = (): boolean => Boolean(instrument?.root.isConnected);
 
   const remove = (): void => {
     flushQueued = false;
+    lastRenderedVersion = -1;
     instrument?.dispose();
     instrument = null;
+  };
+
+  const resolvedHandlers: ScopeFilterInstrumentHandlers = {
+    toggleReveal: () => {
+      opts.controller.togglePaused();
+      flush();
+    },
+    ...opts.handlers,
   };
 
   const flush = (): void => {
@@ -825,13 +732,30 @@ export function createScopeFilterHost(opts: {
     }
     if (!opts.shouldMount()) {
       remove();
+      if (opts.controller.isPaused()) {
+        opts.controller.setPaused(false);
+      }
       return;
     }
     if (!instrument || !instrument.root.isConnected) {
       instrument?.dispose();
-      instrument = mountScopeFilterInstrument(opts.doc, opts.config, opts.handlers);
+      instrument = mountScopeFilterInstrument(opts.doc, opts.config, resolvedHandlers);
     }
-    instrument?.update(opts.getState());
+    if (!instrument) {
+      lastRenderedVersion = -1;
+      return;
+    }
+    const paused = opts.controller.isPaused();
+    const active = opts.controller.hasActiveRules();
+    lastRenderedVersion = opts.controller.ledger.version;
+    lastRenderedPaused = paused;
+    lastRenderedActive = active;
+    instrument.update({
+      ledger: opts.controller.ledger,
+      hasHideRule: active,
+      revealAllActive: paused,
+      ...opts.getExtraState?.(),
+    });
   };
 
   const scheduleFlush = (): void => {
@@ -849,13 +773,25 @@ export function createScopeFilterHost(opts: {
     });
   };
 
+  opts.scope.add(
+    opts.controller.onFlush(() => {
+      if (
+        opts.controller.ledger.version !== lastRenderedVersion ||
+        opts.controller.isPaused() !== lastRenderedPaused ||
+        opts.controller.hasActiveRules() !== lastRenderedActive ||
+        (opts.controller.ledger.totalCount > 0 && !isConnected())
+      ) {
+        scheduleFlush();
+      }
+    }),
+  );
   opts.scope.add(remove);
 
   return {
     flush,
     scheduleFlush,
     remove,
-    isConnected: () => Boolean(instrument?.root.isConnected),
+    isConnected,
   };
 }
 
@@ -1212,15 +1148,13 @@ function createChipGroup(
 /**
  * Classifies hidden items into explicit, plain-English buckets (zero `"other"` catch-all),
  * sorted descending by count so the largest noise drivers appear first. Uses pre-aggregated
- * O(1) `bucketCounts` when supplied by `createHiddenReasonLedger`.
+ * O(1) `ledger.bucketCounts` when supplied by `ItemFilterController.ledger`.
  */
-function summarizeHiddenReasons(
-  hiddenReasons: ReadonlyMap<string | HTMLElement, ScopeHideReason>,
-  bucketCounts: ReadonlyMap<string, number> | undefined,
-  extraAdCount = 0,
-): HiddenSummary {
-  const extraAds = Math.max(0, extraAdCount);
-  const total = hiddenReasons.size + extraAds;
+function summarizeHiddenReasons(state: ScopeFilterInstrumentState): HiddenSummary {
+  const extraAds = Math.max(0, state.extraAdCount ?? 0);
+  const bucketCounts = state.ledger?.bucketCounts;
+  const total =
+    (state.ledger ? state.ledger.totalCount : (state.hiddenReasons?.size ?? 0)) + extraAds;
   if (total === 0) {
     return EMPTY_HIDDEN_SUMMARY;
   }
@@ -1239,9 +1173,9 @@ function summarizeHiddenReasons(
     if (extraAds > 0 && !addedExtraAds) {
       buckets.push({ label: 'ads', count: extraAds });
     }
-  } else {
+  } else if (state.hiddenReasons) {
     const counts = new Map<string, number>();
-    for (const reason of hiddenReasons.values()) {
+    for (const reason of state.hiddenReasons.values()) {
       const label = SCOPE_REASON_BUCKET_LABEL[reason];
       counts.set(label, (counts.get(label) ?? 0) + 1);
     }
@@ -1251,6 +1185,8 @@ function summarizeHiddenReasons(
     for (const [label, count] of counts) {
       buckets.push({ label, count });
     }
+  } else if (extraAds > 0) {
+    buckets.push({ label: 'ads', count: extraAds });
   }
   buckets.sort((a, b) => b.count - a.count);
   const breakdownText = buckets.map((b) => `${b.count} ${b.label}`).join(' · ');
@@ -1329,7 +1265,24 @@ export function mountScopeFilterInstrument(
   const { tagPrefix, popoverId, nounSingular, nounPlural, scopeTitle } = config;
   const scopeTitleLower = scopeTitle.toLowerCase();
   const patchShields = handlers.patchShields;
-  const ctl = config.controls ?? {};
+
+  // Read host polarity & bottom-corner obstacle geometry BEFORE injecting styles
+  // or appending nodes to avoid read-after-write style/layout thrashing on mount.
+  const initialIsDark = detectConfirmedHostColorScheme(doc) === 'dark';
+  const initialDockBottomPx = isFloatingOnly
+    ? computeDockBottomPx(doc, config.dockObstacleSelector)
+    : undefined;
+
+  const applySchemeAttr = (surface: HTMLElement | undefined, isDark: boolean): void => {
+    if (!surface) {
+      return;
+    }
+    if (isDark) {
+      setAttrIfChanged(surface, 'data-fs-scheme', 'dark');
+    } else if (surface.hasAttribute('data-fs-scheme')) {
+      surface.removeAttribute('data-fs-scheme');
+    }
+  };
 
   let popoverAnchor: 'bar' | 'dock' | null = null;
 
@@ -1407,6 +1360,7 @@ export function mountScopeFilterInstrument(
     }
     actions.append(modeBtn);
     root.append(lead, actions);
+    applySchemeAttr(root, initialIsDark);
 
     if (!config.mountInline(root)) {
       return null;
@@ -1430,8 +1384,9 @@ export function mountScopeFilterInstrument(
   dock.className = 'fs-rf-dock';
   dock.setAttribute(OWN_ATTR, `${tagPrefix}-dock`);
   dock.hidden = !isFloatingOnly || Boolean(doc.fullscreenElement);
-  if (isFloatingOnly) {
-    syncDockBottom();
+  applySchemeAttr(dock, initialIsDark);
+  if (initialDockBottomPx !== undefined) {
+    dock.style.bottom = `${initialDockBottomPx}px`;
   }
 
   const dockTrigger = createPopoverTrigger('dock', {
@@ -1521,88 +1476,80 @@ export function mountScopeFilterInstrument(
   let minWordsRow: ReturnType<typeof createStepperRow> | null = null;
 
   if (patchShields) {
-    if (ctl.presets !== false) {
-      const presetSection = doc.createElement('div');
-      presetSection.className = 'fs-rf-popover-section';
-      presetRow = createSegmentedRow<ContentShieldPresetId>(
-        doc,
-        tagPrefix,
-        'Preset',
-        PRESET_CHOICES,
-        (presetId) => {
-          const target = PRESET_STATE_BY_ID.get(presetId);
-          if (target) {
-            patchShields(() => ({ ...target }));
-          }
-        },
-        'radiogroup',
-      );
-      presetSection.append(presetRow.row);
-      popover.append(presetSection);
-    }
+    const presetSection = doc.createElement('div');
+    presetSection.className = 'fs-rf-popover-section';
+    presetRow = createSegmentedRow<ContentShieldPresetId>(
+      doc,
+      tagPrefix,
+      'Preset',
+      PRESET_CHOICES,
+      (presetId) => {
+        const target = PRESET_STATE_BY_ID.get(presetId);
+        if (target) {
+          patchShields(() => ({ ...target }));
+        }
+      },
+      'radiogroup',
+    );
+    presetSection.append(presetRow.row);
+    popover.append(presetSection);
 
-    const shieldRows: HTMLDivElement[] = [];
-    if (ctl.media !== false) {
-      mediaRow = createSegmentedRow<MediaFilterMode>(
-        doc,
-        tagPrefix,
-        'Photos & videos',
-        POPOVER_MEDIA_CHOICES,
-        (mediaMode) => patchShields((cur) => ({ ...cur, mediaMode })),
-      );
-      shieldRows.push(mediaRow.row);
-    }
-    if (ctl.links !== false) {
-      linkRow = createSegmentedRow<LinkFilterMode>(
-        doc,
-        tagPrefix,
-        'Links',
-        POPOVER_LINK_CHOICES,
-        (linkMode) => patchShields((cur) => ({ ...cur, linkMode })),
-      );
-      shieldRows.push(linkRow.row);
-    }
-    if (ctl.emojis !== false) {
-      emojiRow = createSegmentedRow<EmojiFilterMode>(
-        doc,
-        tagPrefix,
-        'Emojis',
-        EMOJI_MODE_CHOICES,
-        (emojiMode) => patchShields((cur) => ({ ...cur, emojiMode })),
-      );
-      shieldRows.push(emojiRow.row);
-    }
-    if (ctl.tagOnly !== false) {
-      tagOnlyRow = createSwitchRow(doc, `${tagPrefix}-switch`, `Hide tag-only ${nounPlural}`, () =>
-        patchShields((cur) => ({ ...cur, hideTagOnly: !cur.hideTagOnly })),
-      );
-      shieldRows.push(tagOnlyRow.row);
-    }
-    if (ctl.mentions !== false) {
-      mentionSpamRow = createSwitchRow(doc, `${tagPrefix}-switch`, 'Limit @mention spam', () =>
-        patchShields((cur) => ({ ...cur, limitMentions: !cur.limitMentions })),
-      );
-      shieldRows.push(mentionSpamRow.row);
-    }
-    if (ctl.minWords !== false) {
-      minWordsRow = createStepperRow(doc, tagPrefix, 'Min written words', {
-        max: MAX_MIN_WORDS_CAP,
-        onStep: (delta) =>
-          patchShields((cur) => ({
-            ...cur,
-            minWords: clampNumber(cur.minWords + delta, 0, MAX_MIN_WORDS_CAP),
-          })),
-      });
-      shieldRows.push(minWordsRow.row);
-    }
-    if (shieldRows.length > 0) {
-      popRows = doc.createElement('div');
-      popRows.className = 'fs-rf-popover-rows';
-      popRows.append(...shieldRows);
-      popover.append(popRows);
-    }
+    mediaRow = createSegmentedRow<MediaFilterMode>(
+      doc,
+      tagPrefix,
+      'Photos & videos',
+      POPOVER_MEDIA_CHOICES,
+      (mediaMode) => patchShields((cur) => ({ ...cur, mediaMode })),
+    );
+    linkRow = createSegmentedRow<LinkFilterMode>(
+      doc,
+      tagPrefix,
+      'Links',
+      POPOVER_LINK_CHOICES,
+      (linkMode) => patchShields((cur) => ({ ...cur, linkMode })),
+    );
+    emojiRow = createSegmentedRow<EmojiFilterMode>(
+      doc,
+      tagPrefix,
+      'Emojis',
+      EMOJI_MODE_CHOICES,
+      (emojiMode) => patchShields((cur) => ({ ...cur, emojiMode })),
+    );
+    tagOnlyRow = createSwitchRow(doc, `${tagPrefix}-switch`, `Hide tag-only ${nounPlural}`, () =>
+      patchShields((cur) => ({ ...cur, hideTagOnly: !cur.hideTagOnly })),
+    );
+    mentionSpamRow = createSwitchRow(doc, `${tagPrefix}-switch`, 'Limit @mention spam', () =>
+      patchShields((cur) => ({ ...cur, limitMentions: !cur.limitMentions })),
+    );
+    minWordsRow = createStepperRow(doc, tagPrefix, 'Min written words', {
+      max: MAX_MIN_WORDS_CAP,
+      onStep: (delta) =>
+        patchShields((cur) => ({
+          ...cur,
+          minWords: clampNumber(cur.minWords + delta, 0, MAX_MIN_WORDS_CAP),
+        })),
+    });
+    popRows = doc.createElement('div');
+    popRows.className = 'fs-rf-popover-rows';
+    popRows.append(
+      mediaRow.row,
+      linkRow.row,
+      emojiRow.row,
+      tagOnlyRow.row,
+      mentionSpamRow.row,
+      minWordsRow.row,
+    );
+    popover.append(popRows);
   }
+  applySchemeAttr(popover, initialIsDark);
   doc.body.append(popover);
+
+  const syncHostScheme = (): void => {
+    const isDark = detectConfirmedHostColorScheme(doc) === 'dark';
+    applySchemeAttr(bar?.root, isDark);
+    applySchemeAttr(dock, isDark);
+    applySchemeAttr(popover, isDark);
+  };
 
   // 4. Shared popover open/close, positioning, lazy rendering & dismissal handling.
   let latestState: ScopeFilterInstrumentState | null = null;
@@ -1781,8 +1728,17 @@ export function mountScopeFilterInstrument(
     const isOpen = nextAnchor !== null;
 
     if (nextAnchor !== null) {
-      const dockBottomPx = nextAnchor === 'dock' ? syncDockBottom() : undefined;
+      // Perform geometry reads BEFORE style/attribute writes to avoid forced synchronous reflow.
+      const dockBottomPx =
+        nextAnchor === 'dock' ? computeDockBottomPx(doc, config.dockObstacleSelector) : undefined;
+      if (dockBottomPx !== undefined) {
+        const nextBottom = `${dockBottomPx}px`;
+        if (dock.style.bottom !== nextBottom) {
+          dock.style.bottom = nextBottom;
+        }
+      }
       positionPopover(nextAnchor, dockBottomPx);
+      syncHostScheme();
       if (popoverDirty) {
         syncPopover();
       }
@@ -1978,9 +1934,7 @@ export function mountScopeFilterInstrument(
 
   // 6. Reactive state sync for expanded top bar, floating dock, and shared popover.
   const update = (state: ScopeFilterInstrumentState): void => {
-    const summary = state.revealAllActive
-      ? EMPTY_HIDDEN_SUMMARY
-      : summarizeHiddenReasons(state.hiddenReasons, state.bucketCounts, state.extraAdCount);
+    const summary = state.revealAllActive ? EMPTY_HIDDEN_SUMMARY : summarizeHiddenReasons(state);
     latestState = state;
     latestSummary = summary;
     const { total, buckets, breakdownText } = summary;

@@ -10,6 +10,8 @@ import type { FeatureData } from '../../core/saved';
 import type { Scope } from '../../core/scope';
 import type { HideMode } from '../../core/surface';
 import type { AppliedFilterState, ApplyFilterOutcomeOptions } from './apply-filter-outcome';
+import type { ScopeHideReason, ScopeLedgerView } from './page-tally';
+import { getContentShieldTracker } from '../../core/content-signals';
 import {
   CONTENT_SIGNAL_FIELD_NAMES,
   EMPTY_OUTCOME,
@@ -18,12 +20,13 @@ import {
 } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
-import { callSafely, Listeners } from '../../core/listeners';
+import { Listeners } from '../../core/listeners';
 import { createLogger } from '../../core/log';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { concealPending, markElement } from '../../core/surface';
 import { applyFilterOutcome } from './apply-filter-outcome';
-import { DEFAULT_MAX_TALLY_IDS, PageFilterTally } from './page-tally';
+import { createLazyItemSource } from './item-stream';
+import { DEFAULT_MAX_TALLY_IDS, normalizeScopeHideReason, ScopeLedger } from './page-tally';
 
 const EMPTY_MATCHES: readonly Filter[] = [];
 const log = createLogger('item-filters');
@@ -76,8 +79,17 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly itemNoun: string;
   /** Returns true when at least one built-in quick toggle or keyword list is active. */
   readonly hasBuiltInRules: () => boolean;
-  /** Optional pause gate (e.g. thread-level "Reveal all"): disposes active hiding while true. */
-  readonly isPaused?: () => boolean;
+  /** Optional route-change stream (e.g. `page.env?.onUrlChange`) that auto-resumes when paused. */
+  readonly onRouteChange?: (listener: () => void) => () => void;
+  /** Optional callback fired synchronously whenever controller pause state changes via `setPaused`. */
+  readonly onPauseChange?: (paused: boolean) => void;
+  /** Optional Content Shield tracker integration backed by the controller's unified `ScopeLedger`. */
+  readonly shieldScope?: {
+    readonly scopeId?: string;
+    readonly isShieldReason: (reason: ScopeHideReason) => boolean;
+  };
+  /** Optional resolver for companion/descendant elements hidden and revealed alongside `item.element`. */
+  readonly cascadeHide?: (item: Item) => readonly HTMLElement[];
   /** Returns a truthy flag/reason when `item` should be hidden by a built-in quick toggle or keyword. */
   readonly shouldBuiltInHide: (item: Item) => BuiltIn;
   /** Optional custom `FilterHiding` (e.g. revealable note) for a built-in hide reason. */
@@ -91,14 +103,6 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly onHide?: (element: HTMLElement) => void;
   /** Optional handler for `set_read` / `set_unread` filter actions. */
   readonly onReadAction?: (item: Item, state: 'read' | 'unread') => void;
-  /** Optional hook called after each item is evaluated (e.g. for per-reason UI counters). */
-  readonly onEvaluated?: (item: Item, result: ItemEvaluationResult<BuiltIn>) => void;
-  /** Optional hook called when a mounted item unmounts from the DOM on the current page. */
-  readonly onForgotten?: (item: Item) => void;
-  /** Optional hook called when the page-scoped tally resets (navigation, settings change, or teardown). */
-  readonly onClearTally?: () => void;
-  /** Optional hook called once after a coalesced evaluation/removal/reset/teardown batch. */
-  readonly onFlush?: () => void;
   /** Optional hidden-item classifier for Stats for Nerds (`'ad' | 'suggested' | 'custom' | 'other'`). */
   readonly classifyHidden?: (item: Item, result: ItemEvaluationResult<BuiltIn>) => HiddenCategory;
   /** Optional site-specific condition hook (e.g. `age` conditions from item timestamps). */
@@ -134,113 +138,46 @@ export function filterItemSource<Item extends FilterableItem>(
   predicate: (item: Item) => boolean,
   keyOf: (item: Item) => HTMLElement = (item) => item.element,
 ): ItemFilterSource<Item> {
-  const included = new Map<HTMLElement, Item>();
-  const addListeners = new Listeners<[Item]>(log);
-  const updateListeners = new Listeners<[Item]>(log);
-  const removeListeners = new Listeners<[Item]>(log);
-  const resetListeners = new Listeners<[]>(log);
-
-  let started = false;
-  const stops: Array<() => void> = [];
-
-  const evict = (key: HTMLElement): void => {
-    const prev = included.get(key);
-    if (prev) {
-      included.delete(key);
-      removeListeners.emit(prev);
-    }
-  };
-
-  const ensureStarted = (): void => {
-    if (started) {
-      return;
-    }
-    started = true;
+  return createLazyItemSource<Item>(log, (hub) => {
+    const stops: Array<() => void> = [];
     const syncItem = (item: Item): void => {
       const key = keyOf(item);
-      const prev = included.get(key);
-      if (!predicate(item)) {
-        evict(key);
-        return;
-      }
-      if (prev && prev.element !== item.element) {
-        // Hide container changed (e.g. Virtuoso wrapper swap): release the old container first.
-        included.delete(key);
-        removeListeners.emit(prev);
-        included.set(key, item);
-        addListeners.emit(item);
-        return;
-      }
-      included.set(key, item);
-      if (prev) {
-        updateListeners.emit(item);
+      if (predicate(item)) {
+        hub.upsert(key, item);
       } else {
-        addListeners.emit(item);
+        hub.evict(key);
       }
     };
     const register = (stop: () => void): void => {
-      if (!started) {
+      if (!hub.isStarted()) {
         stop();
         return;
       }
       stops.push(stop);
     };
+
     register(source.onAdd(syncItem));
-    if (!started) {
-      return;
-    }
-    if (source.onUpdate) {
+    if (hub.isStarted() && source.onUpdate) {
       register(source.onUpdate(syncItem));
     }
-    register(source.onRemove((item) => evict(keyOf(item))));
-    if (source.onReset) {
+    if (hub.isStarted()) {
+      register(source.onRemove((item) => hub.evict(keyOf(item))));
+    }
+    if (hub.isStarted() && source.onReset) {
       register(
         source.onReset(() => {
-          for (const key of [...included.keys()]) {
-            if (!key.isConnected) {
-              evict(key);
-            }
-          }
-          resetListeners.emit();
+          hub.pruneDisconnected();
+          hub.reset();
         }),
       );
     }
-  };
 
-  const maybeStop = (): void => {
-    if (addListeners.size + updateListeners.size + removeListeners.size + resetListeners.size > 0) {
-      return;
-    }
-    started = false;
-    for (const stop of stops.splice(0)) {
-      stop();
-    }
-    included.clear();
-  };
-
-  const subscribe = <Args extends unknown[]>(
-    listeners: Listeners<Args>,
-    listener: (...args: Args) => void,
-  ): (() => void) => {
-    const remove = listeners.add(listener);
-    ensureStarted();
     return () => {
-      remove();
-      maybeStop();
-    };
-  };
-
-  return {
-    onAdd(listener) {
-      for (const item of included.values()) {
-        callSafely(log, listener, item);
+      for (const stop of stops.splice(0)) {
+        stop();
       }
-      return subscribe(addListeners, listener);
-    },
-    onUpdate: (listener) => subscribe(updateListeners, listener),
-    onRemove: (listener) => subscribe(removeListeners, listener),
-    onReset: (listener) => subscribe(resetListeners, listener),
-  };
+    };
+  }).source;
 }
 
 function filtersUseContentSignals(filters: readonly Filter[]): boolean {
@@ -257,12 +194,29 @@ function filtersUseContentSignals(filters: readonly Filter[]): boolean {
   return false;
 }
 
+export interface ItemFilterController {
+  readonly sync: () => void;
+  /** Unified read-only cumulative ledger (reasons, O(1) buckets, aux channels, shield count, monotonic version). */
+  readonly ledger: ScopeLedgerView;
+  /** Subscribes to coalesced post-evaluation/aux/pause flush notifications. */
+  readonly onFlush: (listener: () => void) => () => void;
+  /** True when at least one built-in rule or runnable custom filter is active. */
+  readonly hasActiveRules: () => boolean;
+  /** True when filtering is currently paused via `setPaused(true)`. */
+  readonly isPaused: () => boolean;
+  /** Updates controller pause state, fires `onPauseChange`, syncs filtering, and flushes UI. */
+  readonly setPaused: (paused: boolean) => void;
+  readonly togglePaused: () => void;
+  /** Updates a named auxiliary hidden-noise channel (e.g. non-status ad slots) on the unified ledger. */
+  readonly setAuxCount: (channel: string, count: number, reason: ScopeHideReason) => void;
+}
+
 /**
  * Coordinates reactive item filtering across a stream of DOM items: manages
  * zero-flash concealment, per-item `AppliedFilterState` disposal on re-eval,
- * custom saved `Filter` subscriptions, `FilterHitTracker` reporting, and
- * microtask-coalesced badge/UI flushes. Returns a `sync()` trigger for callers
- * to invoke whenever their built-in option state changes.
+ * custom saved `Filter` subscriptions, a unified `ScopeLedger`, controller-owned
+ * pause/resume, auxiliary noise channels, `ContentShieldTracker` publishing,
+ * `FilterHitTracker` reporting, and microtask-coalesced badge/UI flushes.
  */
 export function createItemFilterController<Item extends FilterableItem, BuiltIn = boolean>({
   source,
@@ -271,16 +225,15 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   badge,
   itemNoun,
   hasBuiltInRules,
-  isPaused,
+  onRouteChange,
+  onPauseChange,
+  shieldScope,
+  cascadeHide,
   shouldBuiltInHide,
   builtInHiding,
   fallbackFields,
   onHide,
   onReadAction,
-  onEvaluated,
-  onForgotten,
-  onClearTally,
-  onFlush,
   classifyHidden,
   testCondition: getTestCondition,
   conceal,
@@ -290,321 +243,342 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   skipPermalink = true,
   maxTallyIds = DEFAULT_MAX_TALLY_IDS,
   persistAcrossUnmount = true,
-}: ItemFilterControllerConfig<Item, BuiltIn>): { readonly sync: () => void } {
+}: ItemFilterControllerConfig<Item, BuiltIn>): ItemFilterController {
   const customSaved = savedFilters(data);
   const hitTracker = getFilterHitTracker(data);
   const statsRecorder = getNerdStatsRecorder(data);
+  const shieldTracker = shieldScope ? getContentShieldTracker(data) : undefined;
+  const shieldScopeId = shieldScope?.scopeId ?? 'posts';
+  const ledger = new ScopeLedger(hitTracker, {
+    maxIds: maxTallyIds,
+    ...(shieldScope ? { isShieldReason: shieldScope.isShieldReason } : {}),
+  });
+  const flushListeners = new Listeners<[]>(log);
 
   let customFilters: readonly Filter[] = customSaved.get().filter(isRunnable);
   let customUsesSignalFields = filtersUseContentSignals(customFilters);
+  let paused = false;
   let activeScope: Scope | undefined;
   let reevaluateActive: (() => void) | undefined;
+  let lastBadge = -1;
+  let lastShieldCount = -1;
+  let flushQueued = false;
+  let initializing = false;
+
+  const hasActiveRules = (): boolean => hasBuiltInRules() || customFilters.length > 0;
+
+  const emitBadgeAndShield = (): void => {
+    const nextBadge = paused ? 0 : ledger.totalCount;
+    if (nextBadge !== lastBadge) {
+      lastBadge = nextBadge;
+      badge(nextBadge);
+    }
+    if (shieldTracker) {
+      const nextShield = paused ? 0 : ledger.shieldCount;
+      if (nextShield !== lastShieldCount) {
+        lastShieldCount = nextShield;
+        shieldTracker.setScopeCount(shieldScopeId, nextShield);
+      }
+    }
+  };
+
+  const flushNow = (): void => {
+    flushQueued = false;
+    if (scope.disposed) {
+      return;
+    }
+    emitBadgeAndShield();
+    flushListeners.emit();
+  };
+
+  const scheduleFlush = (): void => {
+    if (initializing || flushQueued || scope.disposed) {
+      return;
+    }
+    flushQueued = true;
+    queueMicrotask(() => {
+      if (flushQueued) {
+        flushNow();
+      }
+    });
+  };
+
+  scope.add(() => {
+    flushQueued = false;
+    ledger.clearAll();
+    shieldTracker?.clearScope(shieldScopeId);
+    if (lastBadge !== 0) {
+      lastBadge = 0;
+      badge(0);
+    }
+  });
 
   const reportDiagnostic = (message: string, error?: unknown): void => {
     log.debug(message, error);
   };
 
-  const staticApplyOptions: ApplyFilterOutcomeOptions | undefined =
-    typeof showNotes === 'function'
-      ? undefined
-      : {
-          ...(onHide ? { onHide } : {}),
-          hideMode,
-          pierceShadow,
-          showNotes,
-        };
+  const resolveShowNotes = typeof showNotes === 'function' ? showNotes : undefined;
+  const staticApplyOptions: ApplyFilterOutcomeOptions | undefined = resolveShowNotes
+    ? undefined
+    : {
+        ...(onHide ? { onHide } : {}),
+        hideMode,
+        pierceShadow,
+        showNotes: showNotes as boolean,
+      };
 
-  const resolveApplyOptions = (): ApplyFilterOutcomeOptions =>
-    staticApplyOptions ?? {
+  const resolveApplyOptions = (item: Item): ApplyFilterOutcomeOptions => {
+    const base = staticApplyOptions ?? {
       ...(onHide ? { onHide } : {}),
       hideMode,
       pierceShadow,
-      showNotes: (showNotes as () => boolean)(),
+      showNotes: resolveShowNotes!(),
     };
+    if (!cascadeHide) {
+      return base;
+    }
+    const extraElements = cascadeHide(item);
+    return extraElements.length > 0 ? { ...base, extraElements } : base;
+  };
 
   const startFiltering = (subScope: Scope): (() => void) => {
     const tracked = new Map<HTMLElement, Item>();
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
     const ephemeralElements = new Set<HTMLElement>();
-    const tally = new PageFilterTally(hitTracker, maxTallyIds);
-    let lastBadge = -1;
-    let flushQueued = false;
-    let initializing = true;
-
-    const clearTally = (): void => {
-      tally.clear();
-      onClearTally?.();
-    };
-
-    const flushBatchNow = (): void => {
-      flushQueued = false;
-      if (subScope.disposed) {
-        return;
+    initializing = true;
+    try {
+      if (conceal) {
+        if (conceal.doc.documentElement) {
+          markElement(subScope, conceal.doc.documentElement, conceal.activeAttr);
+        }
+        concealPending(
+          subScope,
+          {
+            id: conceal.styleId,
+            activeAttr: conceal.activeAttr,
+            pendingSelector: `:is(${conceal.itemSelector}):not([${conceal.checkedAttr}])`,
+            maxMs: conceal.maxMs ?? 300,
+          },
+          conceal.env,
+        );
       }
-      const nextBadge = tally.count;
-      if (nextBadge !== lastBadge) {
-        lastBadge = nextBadge;
-        badge(lastBadge);
-      }
-      onFlush?.();
-    };
 
-    const scheduleFlush = (): void => {
-      if (initializing || flushQueued || subScope.disposed) {
-        return;
-      }
-      flushQueued = true;
-      queueMicrotask(() => {
-        if (flushQueued) {
-          flushBatchNow();
+      subScope.add(() => {
+        if (activeScope === subScope) {
+          activeScope = undefined;
+          reevaluateActive = undefined;
+        }
+        ledger.clearItems();
+        applied.clear();
+        checkedRemovers.clear();
+        ephemeralElements.clear();
+        tracked.clear();
+        if (!scope.disposed) {
+          flushNow();
         }
       });
-    };
 
-    if (conceal) {
-      if (conceal.doc.documentElement) {
-        markElement(subScope, conceal.doc.documentElement, conceal.activeAttr);
-      }
-      concealPending(
-        subScope,
-        {
-          id: conceal.styleId,
-          activeAttr: conceal.activeAttr,
-          pendingSelector: `:is(${conceal.itemSelector}):not([${conceal.checkedAttr}])`,
-          maxMs: conceal.maxMs ?? 300,
-        },
-        conceal.env,
-      );
-    }
-
-    subScope.add(() => {
-      flushQueued = false;
-      if (activeScope === subScope) {
-        activeScope = undefined;
-        reevaluateActive = undefined;
-      }
-      clearTally();
-      for (const item of tracked.values()) {
-        onForgotten?.(item);
-      }
-      applied.clear();
-      checkedRemovers.clear();
-      ephemeralElements.clear();
-      tracked.clear();
-      lastBadge = 0;
-      badge(0);
-      onFlush?.();
-    });
-
-    const clearApplied = (element: HTMLElement): void => {
-      const prev = applied.get(element);
-      if (!prev) {
-        return;
-      }
-      prev.dispose();
-      applied.delete(element);
-    };
-
-    const markChecked = (element: HTMLElement): void => {
-      if (conceal && !checkedRemovers.has(element)) {
-        checkedRemovers.set(element, markElement(subScope, element, conceal.checkedAttr, '1'));
-      }
-    };
-
-    const evaluateOne = (item: Item, ephemeral = false): void => {
-      // Dispose prior DOM mutations (such as `replace` text redactions) before
-      // re-evaluating rules so text-matching filters stay idempotent.
-      clearApplied(item.element);
-      const tallyId = ephemeral || !persistAcrossUnmount ? null : item.id;
-
-      // Never hide the focal item on a single-item permalink route.
-      if (skipPermalink && item.permalink === true) {
-        markChecked(item.element);
-        tally.setMatches(item.element, tallyId, EMPTY_MATCHES);
-        tally.setHidden(item.element, tallyId, false);
-        statsRecorder.recordSeen(item.element, item.id);
-        onEvaluated?.(item, {
-          hidden: false,
-          customHidden: false,
-          builtInHidden: false,
-          builtInReason: null,
-          ephemeral,
-        });
-        return;
-      }
-
-      const rawBuiltIn = shouldBuiltInHide(item);
-      const builtInHide = Boolean(rawBuiltIn);
-      let outcome = EMPTY_OUTCOME;
-      let matchedFilters: readonly Filter[] = EMPTY_MATCHES;
-      if (customFilters.length > 0) {
-        let matched: Filter[] | undefined;
-        const itemTestCondition = getTestCondition?.(item);
-        const baseFields = item.readFields ? item.readFields() : fallbackFields(item);
-        const fields =
-          customUsesSignalFields && item.readSignals
-            ? withContentSignalFields(baseFields, item.readSignals)
-            : baseFields;
-        outcome = runFilters(customFilters, {
-          fields,
-          element: item.element,
-          pierceShadow,
-          itemNoun,
-          ...(itemTestCondition ? { testCondition: itemTestCondition } : {}),
-          onFilterMatch: (filter) => {
-            matched ??= [];
-            matched.push(filter);
-          },
-          report: reportDiagnostic,
-        });
-        if (matched) {
-          matchedFilters = matched;
+      const clearApplied = (element: HTMLElement): void => {
+        const prev = applied.get(element);
+        if (!prev) {
+          return;
         }
-      }
-      if (outcome.read && onReadAction) {
-        onReadAction(item, outcome.read);
-      }
-      const builtInHidden = builtInHide && !outcome.kept && outcome.hiding === null;
-      const builtInReason = builtInHidden ? (rawBuiltIn as BuiltInHideReason<BuiltIn>) : null;
-      const willHide = outcome.hiding !== null || builtInHidden;
-      const settled = willHide || item.pending !== true;
-      if (settled || !tallyId || matchedFilters.length > 0) {
-        tally.setMatches(item.element, tallyId, matchedFilters);
-      }
-      if (settled) {
-        markChecked(item.element);
-      }
-      let next: AppliedFilterState | null = null;
-      if (willHide || outcome !== EMPTY_OUTCOME) {
-        const builtInSpec: boolean | FilterHiding =
-          builtInReason !== null && builtInHiding
-            ? (builtInHiding(item, builtInReason) ?? true)
-            : builtInHidden;
-        next = applyFilterOutcome(
-          subScope,
-          item.element,
-          outcome,
-          builtInSpec,
-          resolveApplyOptions(),
-        );
-      }
-      const hidden = Boolean(next?.hidden);
-      if (settled || !tallyId) {
-        tally.setHidden(item.element, tallyId, hidden);
-      }
-      const needEvalResult = onEvaluated !== undefined || (hidden && classifyHidden !== undefined);
-      const evalResult: ItemEvaluationResult<BuiltIn> | undefined = needEvalResult
-        ? {
-            hidden,
-            customHidden: outcome.hiding !== null,
-            builtInHidden,
-            builtInReason,
-            ephemeral,
+        prev.dispose();
+        applied.delete(element);
+      };
+
+      const markChecked = (element: HTMLElement): void => {
+        if (conceal && !checkedRemovers.has(element)) {
+          checkedRemovers.set(element, markElement(subScope, element, conceal.checkedAttr, '1'));
+        }
+      };
+
+      const evaluateOne = (item: Item, ephemeral = false): void => {
+        // Dispose prior DOM mutations (such as `replace` text redactions) before
+        // re-evaluating rules so text-matching filters stay idempotent.
+        clearApplied(item.element);
+        const tallyId = ephemeral || !persistAcrossUnmount ? null : item.id;
+
+        // Never hide the focal item on a single-item permalink route.
+        if (skipPermalink && item.permalink === true) {
+          markChecked(item.element);
+          ledger.setMatches(item.element, tallyId, EMPTY_MATCHES);
+          ledger.setItem(item.element, tallyId, null);
+          statsRecorder.recordSeen(item.element, item.id);
+          return;
+        }
+
+        const rawBuiltIn = shouldBuiltInHide(item);
+        const builtInHide = Boolean(rawBuiltIn);
+        let outcome = EMPTY_OUTCOME;
+        let matchedFilters: readonly Filter[] = EMPTY_MATCHES;
+        if (customFilters.length > 0) {
+          let matched: Filter[] | undefined;
+          const itemTestCondition = getTestCondition?.(item);
+          const baseFields = item.readFields ? item.readFields() : fallbackFields(item);
+          const fields =
+            customUsesSignalFields && item.readSignals
+              ? withContentSignalFields(baseFields, item.readSignals)
+              : baseFields;
+          outcome = runFilters(customFilters, {
+            fields,
+            element: item.element,
+            pierceShadow,
+            itemNoun,
+            ...(itemTestCondition ? { testCondition: itemTestCondition } : {}),
+            onFilterMatch: (filter) => {
+              matched ??= [];
+              matched.push(filter);
+            },
+            report: reportDiagnostic,
+          });
+          if (matched) {
+            matchedFilters = matched;
           }
-        : undefined;
-      if (hidden) {
-        statsRecorder.recordHidden(
-          item.element,
-          classifyHidden && evalResult ? classifyHidden(item, evalResult) : 'custom',
-          item.id,
-        );
-      } else if (settled) {
-        statsRecorder.recordSeen(item.element, item.id);
-      }
-      if (next) {
-        applied.set(item.element, next);
-      }
-      if (onEvaluated && evalResult) {
-        onEvaluated(item, evalResult);
-      }
-    };
+        }
+        if (outcome.read && onReadAction) {
+          onReadAction(item, outcome.read);
+        }
+        const builtInHidden = builtInHide && !outcome.kept && outcome.hiding === null;
+        const builtInReason = builtInHidden ? (rawBuiltIn as BuiltInHideReason<BuiltIn>) : null;
+        const willHide = outcome.hiding !== null || builtInHidden;
+        const settled = willHide || item.pending !== true;
+        if (settled || !tallyId || matchedFilters.length > 0) {
+          ledger.setMatches(item.element, tallyId, matchedFilters);
+        }
+        if (settled) {
+          markChecked(item.element);
+        }
+        let next: AppliedFilterState | null = null;
+        if (willHide || outcome !== EMPTY_OUTCOME) {
+          const builtInSpec: boolean | FilterHiding =
+            builtInReason !== null && builtInHiding
+              ? (builtInHiding(item, builtInReason) ?? true)
+              : builtInHidden;
+          next = applyFilterOutcome(
+            subScope,
+            item.element,
+            outcome,
+            builtInSpec,
+            resolveApplyOptions(item),
+          );
+        }
+        const hidden = Boolean(next?.hidden);
+        if (settled || !tallyId) {
+          let ledgerReason: ScopeHideReason | null = null;
+          if (hidden) {
+            ledgerReason =
+              outcome.hiding === null ? normalizeScopeHideReason(builtInReason) : 'custom';
+          }
+          ledger.setItem(item.element, tallyId, ledgerReason);
+        }
+        if (hidden) {
+          const category = classifyHidden
+            ? classifyHidden(item, {
+                hidden,
+                customHidden: outcome.hiding !== null,
+                builtInHidden,
+                builtInReason,
+                ephemeral,
+              })
+            : 'custom';
+          statsRecorder.recordHidden(item.element, category, item.id);
+        } else if (settled) {
+          statsRecorder.recordSeen(item.element, item.id);
+        }
+        if (next) {
+          applied.set(item.element, next);
+        }
+      };
 
-    const forgetOne = (item: Item): void => {
-      tracked.delete(item.element);
-      ephemeralElements.delete(item.element);
-      tally.unmount(item.element);
-      clearApplied(item.element);
-      const unmark = checkedRemovers.get(item.element);
-      if (unmark) {
-        unmark();
-        checkedRemovers.delete(item.element);
-      }
-      onForgotten?.(item);
-    };
-
-    const onAddItem = (item: Item): void => {
-      ephemeralElements.delete(item.element);
-      tracked.set(item.element, item);
-      evaluateOne(item, false);
-      scheduleFlush();
-    };
-
-    const onUpdateItem = (item: Item): void => {
-      const prev = tracked.get(item.element);
-      // Pre-reset nodes awaiting SPA unmount stay ephemeral across late in-flight updates
-      // unless recycled in-place to a brand-new item ID.
-      let ephemeral = ephemeralElements.has(item.element);
-      if (ephemeral && prev?.id && item.id && prev.id !== item.id) {
+      const forgetOne = (item: Item): void => {
+        tracked.delete(item.element);
         ephemeralElements.delete(item.element);
-        ephemeral = false;
-      }
-      tracked.set(item.element, item);
-      evaluateOne(item, ephemeral);
-      scheduleFlush();
-    };
+        ledger.unmount(item.element);
+        clearApplied(item.element);
+        const unmark = checkedRemovers.get(item.element);
+        if (unmark) {
+          unmark();
+          checkedRemovers.delete(item.element);
+        }
+      };
 
-    subScope.add(source.onAdd(onAddItem));
-    if (source.onUpdate) {
-      subScope.add(source.onUpdate(onUpdateItem));
-    }
-    subScope.add(
-      source.onRemove((item) => {
-        forgetOne(item);
+      const onAddItem = (item: Item): void => {
+        ephemeralElements.delete(item.element);
+        tracked.set(item.element, item);
+        evaluateOne(item, false);
         scheduleFlush();
-      }),
-    );
-    if (source.onReset) {
+      };
+
+      const onUpdateItem = (item: Item): void => {
+        const prev = tracked.get(item.element);
+        // Pre-reset nodes awaiting SPA unmount stay ephemeral across late in-flight updates
+        // unless recycled in-place to a brand-new item ID.
+        let ephemeral = ephemeralElements.has(item.element);
+        if (ephemeral && prev?.id && item.id && prev.id !== item.id) {
+          ephemeralElements.delete(item.element);
+          ephemeral = false;
+        }
+        tracked.set(item.element, item);
+        evaluateOne(item, ephemeral);
+        scheduleFlush();
+      };
+
+      subScope.add(source.onAdd(onAddItem));
+      if (source.onUpdate) {
+        subScope.add(source.onUpdate(onUpdateItem));
+      }
       subScope.add(
-        source.onReset(() => {
-          // Route/page changed: drop off-screen IDs from the previous page immediately.
-          // Any still-connected DOM nodes are re-recorded ephemerally (by element, not ID)
-          // so SPA unmounts occurring a frame later never contaminate the new page's tally.
-          clearTally();
-          ephemeralElements.clear();
-          for (const item of tracked.values()) {
-            if (item.element.isConnected) {
-              ephemeralElements.add(item.element);
-              evaluateOne(item, true);
-            } else {
-              forgetOne(item);
-            }
-          }
-          flushBatchNow();
+        source.onRemove((item) => {
+          forgetOne(item);
+          scheduleFlush();
         }),
       );
-    }
-
-    initializing = false;
-    flushBatchNow();
-
-    return () => {
-      // Rules or settings changed: off-screen IDs were evaluated under the previous
-      // configuration, so reset the tally and re-evaluate all mounted items freshly.
-      clearTally();
-      ephemeralElements.clear();
-      for (const item of tracked.values()) {
-        evaluateOne(item, false);
+      if (source.onReset) {
+        subScope.add(
+          source.onReset(() => {
+            // Route/page changed: drop off-screen IDs from the previous page immediately.
+            // Any still-connected DOM nodes are re-recorded ephemerally (by element, not ID)
+            // so SPA unmounts occurring a frame later never contaminate the new page's tally.
+            ledger.clearItems();
+            ephemeralElements.clear();
+            for (const item of tracked.values()) {
+              if (item.element.isConnected) {
+                ephemeralElements.add(item.element);
+                evaluateOne(item, true);
+              } else {
+                forgetOne(item);
+              }
+            }
+            flushNow();
+          }),
+        );
       }
-      flushBatchNow();
-    };
+
+      return () => {
+        // Rules or settings changed: off-screen IDs were evaluated under the previous
+        // configuration, so reset the tally and re-evaluate all mounted items freshly.
+        ledger.clearItems();
+        ephemeralElements.clear();
+        for (const item of tracked.values()) {
+          evaluateOne(item, false);
+        }
+        flushNow();
+      };
+    } finally {
+      initializing = false;
+      if (!subScope.disposed) {
+        flushNow();
+      }
+    }
   };
 
   const sync = (): void => {
     if (scope.disposed) {
       return;
     }
-    const want = !isPaused?.() && (hasBuiltInRules() || customFilters.length > 0);
+    const want = !paused && hasActiveRules();
     if (want && !activeScope) {
       activeScope = scope.child();
       reevaluateActive = startFiltering(activeScope);
@@ -615,9 +589,43 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     } else if (want) {
       reevaluateActive?.();
     } else {
-      badge(0);
+      flushNow();
     }
   };
+
+  const setPaused = (nextPaused: boolean): void => {
+    if (scope.disposed || nextPaused === paused) {
+      return;
+    }
+    paused = nextPaused;
+    onPauseChange?.(paused);
+    sync();
+  };
+
+  const setAuxCount = (channel: string, count: number, reason: ScopeHideReason): void => {
+    if (scope.disposed) {
+      return;
+    }
+    if (!ledger.setAuxCount(channel, count, reason)) {
+      return;
+    }
+    scheduleFlush();
+  };
+
+  if (onRouteChange) {
+    scope.add(
+      onRouteChange(() => {
+        if (!paused) {
+          return;
+        }
+        queueMicrotask(() => {
+          if (!scope.disposed && paused) {
+            setPaused(false);
+          }
+        });
+      }),
+    );
+  }
 
   scope.add(
     customSaved.onChange((next) => {
@@ -627,5 +635,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     }),
   );
 
-  return { sync };
+  return {
+    sync,
+    ledger,
+    onFlush: (listener) => flushListeners.add(listener),
+    hasActiveRules,
+    isPaused: () => paused,
+    setPaused,
+    togglePaused: () => setPaused(!paused),
+    setAuxCount,
+  };
 }

@@ -12,8 +12,7 @@
 import type { OptionSpec } from '../../../core/options';
 import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
 import type { TruthSocialStatus } from '../statuses';
-import type { ReplyBarHideReason, ReplyFilterBarController } from './reply-filter-bar';
-import { getContentShieldTracker, hasActiveContentShields } from '../../../core/content-signals';
+import { hasActiveContentShields } from '../../../core/content-signals';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { watchOptionScope } from '../../../core/options';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
@@ -23,6 +22,7 @@ import {
   createShieldPatchHandler,
 } from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
+import { createScopeFilterHost } from '../../../features/shared/scope-filter-bar';
 import {
   classifyStatusContentShield,
   TS_POST_SHIELD_KEYS,
@@ -31,8 +31,8 @@ import {
 } from '../content-shields';
 import { defineTruthSocialFeature } from '../feature';
 import { onTruthSocialRouteChange, truthSocialPageType } from '../page';
+import { TS_MESSAGES_TRIGGER_SELECTOR, TS_VIRTUOSO_LIST_SELECTOR } from '../selectors';
 import { filterStatusSource } from '../statuses';
-import { mountReplyFilterBar } from './reply-filter-bar';
 
 const REPLY_FILTER_OPTIONS: Record<string, OptionSpec> = {
   [TS_REPLIES_MATCH_POSTS_KEY]: {
@@ -66,142 +66,30 @@ export default defineTruthSocialFeature({
   id: 'ts_reply_filters',
   options: REPLY_FILTER_OPTIONS,
   setup({ page, options, data, scope, badge }) {
-    const shieldTracker = getContentShieldTracker(data);
+    const routeChange = (listener: () => void): (() => void) =>
+      onTruthSocialRouteChange(page.env.watcher, listener);
 
-    let showFilterBar = true;
-    let revealAllActive = false;
-    let ready = false;
-    const syncIfReady = (): void => {
-      if (ready && !scope.disposed) {
-        syncAll();
-      }
+    let showFilterBar = options.get('ts_replies_show_filter_bar') === true;
+    let hadRepliesOnRoute = false;
+
+    const syncAll = (): void => {
+      controller.sync();
+      barHost.flush();
     };
 
     const shieldBinding = bindContentShieldScope(options, scope, {
       keys: TS_REPLY_SHIELD_KEYS,
       matchPrimaryKey: TS_REPLIES_MATCH_POSTS_KEY,
       primaryKeys: TS_POST_SHIELD_KEYS,
-      onChange: syncIfReady,
+      onChange: syncAll,
     });
-
-    const hiddenReasons = new Map<string | HTMLElement, ReplyBarHideReason>();
-    let shieldHiddenCount = 0;
-    let hadRepliesOnRoute = false;
-
-    const setHiddenReason = (key: string | HTMLElement, reason: ReplyBarHideReason): void => {
-      const prev = hiddenReasons.get(key);
-      if (prev === reason) {
-        return;
-      }
-      if (prev !== undefined && prev !== 'custom') {
-        shieldHiddenCount--;
-      }
-      if (reason !== 'custom') {
-        shieldHiddenCount++;
-      }
-      hiddenReasons.set(key, reason);
-    };
-
-    const deleteHiddenReason = (key: string | HTMLElement): void => {
-      const prev = hiddenReasons.get(key);
-      if (prev === undefined) {
-        return;
-      }
-      if (prev !== 'custom') {
-        shieldHiddenCount--;
-      }
-      hiddenReasons.delete(key);
-    };
-
-    const clearHiddenReasons = (): void => {
-      hiddenReasons.clear();
-      shieldHiddenCount = 0;
-    };
-    let bar: ReplyFilterBarController | null = null;
-    let uiFlushQueued = false;
-
-    const hasHideRule = (): boolean =>
-      hasActiveContentShields(shieldBinding.getState()) || shieldBinding.getKeywords().length > 0;
-
-    const emitShieldCount = (): void => {
-      if (!scope.disposed) {
-        shieldTracker.setScopeCount('replies', shieldHiddenCount);
-      }
-    };
-
-    const removeBar = (): void => {
-      bar?.dispose();
-      bar = null;
-    };
-
-    scope.add(() => {
-      clearHiddenReasons();
-      hadRepliesOnRoute = false;
-      removeBar();
-      shieldTracker.clearScope('replies');
-    });
-
-    const classifyReplyHide = (status: TruthSocialStatus): ContentShieldHideReason | null =>
-      classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords());
-
-    const updateReplyShieldsFromBar = createShieldPatchHandler(
-      shieldBinding,
-      () => revealAllActive,
-      () => {
-        revealAllActive = false;
-      },
-    );
-
-    const flushBar = (): void => {
-      uiFlushQueued = false;
-      if (scope.disposed) {
-        return;
-      }
-      const onPostPage = truthSocialPageType() === 'post';
-      const wantBar =
-        showFilterBar &&
-        onPostPage &&
-        (revealAllActive || hasHideRule() || hiddenReasons.size > 0 || hadRepliesOnRoute);
-      if (!wantBar) {
-        removeBar();
-        return;
-      }
-      if (!bar || !bar.root.isConnected) {
-        bar?.dispose();
-        bar = mountReplyFilterBar(page.doc, {
-          toggleReveal: () => {
-            revealAllActive = !revealAllActive;
-            syncAll();
-          },
-          patchShields: updateReplyShieldsFromBar,
-        });
-      }
-      if (bar) {
-        bar.update({
-          hiddenReasons,
-          hasHideRule: hasHideRule(),
-          revealAllActive,
-          matchPosts: shieldBinding.isMatchingPrimary(),
-          shields: shieldBinding.getState(),
-        });
-      }
-    };
-
-    const scheduleBarFlush = (): void => {
-      if (uiFlushQueued || (!bar && (!showFilterBar || truthSocialPageType() !== 'post'))) {
-        return;
-      }
-      uiFlushQueued = true;
-      queueMicrotask(() => {
-        if (uiFlushQueued) {
-          flushBar();
-        }
-      });
-    };
 
     const replySource = filterStatusSource(page.statuses, (status) => status.isReply);
 
-    const { sync } = createItemFilterController<TruthSocialStatus, ContentShieldHideReason | null>({
+    const controller = createItemFilterController<
+      TruthSocialStatus,
+      ContentShieldHideReason | null
+    >({
       source: replySource,
       data,
       scope,
@@ -209,33 +97,15 @@ export default defineTruthSocialFeature({
       itemNoun: 'reply',
       hideMode: 'collapse',
       pierceShadow: false,
-      hasBuiltInRules: hasHideRule,
-      isPaused: () => revealAllActive,
-      shouldBuiltInHide: classifyReplyHide,
-      onEvaluated: (status, result) => {
-        const stableId = !result.ephemeral && status.id ? status.id : null;
-        const key: string | HTMLElement = stableId ?? status.statusElement;
-        if (stableId !== null) {
-          deleteHiddenReason(status.statusElement);
-        }
-        if (result.customHidden) {
-          setHiddenReason(key, 'custom');
-        } else if (result.builtInReason === null) {
-          if (!status.pending || stableId === null) {
-            deleteHiddenReason(key);
-          }
-        } else {
-          setHiddenReason(key, result.builtInReason);
-        }
+      onRouteChange: routeChange,
+      shieldScope: {
+        scopeId: 'replies',
+        isShieldReason: (reason) => reason !== 'custom',
       },
-      onForgotten: (status) => {
-        deleteHiddenReason(status.statusElement);
-      },
-      onClearTally: clearHiddenReasons,
-      onFlush: () => {
-        emitShieldCount();
-        scheduleBarFlush();
-      },
+      hasBuiltInRules: () =>
+        hasActiveContentShields(shieldBinding.getState()) || shieldBinding.getKeywords().length > 0,
+      shouldBuiltInHide: (status) =>
+        classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords()),
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (_status, result) =>
         result.customHidden || result.builtInReason === 'keyword' ? 'custom' : 'other',
@@ -246,62 +116,90 @@ export default defineTruthSocialFeature({
           : undefined,
     });
 
-    const syncAll = (): void => {
-      sync();
-      flushBar();
-    };
+    const barHost = createScopeFilterHost({
+      doc: page.doc,
+      scope,
+      controller,
+      config: {
+        mode: 'bar-and-dock',
+        tagPrefix: 'ts-reply',
+        popoverId: 'fs-ts-reply-popover',
+        nounSingular: 'reply',
+        nounPlural: 'replies',
+        scopeTitle: 'Reply',
+        primaryScopeLabel: 'Feed Posts',
+        dockObstacleSelector: TS_MESSAGES_TRIGGER_SELECTOR,
+        mountInline: (bar) => {
+          const main = page.doc.querySelector('main');
+          if (!main) {
+            return false;
+          }
+          const list = main.querySelector(TS_VIRTUOSO_LIST_SELECTOR);
+          if (list?.parentElement) {
+            list.before(bar);
+          } else {
+            main.prepend(bar);
+          }
+          return true;
+        },
+      },
+      handlers: {
+        patchShields: createShieldPatchHandler(shieldBinding, controller.isPaused, () =>
+          controller.setPaused(false),
+        ),
+      },
+      shouldMount: () =>
+        showFilterBar &&
+        truthSocialPageType() === 'post' &&
+        (controller.isPaused() ||
+          controller.hasActiveRules() ||
+          controller.ledger.totalCount > 0 ||
+          hadRepliesOnRoute),
+      canSchedule: () => showFilterBar && truthSocialPageType() === 'post',
+      getExtraState: () => ({
+        matchPrimary: shieldBinding.isMatchingPrimary(),
+        shields: shieldBinding.getState(),
+      }),
+    });
 
-    // Only track post-thread reply presence when the inline filter bar is enabled, so
-    // turning off both reply rules and the bar leaves zero active status-list observers.
+    // Single unified watcher for `ts_replies_show_filter_bar`: tracks post-thread
+    // reply presence only while enabled and flushes/unmounts cleanly on toggle.
     watchOptionScope(options, scope, 'ts_replies_show_filter_bar', (barOptScope) => {
+      showFilterBar = true;
       page.env.whileOnRoute(
         barOptScope,
         () => truthSocialPageType() === 'post',
         (routeScope) => {
           routeScope.add(
             replySource.onAdd(() => {
-              const shouldFlush = !hadRepliesOnRoute || !bar?.root.isConnected;
+              const shouldFlush = !hadRepliesOnRoute || !barHost.isConnected();
               hadRepliesOnRoute = true;
               if (shouldFlush) {
-                scheduleBarFlush();
+                barHost.scheduleFlush();
               }
             }),
           );
           routeScope.add(() => {
             hadRepliesOnRoute = false;
-            removeBar();
+            barHost.remove();
           });
         },
       );
+      barOptScope.add(() => {
+        showFilterBar = false;
+        barHost.flush();
+      });
+      barHost.flush();
     });
 
     scope.add(
-      onTruthSocialRouteChange(page.env.watcher, () => {
+      routeChange(() => {
         hadRepliesOnRoute = false;
-        removeBar();
-        const wasRevealed = revealAllActive;
-        revealAllActive = false;
-        if (wasRevealed) {
-          queueMicrotask(() => {
-            if (!scope.disposed) {
-              syncAll();
-            }
-          });
-          return;
-        }
-        scheduleBarFlush();
+        barHost.remove();
+        barHost.scheduleFlush();
       }),
     );
 
-    options.watch('ts_replies_show_filter_bar', (val) => {
-      showFilterBar = val === true;
-      if (ready && !scope.disposed) {
-        flushBar();
-      }
-    });
-
-    ready = true;
     syncAll();
-    emitShieldCount();
   },
 });

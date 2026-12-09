@@ -7,7 +7,8 @@ import type { OptionSpec } from '../../core/options';
 import type { Scope } from '../../core/scope';
 import type { HideMode } from '../../core/surface';
 import type { ContentShieldOptionKeys } from './content-shields';
-import type { ScopeExtraToggleItem, ScopeHideReason } from './scope-filter-bar';
+import type { ScopeHideReason } from './page-tally';
+import type { QuickToggleSpec } from './quick-toggles';
 import { defineCapabilityFeature } from '../../capabilities';
 import { DEFAULT_CONTENT_SHIELD_STATE, hasActiveContentShields } from '../../core/content-signals';
 import { createLazyFields } from '../../core/filter-engine';
@@ -17,11 +18,11 @@ import {
   buildContentShieldOptionSpecs,
   classifyContentShieldItem,
   createShieldPatchHandler,
-  createShieldScopeTally,
   isContentShieldReason,
 } from './content-shields';
 import { createItemFilterController } from './item-filters';
-import { createHiddenReasonLedger, createScopeFilterHost } from './scope-filter-bar';
+import { buildQuickToggleOptionSpecs, createQuickToggleGroup } from './quick-toggles';
+import { createScopeFilterHost } from './scope-filter-bar';
 
 export interface ExtraFeedToggle {
   readonly key: string;
@@ -125,7 +126,6 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
   const checkedAttr = `data-feed-sanity-${config.prefix}-checked`;
   const concealStyleId = `feed_sanity_${config.prefix}_conceal`;
 
-  const extraToggles = config.extraToggles ?? [];
   const shieldsConfig = config.shields;
   const dockConfig = config.floatingDock;
   const itemNoun = config.itemNoun ?? 'post';
@@ -133,36 +133,48 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
   const shieldScopeId = shieldsConfig?.scopeId ?? 'posts';
   const shieldKeywordsKey = shieldsConfig?.keys.keywords;
   const shieldOwnsKeywords = Boolean(shieldKeywordsKey && shieldKeywordsKey === keywordsKey);
-  const hasDistinctShieldKeywords = Boolean(shieldKeywordsKey && !shieldOwnsKeywords);
 
-  const optionsSpec: Record<string, OptionSpec> = {
-    [sponsoredKey]: {
-      section: 'Filtering',
-      group: 'Quick Shields',
+  const toggleSpecs: QuickToggleSpec<FeedItem>[] = [
+    {
+      id: 'sponsored',
+      optionKey: sponsoredKey,
       title: config.sponsoredTitle,
       description: config.sponsoredDescription,
       keywords: ['ads', 'sponsored', 'promoted'],
       default: config.sponsoredDefault ?? true,
+      reason: 'ad',
+      statsCategory: 'ad',
+      matches: (item) => item.isAd === true,
     },
-    [suggestedKey]: {
-      section: 'Filtering',
-      group: 'Quick Shields',
+    {
+      id: 'suggested',
+      optionKey: suggestedKey,
       title: config.suggestedTitle,
       description: config.suggestedDescription,
       keywords: ['suggested', 'recommended', 'algorithm'],
       default: config.suggestedDefault ?? true,
+      reason: 'suggested',
+      statsCategory: 'suggested',
+      matches: (item) => item.isSuggested === true,
     },
+    ...(config.extraToggles ?? []).map(
+      (extra): QuickToggleSpec<FeedItem> => ({
+        id: extra.key,
+        optionKey: extra.key,
+        title: extra.title,
+        description: extra.description,
+        ...(extra.keywords ? { keywords: extra.keywords } : {}),
+        default: extra.default ?? false,
+        reason: extra.reason ?? 'extra',
+        statsCategory: 'other',
+        matches: extra.matches,
+      }),
+    ),
+  ];
+
+  const optionsSpec: Record<string, OptionSpec> = {
+    ...buildQuickToggleOptionSpecs(toggleSpecs),
   };
-  for (const extra of extraToggles) {
-    optionsSpec[extra.key] = {
-      section: 'Filtering',
-      group: 'Quick Shields',
-      title: extra.title,
-      description: extra.description,
-      ...(extra.keywords ? { keywords: extra.keywords } : {}),
-      default: extra.default ?? false,
-    };
-  }
   if (dockConfig) {
     optionsSpec[dockKey] = {
       section: 'Filtering',
@@ -206,157 +218,38 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
     setup({ page, caps, options, data, scope, badge }) {
       const { feed } = caps;
 
-      let hideSponsored = options.get(sponsoredKey) === true;
-      let hideSuggested = options.get(suggestedKey) === true;
       let showDock = dockConfig ? options.get(dockKey) === true : false;
-      let revealAllActive = false;
-      const activeExtras = new Set<ExtraFeedToggle>(
-        extraToggles.filter((extra) => options.get(extra.key) === true),
-      );
       let rawKeywords = shieldOwnsKeywords ? '' : String(options.get(keywordsKey) ?? '');
       let ownKeywords: readonly string[] = shieldOwnsKeywords ? [] : parseKeywords(rawKeywords);
 
-      const shieldTally = shieldsConfig
-        ? createShieldScopeTally(data, scope, shieldScopeId)
-        : undefined;
-      const reasonLedger = dockConfig ? createHiddenReasonLedger<FeedItem>() : undefined;
+      const syncAll = (): void => {
+        controller.sync();
+        dockHost?.flush();
+      };
 
-      let syncController: (() => void) | undefined;
       const shieldBinding = shieldsConfig
         ? bindContentShieldScope(options, scope, {
             keys: shieldsConfig.keys,
-            onChange: () => syncAll(),
+            onChange: syncAll,
           })
         : undefined;
 
       const currentShieldState = (): ContentShieldState =>
         shieldBinding?.getState() ?? DEFAULT_CONTENT_SHIELD_STATE;
-      const currentShieldKeywords = (): readonly string[] =>
-        hasDistinctShieldKeywords && shieldBinding ? shieldBinding.getKeywords() : [];
-      const currentKeywords = (): readonly string[] =>
-        shieldOwnsKeywords && shieldBinding ? shieldBinding.getKeywords() : ownKeywords;
+      const currentShieldKeywords = (): readonly string[] => shieldBinding?.getKeywords() ?? [];
 
-      const hasHideRule = (): boolean =>
-        hideSponsored ||
-        hideSuggested ||
-        currentKeywords().length > 0 ||
-        currentShieldKeywords().length > 0 ||
-        activeExtras.size > 0 ||
-        (shieldsConfig !== undefined && hasActiveContentShields(currentShieldState()));
-
-      // Pre-bound mutable toggle descriptors avoid per-flush closure & array allocations.
-      const toggleEntries: Array<{
-        readonly item: {
-          readonly id: string;
-          readonly label: string;
-          checked: boolean;
-          readonly onToggle: () => void;
-        };
-        readonly readChecked: () => boolean;
-      }> = [];
-      const addToggleEntry = (
-        id: string,
-        label: string,
-        optionKey: string,
-        readChecked: () => boolean,
-      ): void => {
-        toggleEntries.push({
-          readChecked,
-          item: {
-            id,
-            label,
-            checked: readChecked(),
-            onToggle: () => {
-              revealAllActive = false;
-              void options.set(optionKey, !readChecked());
-            },
-          },
-        });
-      };
-      if (dockConfig) {
-        addToggleEntry('sponsored', config.sponsoredTitle, sponsoredKey, () => hideSponsored);
-        addToggleEntry('suggested', config.suggestedTitle, suggestedKey, () => hideSuggested);
-        for (const extra of extraToggles) {
-          addToggleEntry(extra.key, extra.title, extra.key, () => activeExtras.has(extra));
-        }
-      }
-      const extraToggleItems: readonly ScopeExtraToggleItem[] = toggleEntries.map((e) => e.item);
-      const syncToggleItems = (): readonly ScopeExtraToggleItem[] => {
-        for (const entry of toggleEntries) {
-          entry.item.checked = entry.readChecked();
-        }
-        return extraToggleItems;
-      };
-
-      const patchFeedShields = shieldBinding
-        ? createShieldPatchHandler(
-            shieldBinding,
-            () => revealAllActive,
-            () => {
-              revealAllActive = false;
-            },
-          )
-        : undefined;
-
-      const dockHost =
-        dockConfig && reasonLedger
-          ? createScopeFilterHost({
-              doc: page.doc,
-              scope,
-              config: {
-                mode: 'floating',
-                tagPrefix: `${config.prefix}-feed`,
-                popoverId: `fs-${config.prefix}-feed-popover`,
-                nounSingular: itemNoun,
-                nounPlural: itemNounPlural,
-                scopeTitle: 'Feed',
-                ...(dockConfig.dockObstacleSelector
-                  ? { dockObstacleSelector: dockConfig.dockObstacleSelector }
-                  : {}),
-              },
-              handlers: {
-                toggleReveal: () => {
-                  revealAllActive = !revealAllActive;
-                  syncAll();
-                },
-                ...(patchFeedShields ? { patchShields: patchFeedShields } : {}),
-              },
-              shouldMount: () => {
-                const onAllowedRoute = dockConfig.shouldShowOnRoute
-                  ? dockConfig.shouldShowOnRoute(page)
-                  : true;
-                return (
-                  showDock && onAllowedRoute && (revealAllActive || reasonLedger.reasons.size > 0)
-                );
-              },
-              canSchedule: () => showDock,
-              getState: () => {
-                reasonLedger.markClean();
-                return {
-                  hiddenReasons: reasonLedger.reasons,
-                  bucketCounts: reasonLedger.bucketCounts,
-                  hasHideRule: hasHideRule(),
-                  revealAllActive,
-                  ...(shieldsConfig ? { shields: currentShieldState() } : {}),
-                  extraToggles: syncToggleItems(),
-                };
-              },
-            })
-          : undefined;
-
-      const syncAll = (): void => {
-        syncController?.();
-        dockHost?.flush();
-      };
-
-      const shieldHooks = shieldTally
-        ? shieldTally.controllerHooks<FeedItem, ScopeHideReason | null>((result) =>
-            isContentShieldReason(result.builtInReason, Boolean(shieldKeywordsKey)),
-          )
-        : undefined;
+      const toggles = createQuickToggleGroup(options, scope, toggleSpecs, {
+        onAfterToggle: () => controller.setPaused(false),
+        onChange: (key, enabled) => {
+          if (key === sponsoredKey) {
+            config.onSponsoredChange?.(page, enabled, scope);
+          }
+          syncAll();
+        },
+      });
 
       const pierceShadow = page.env?.pierceShadow ?? false;
-      const { sync } = createItemFilterController<FeedItem, ScopeHideReason | null>({
+      const controller = createItemFilterController<FeedItem, ScopeHideReason | null>({
         source: feed,
         data,
         scope,
@@ -365,20 +258,26 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
         hideMode: config.hideMode ?? 'none',
         pierceShadow,
         skipPermalink: config.skipPermalink ?? true,
-        isPaused: () => revealAllActive,
-        ...(config.testCondition ? { testCondition: config.testCondition } : {}),
-        hasBuiltInRules: hasHideRule,
-        shouldBuiltInHide: (item) => {
-          if (hideSponsored && item.isAd === true) {
-            return 'ad';
-          }
-          if (hideSuggested && item.isSuggested === true) {
-            return 'suggested';
-          }
-          for (const extra of activeExtras) {
-            if (extra.matches(item)) {
-              return extra.reason ?? 'extra';
+        ...(dockConfig && page.env?.onUrlChange ? { onRouteChange: page.env.onUrlChange } : {}),
+        ...(shieldsConfig
+          ? {
+              shieldScope: {
+                scopeId: shieldScopeId,
+                isShieldReason: (reason) =>
+                  isContentShieldReason(reason, Boolean(shieldKeywordsKey)),
+              },
             }
+          : {}),
+        ...(config.testCondition ? { testCondition: config.testCondition } : {}),
+        hasBuiltInRules: () =>
+          toggles.hasActive() ||
+          ownKeywords.length > 0 ||
+          currentShieldKeywords().length > 0 ||
+          (shieldsConfig !== undefined && hasActiveContentShields(currentShieldState())),
+        shouldBuiltInHide: (item) => {
+          const toggleReason = toggles.match(item);
+          if (toggleReason !== null) {
+            return toggleReason;
           }
           let lowerCache: string | undefined;
           const readLower = (): string => {
@@ -396,52 +295,22 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
               return shieldReason;
             }
           }
-          const kws = currentKeywords();
-          if (kws.length > 0) {
-            const lower = readLower();
-            if (kws.some((kw) => lower.includes(kw))) {
-              return 'keyword';
-            }
+          if (ownKeywords.length > 0 && ownKeywords.some((kw) => readLower().includes(kw))) {
+            return 'keyword';
           }
           return null;
-        },
-        onEvaluated: (item, result) => {
-          shieldHooks?.onEvaluated(item, result);
-          reasonLedger?.onEvaluated(item, result);
-        },
-        onForgotten: (item) => {
-          shieldHooks?.onForgotten(item);
-          reasonLedger?.onForgotten(item);
-        },
-        onClearTally: () => {
-          shieldHooks?.onClearTally();
-          reasonLedger?.onClearTally();
-        },
-        onFlush: () => {
-          shieldHooks?.onFlush();
-          if (
-            dockHost &&
-            reasonLedger &&
-            (reasonLedger.isDirty() || (reasonLedger.reasons.size > 0 && !dockHost.isConnected()))
-          ) {
-            dockHost.scheduleFlush();
-          }
         },
         fallbackFields,
         onHide: (el) => pauseMediaIn(el, pierceShadow),
         classifyHidden: (_item, result) => {
-          if (result.builtInReason === 'ad') {
-            return 'ad';
-          }
-          if (result.builtInReason === 'suggested') {
-            return 'suggested';
-          }
-          if (
-            result.builtInReason !== null &&
-            result.builtInReason !== 'keyword' &&
-            !result.customHidden
-          ) {
-            return 'other';
+          if (result.builtInReason !== null) {
+            const fromToggle = toggles.statsCategoryFor(result.builtInReason);
+            if (fromToggle) {
+              return fromToggle;
+            }
+            if (result.builtInReason !== 'keyword' && !result.customHidden) {
+              return 'other';
+            }
           }
           return 'custom';
         },
@@ -455,88 +324,82 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           maxMs: 300,
         },
       });
-      syncController = sync;
+
+      const patchFeedShields = shieldBinding
+        ? createShieldPatchHandler(shieldBinding, controller.isPaused, () =>
+            controller.setPaused(false),
+          )
+        : undefined;
+
+      const dockHost = dockConfig
+        ? createScopeFilterHost({
+            doc: page.doc,
+            scope,
+            controller,
+            config: {
+              mode: 'floating',
+              tagPrefix: `${config.prefix}-feed`,
+              popoverId: `fs-${config.prefix}-feed-popover`,
+              nounSingular: itemNoun,
+              nounPlural: itemNounPlural,
+              scopeTitle: 'Feed',
+              ...(dockConfig.dockObstacleSelector
+                ? { dockObstacleSelector: dockConfig.dockObstacleSelector }
+                : {}),
+            },
+            ...(patchFeedShields ? { handlers: { patchShields: patchFeedShields } } : {}),
+            shouldMount: () => {
+              const onAllowedRoute = dockConfig.shouldShowOnRoute
+                ? dockConfig.shouldShowOnRoute(page)
+                : true;
+              return (
+                showDock &&
+                onAllowedRoute &&
+                (controller.isPaused() || controller.ledger.totalCount > 0)
+              );
+            },
+            canSchedule: () => showDock,
+            getExtraState: () => ({
+              ...(shieldsConfig ? { shields: currentShieldState() } : {}),
+              extraToggles: toggles.dockItems(),
+            }),
+          })
+        : undefined;
 
       // Listen on `page.env.onUrlChange` rather than `feed.onReset` so disabling all
       // feed filters still lets `SiteFeed.#maybeStop()` tear down its MutationObserver.
       if (dockHost && page.env?.onUrlChange) {
+        scope.add(page.env.onUrlChange(() => dockHost.scheduleFlush()));
+      }
+
+      if (dockHost) {
         scope.add(
-          page.env.onUrlChange(() => {
-            if (revealAllActive) {
-              revealAllActive = false;
-              queueMicrotask(() => {
-                if (!scope.disposed) {
-                  syncAll();
-                }
-              });
+          options.watch(dockKey, (val) => {
+            const next = val === true;
+            if (next === showDock) {
               return;
             }
-            dockHost.scheduleFlush();
+            showDock = next;
+            dockHost.flush();
+          }),
+        );
+      }
+      if (!shieldOwnsKeywords) {
+        scope.add(
+          options.watch(keywordsKey, (val) => {
+            const nextRaw = String(val ?? '');
+            if (nextRaw === rawKeywords) {
+              return;
+            }
+            rawKeywords = nextRaw;
+            ownKeywords = parseKeywords(rawKeywords);
+            syncAll();
           }),
         );
       }
 
-      config.onSponsoredChange?.(page, hideSponsored, scope);
+      config.onSponsoredChange?.(page, toggles.isEnabled(sponsoredKey), scope);
       syncAll();
-      shieldTally?.flush();
-
-      options.watch(sponsoredKey, (val) => {
-        const next = val === true;
-        if (next === hideSponsored) {
-          return;
-        }
-        hideSponsored = next;
-        config.onSponsoredChange?.(page, hideSponsored, scope);
-        syncAll();
-      });
-      options.watch(suggestedKey, (val) => {
-        const next = val === true;
-        if (next === hideSuggested) {
-          return;
-        }
-        hideSuggested = next;
-        syncAll();
-      });
-      for (const extra of extraToggles) {
-        options.watch(extra.key, (val) => {
-          const next = val === true;
-          if (next === activeExtras.has(extra)) {
-            return;
-          }
-          if (next) {
-            activeExtras.add(extra);
-          } else {
-            activeExtras.delete(extra);
-          }
-          syncAll();
-        });
-      }
-      if (dockHost) {
-        options.watch(dockKey, (val) => {
-          const next = val === true;
-          if (next === showDock) {
-            return;
-          }
-          showDock = next;
-          if (!showDock && revealAllActive) {
-            revealAllActive = false;
-            syncAll();
-            return;
-          }
-          dockHost.flush();
-        });
-      }
-      if (!shieldOwnsKeywords) {
-        options.watch(keywordsKey, (val) => {
-          const nextRaw = String(val ?? '');
-          if (nextRaw === rawKeywords) {
-            return;
-          }
-          rawKeywords = nextRaw;
-          ownKeywords = parseKeywords(rawKeywords);
-          syncAll();
-        });
-      }
     },
   });
 }

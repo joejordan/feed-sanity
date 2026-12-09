@@ -208,6 +208,8 @@ export interface ApplyFilterOutcomeOptions {
   readonly initialRevealed?: boolean;
   /** Notified whenever the user clicks a hide note's Show/Hide toggle. */
   readonly onToggleReveal?: (revealed: boolean) => void;
+  /** Optional sibling/descendant elements hidden and revealed alongside `element` (e.g. comment subtrees). */
+  readonly extraElements?: readonly HTMLElement[];
 }
 
 /**
@@ -229,6 +231,7 @@ export function applyFilterOutcome(
     showNotes = true,
     initialRevealed = false,
     onToggleReveal,
+    extraElements,
   } = options;
   let hiding: FilterHiding | null = outcome.hiding;
   if (!hiding && !outcome.kept && builtInHide) {
@@ -251,10 +254,26 @@ export function applyFilterOutcome(
     const effectiveMode: HideMode = inItemNote ? 'children' : hideMode;
     const canRenderNote = renderNote && (inItemNote || element.parentNode !== null);
     const startRevealed = initialRevealed && canRenderNote;
+    const hideTargets = (): (() => void) => {
+      onHide?.(element);
+      const releases = [hideElement(itemScope, element, effectiveMode)];
+      if (extraElements) {
+        for (const extra of extraElements) {
+          if (extra !== element) {
+            onHide?.(extra);
+            releases.push(hideElement(itemScope, extra, hideMode));
+          }
+        }
+      }
+      return () => {
+        for (const release of releases) {
+          release();
+        }
+      };
+    };
     let releaseHide: (() => void) | undefined;
     if (!startRevealed) {
-      onHide?.(element);
-      releaseHide = hideElement(itemScope, element, effectiveMode);
+      releaseHide = hideTargets();
     }
     if (canRenderNote) {
       const note = createHideNote(element, hiding, startRevealed, (revealed) => {
@@ -262,8 +281,7 @@ export function applyFilterOutcome(
           releaseHide?.();
           releaseHide = undefined;
         } else if (!releaseHide && !itemScope.disposed) {
-          onHide?.(element);
-          releaseHide = hideElement(itemScope, element, effectiveMode);
+          releaseHide = hideTargets();
         }
         onToggleReveal?.(revealed);
       });

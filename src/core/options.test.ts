@@ -220,4 +220,78 @@ describe('Options', () => {
     expect(() => options.get('missing')).toThrow(/Unknown option/);
     await expect(options.set('missing', 1)).rejects.toThrow(/Unknown option/);
   });
+
+  describe('setMany', () => {
+    it('writes all changed keys in a single storage write and exposes full updated state to every watcher', async () => {
+      const setSpy = vi.spyOn(extensionStore, 'set');
+      const options = new Options(extensionStore, '42/options');
+      options.register(specs);
+      await options.load();
+
+      const observed: Array<{ greeting: unknown; enabled: unknown }> = [];
+      options.watch('greeting', () => {
+        observed.push({ greeting: options.get('greeting'), enabled: options.get('enabled') });
+      });
+      options.watch('enabled', () => {
+        observed.push({ greeting: options.get('greeting'), enabled: options.get('enabled') });
+      });
+      observed.length = 0;
+
+      await options.setMany({ greeting: 'hi', enabled: true });
+
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      expect(observed).toEqual([
+        { greeting: 'hi', enabled: true },
+        { greeting: 'hi', enabled: true },
+      ]);
+      expect(await browser.storage.local.get('42/options')).toEqual({
+        '42/options': { greeting: 'hi', enabled: true },
+      });
+    });
+
+    it('skips storage writes when every patched key is unchanged and rejects unknown keys without partial mutation', async () => {
+      const setSpy = vi.spyOn(extensionStore, 'set');
+      const options = new Options(extensionStore, '42/options');
+      options.register(specs);
+      await options.load();
+
+      await options.setMany({ greeting: 'hello', enabled: false });
+      expect(setSpy).not.toHaveBeenCalled();
+
+      await expect(options.setMany({ greeting: 'changed', missing: 1 })).rejects.toThrow(
+        /Unknown option/,
+      );
+      expect(options.get('greeting')).toBe('hello');
+      expect(setSpy).not.toHaveBeenCalled();
+    });
+
+    it('avoids double-notifying on re-entrant watcher updates, isolates throwing watchers, and skips undefined entries', async () => {
+      const options = newOptions();
+      await options.load();
+
+      const enabledValues: unknown[] = [];
+      options.watch('greeting', (val) => {
+        if (val === 'trigger') {
+          void options.set('enabled', false);
+        }
+      });
+      options.watch('greeting', () => {
+        throw new Error('boom');
+      });
+      options.watch('enabled', (val) => {
+        enabledValues.push(val);
+      });
+      enabledValues.length = 0;
+
+      // `greeting` watcher re-entrantly flips `enabled` back to `false` during `setMany`.
+      await options.setMany({ greeting: 'trigger', enabled: true });
+      expect(enabledValues).toEqual([false]);
+      expect(options.get('enabled')).toBe(false);
+
+      // `undefined` patch entries are ignored while valid entries still persist.
+      await options.setMany({ greeting: undefined, enabled: true });
+      expect(options.get('greeting')).toBe('trigger');
+      expect(options.get('enabled')).toBe(true);
+    });
+  });
 });

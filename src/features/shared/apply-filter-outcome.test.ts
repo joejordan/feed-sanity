@@ -290,4 +290,53 @@ describe('cross-site filter-engine & applyFilterOutcome', () => {
     expect(body.textContent).toBe('fresh SPA text');
     scope.dispose();
   });
+
+  it('cascades hiding, note toggling, onHide, and disposal onto extraElements without duplicating the primary element', () => {
+    const parent = document.createElement('div');
+    const childA = document.createElement('div');
+    const childB = document.createElement('div');
+    parent.textContent = 'spam root';
+    document.body.append(parent, childA, childB);
+
+    const scope = new Scope();
+    const hiddenCalls: HTMLElement[] = [];
+    const outcome = runFilters(
+      [
+        newFilter({
+          name: 'Cascade hide',
+          conditions: [{ ...newCondition(), values: ['spam'] }],
+          actions: [{ ...newAction('hide'), note: true, noteText: 'Muted thread' }],
+        }),
+      ],
+      { fields: { get: () => 'spam root' }, element: parent },
+    );
+
+    const state = applyFilterOutcome(scope, parent, outcome, false, {
+      hideMode: 'collapse',
+      extraElements: [parent, childA, childB],
+      onHide: (el) => hiddenCalls.push(el),
+    });
+    expect(state?.hidden).toBe(true);
+    expect(hiddenCalls).toEqual([parent, childA, childB]);
+    expect(parent.getAttribute(HIDDEN_ATTR)).toBe('children');
+    expect(childA.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(childB.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+
+    const noteBtn = parent.querySelector<HTMLButtonElement>(`button[${OWN_ATTR}="filter-note"]`)!;
+    noteBtn.click();
+    expect(parent.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(childA.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(childB.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    noteBtn.click();
+    expect(parent.getAttribute(HIDDEN_ATTR)).toBe('children');
+    expect(childA.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    expect(childB.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+
+    state?.dispose();
+    expect(parent.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(childA.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(childB.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    scope.dispose();
+  });
 });

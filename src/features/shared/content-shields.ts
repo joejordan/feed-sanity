@@ -11,7 +11,6 @@ import type {
 } from '../../core/content-signals';
 import type { OptionSpec, Options, OptionValue } from '../../core/options';
 import type { Scope } from '../../core/scope';
-import type { FilterableItem, ItemEvaluationResult } from './item-filters';
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
   DEFAULT_MENTION_SPAM_MAX,
@@ -105,14 +104,6 @@ export interface ShieldScopeTally {
   readonly unmount: (element: HTMLElement) => void;
   readonly clear: () => void;
   readonly flush: () => void;
-  readonly controllerHooks: <Item extends FilterableItem, BuiltIn>(
-    isShield: (result: ItemEvaluationResult<BuiltIn>) => boolean,
-  ) => {
-    readonly onEvaluated: (item: Item, result: ItemEvaluationResult<BuiltIn>) => void;
-    readonly onForgotten: (item: Item) => void;
-    readonly onClearTally: () => void;
-    readonly onFlush: () => void;
-  };
 }
 
 /**
@@ -168,20 +159,6 @@ export function createShieldScopeTally(
     unmount,
     clear,
     flush,
-    controllerHooks: (isShield) => ({
-      onEvaluated: (item, result) => {
-        const stableId = !result.ephemeral && item.id ? item.id : null;
-        const shieldHidden = isShield(result);
-        if (shieldHidden || item.pending !== true || stableId === null) {
-          set(item.element, stableId, shieldHidden);
-        }
-      },
-      onForgotten: (item) => {
-        unmount(item.element);
-      },
-      onClearTally: clear,
-      onFlush: flush,
-    }),
   };
 }
 
@@ -315,29 +292,38 @@ export function readContentShieldKeywords(
   return keys.keywords ? parseKeywords(String(options.get(keys.keywords) ?? '')) : [];
 }
 
-/** Writes changed fields of `state` to `options` using `keys`, skipping unchanged values. */
-export async function writeContentShieldState(
-  options: Pick<Options, 'get' | 'set'>,
+/** Builds an option-patch record representing `state` under `keys`. */
+function contentShieldPatch(
   keys: ContentShieldOptionKeys,
   state: ContentShieldState,
+): Record<string, OptionValue> {
+  return {
+    [keys.mediaMode]: state.mediaMode,
+    [keys.linkMode]: state.linkMode,
+    [keys.hideTagOnly]: state.hideTagOnly,
+    [keys.limitMentions]: state.limitMentions,
+    [keys.maxMentions]: state.maxMentions,
+    [keys.emojiMode]: state.emojiMode,
+    [keys.maxEmojis]: state.maxEmojis,
+    [keys.minWords]: state.minWords,
+  };
+}
+
+/**
+ * Writes changed fields of `state` (plus optional `extraPatch` keys such as
+ * `matchPrimaryKey`) atomically in a single storage write via `options.setMany`.
+ */
+export async function writeContentShieldState(
+  options: Pick<Options, 'setMany'>,
+  keys: ContentShieldOptionKeys,
+  state: ContentShieldState,
+  extraPatch?: Readonly<Record<string, OptionValue>>,
 ): Promise<void> {
-  const entries: readonly (readonly [string, OptionValue])[] = [
-    [keys.mediaMode, state.mediaMode],
-    [keys.linkMode, state.linkMode],
-    [keys.hideTagOnly, state.hideTagOnly],
-    [keys.limitMentions, state.limitMentions],
-    [keys.maxMentions, state.maxMentions],
-    [keys.emojiMode, state.emojiMode],
-    [keys.maxEmojis, state.maxEmojis],
-    [keys.minWords, state.minWords],
-  ];
-  const writes: Promise<void>[] = [];
-  for (const [key, value] of entries) {
-    if (options.get(key) !== value) {
-      writes.push(options.set(key, value));
-    }
+  const patch = contentShieldPatch(keys, state);
+  if (extraPatch) {
+    Object.assign(patch, extraPatch);
   }
-  await Promise.all(writes);
+  await options.setMany(patch);
 }
 
 export type ContentShieldHideReason = ContentHideReason | 'keyword';
@@ -364,7 +350,8 @@ export function isContentShieldReason(reason: string | null, includeKeyword = tr
 
 /**
  * Builds a patch handler for in-page filter bars/docks that skips no-op writes
- * when not paused, clears pause state on any edit, and writes through `binding`.
+ * when not paused, writes through `binding` first, and clears pause state after
+ * so filtering evaluates once under the newly written rules.
  */
 export function createShieldPatchHandler(
   binding: ContentShieldScopeBinding,
@@ -374,11 +361,15 @@ export function createShieldPatchHandler(
   return (patch) => {
     const cur = binding.getState();
     const next = patch(cur);
-    if (!isPaused() && sameContentShieldState(cur, next)) {
+    const paused = isPaused();
+    const unchanged = sameContentShieldState(cur, next);
+    if (!paused && unchanged) {
       return;
     }
+    if (!unchanged) {
+      void binding.writeOwnState(next);
+    }
     clearPaused();
-    void binding.writeOwnState(next);
   };
 }
 
@@ -422,7 +413,7 @@ export interface ContentShieldScopeBinding {
  * inheritance is enabled (zero wasted work when turned off).
  */
 export function bindContentShieldScope(
-  options: Pick<Options, 'get' | 'set' | 'watch'>,
+  options: Pick<Options, 'get' | 'setMany' | 'watch'>,
   scope: Scope,
   config: {
     readonly keys: ContentShieldOptionKeys;
@@ -490,14 +481,15 @@ export function bindContentShieldScope(
       const wasMatching = matchPrimary;
       ownState = next;
       matchPrimary = false;
-      let pending: Promise<unknown>;
+      let pending: Promise<void>;
       batching = true;
       try {
-        const writes: Promise<void>[] = [writeContentShieldState(options, config.keys, next)];
-        if (wasMatching && config.matchPrimaryKey) {
-          writes.push(options.set(config.matchPrimaryKey, false));
-        }
-        pending = Promise.all(writes);
+        pending = writeContentShieldState(
+          options,
+          config.keys,
+          next,
+          wasMatching && config.matchPrimaryKey ? { [config.matchPrimaryKey]: false } : undefined,
+        );
       } finally {
         batching = false;
       }
@@ -536,6 +528,7 @@ export function watchContentShieldOptions(
     readonly onKeywords?: (next: readonly string[]) => void;
   },
 ): () => void {
+  let lastState = readContentShieldState(options, keys);
   const stops: Array<() => void> = [];
   for (const key of listContentShieldOptionKeys(keys)) {
     const isKeywordsKey = Boolean(keys.keywords && key === keys.keywords);
@@ -553,7 +546,12 @@ export function watchContentShieldOptions(
           handlers.onKeywords?.(parseKeywords(String(val)));
           return;
         }
-        handlers.onState(readContentShieldState(options, keys));
+        const next = readContentShieldState(options, keys);
+        if (sameContentShieldState(lastState, next)) {
+          return;
+        }
+        lastState = next;
+        handlers.onState(next);
       }),
     );
   }

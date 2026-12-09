@@ -3,6 +3,8 @@ import type { ContentShieldState } from '../../core/content-signals';
 import type { Platform } from '../../core/platform';
 import type { ScopeHideReason } from './scope-filter-bar';
 import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
+import { FilterHitTracker } from '../../core/filter-hits';
+import { Scope } from '../../core/scope';
 import { startSite } from '../../core/site';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
@@ -10,8 +12,9 @@ import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
 import { youtubeSite } from '../../sites/youtube';
 import { createShieldPatchHandler } from './content-shields';
+import { ScopeLedger } from './page-tally';
 import {
-  createHiddenReasonLedger,
+  createScopeFilterHost,
   mountScopeFilterInstrument,
   SCOPE_FILTER_BAR_STYLE_ID,
 } from './scope-filter-bar';
@@ -35,6 +38,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
   afterEach(() => {
     globalThis.dispatchEvent(new Event('pagehide'));
     document.body.replaceChildren();
+    document.body.style.backgroundColor = '';
     document.head.replaceChildren();
     history.replaceState({}, '', '/');
     vi.restoreAllMocks();
@@ -238,82 +242,17 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     expect(ytPopover.textContent).toContain('1 ads');
   });
 
-  it('tracks O(1) bucketCounts, el->id migration, pending preservation, and FIFO eviction in createHiddenReasonLedger', () => {
-    const ledger = createHiddenReasonLedger({ maxIds: 2 });
+  it('renders unified ScopeLedger totals, aux channels, and dark host scheme isolation directly', () => {
+    document.body.style.backgroundColor = 'rgb(0, 0, 0)';
+    const ledger = new ScopeLedger(new FilterHitTracker(), { maxIds: 2 });
     const el1 = document.createElement('div');
     const el2 = document.createElement('div');
     const el3 = document.createElement('div');
 
-    expect(ledger.isDirty()).toBe(false);
-    ledger.onEvaluated(
-      { element: el1, id: null, pending: true },
-      {
-        hidden: true,
-        customHidden: false,
-        builtInHidden: true,
-        builtInReason: 'media-only',
-        ephemeral: false,
-      },
-    );
-    expect(ledger.isDirty()).toBe(true);
-    expect(ledger.bucketCounts.get('media')).toBe(1);
-    ledger.markClean();
-
-    ledger.onEvaluated(
-      { element: el1, id: 'p-1', pending: false },
-      {
-        hidden: true,
-        customHidden: false,
-        builtInHidden: true,
-        builtInReason: 'external-link',
-        ephemeral: false,
-      },
-    );
-    expect(ledger.reasons.has(el1)).toBe(false);
-    expect(ledger.bucketCounts.get('media')).toBeUndefined();
-    expect(ledger.bucketCounts.get('links')).toBe(1);
-
-    ledger.onForgotten({ element: el1, id: 'p-1' });
-    expect(ledger.reasons.size).toBe(1);
-    expect(ledger.bucketCounts.get('links')).toBe(1);
-
-    ledger.onEvaluated(
-      { element: el1, id: 'p-1', pending: true },
-      {
-        hidden: false,
-        customHidden: false,
-        builtInHidden: false,
-        builtInReason: null,
-        ephemeral: false,
-      },
-    );
-    expect(ledger.reasons.get('p-1')).toBe('external-link');
-
-    ledger.onEvaluated(
-      { element: el2, id: 'p-2' },
-      {
-        hidden: true,
-        customHidden: true,
-        builtInHidden: false,
-        builtInReason: null,
-        ephemeral: false,
-      },
-    );
-    ledger.onEvaluated(
-      { element: el3, id: 'p-3' },
-      {
-        hidden: true,
-        customHidden: false,
-        builtInHidden: true,
-        builtInReason: 'ad',
-        ephemeral: false,
-      },
-    );
-    expect(ledger.reasons.size).toBe(2);
-    expect(ledger.reasons.has('p-1')).toBe(false);
-    expect(ledger.bucketCounts.get('links')).toBeUndefined();
-    expect(ledger.bucketCounts.get('rules')).toBe(1);
-    expect(ledger.bucketCounts.get('ads')).toBe(1);
+    ledger.setItem(el1, 'p-1', 'external-link');
+    ledger.setItem(el2, 'p-2', 'custom');
+    ledger.setItem(el3, 'p-3', 'ad');
+    ledger.setAuxCount('ad-slots', 2, 'ad');
 
     const inst = mountScopeFilterInstrument(
       document,
@@ -327,28 +266,29 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       },
       {},
     )!;
+    expect(inst.dock.getAttribute('data-fs-scheme')).toBe('dark');
     inst.update({
-      hiddenReasons: ledger.reasons,
-      bucketCounts: ledger.bucketCounts,
-      extraAdCount: 2,
+      ledger,
       hasHideRule: true,
       revealAllActive: false,
     });
     inst.dock.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="ledger-dock-trigger"]`)!.click();
     const pop = document.querySelector<HTMLDivElement>('#fs-ledger-popover')!;
+    expect(pop.getAttribute('data-fs-scheme')).toBe('dark');
     expect(pop.textContent).toContain('Filtered 4 posts');
     expect(pop.textContent).toContain('3 ads');
     expect(pop.textContent).toContain('1 rules');
     inst.dispose();
-
-    ledger.onClearTally();
-    expect(ledger.reasons.size).toBe(0);
-    expect(ledger.bucketCounts.size).toBe(0);
+    document.body.style.backgroundColor = '';
   });
 
-  it('createShieldPatchHandler skips no-ops when active but writes and resumes when paused', () => {
+  it('createShieldPatchHandler skips no-ops when active, resumes without redundant write when paused on same state, and writes before resuming on changed state', () => {
     let paused = false;
-    const writeOwnState = vi.fn(() => Promise.resolve());
+    const callOrder: string[] = [];
+    const writeOwnState = vi.fn(() => {
+      callOrder.push('write');
+      return Promise.resolve();
+    });
     const binding = {
       getState: () => DEFAULT_CONTENT_SHIELD_STATE,
       getKeywords: () => [],
@@ -359,6 +299,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       binding,
       () => paused,
       () => {
+        callOrder.push('clearPaused');
         paused = false;
       },
     );
@@ -369,7 +310,13 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     paused = true;
     patch((cur) => ({ ...cur }));
     expect(paused).toBe(false);
-    expect(writeOwnState).toHaveBeenCalledTimes(1);
+    expect(writeOwnState).not.toHaveBeenCalled();
+
+    callOrder.length = 0;
+    paused = true;
+    patch((cur) => ({ ...cur, hideTagOnly: true }));
+    expect(paused).toBe(false);
+    expect(callOrder).toEqual(['write', 'clearPaused']);
   });
 
   it('Truth Social feed dock hides GPT ads, resumes ad-slot CSS on preset from pause, yields on post routes, and resumes when disabled', async () => {
@@ -512,5 +459,101 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     await vi.waitFor(() =>
       expect(document.querySelector(`[${OWN_ATTR}="x-feed-dock"]`)).toBeNull(),
     );
+  });
+
+  it('createScopeFilterHost retries failed mounts, self-heals host DOM detaches, version-gates flushes, and auto-resumes when hidden while paused', async () => {
+    const scope = new Scope();
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    const flushListeners = new Set<() => void>();
+    const emitFlush = () => {
+      for (const listener of flushListeners) {
+        listener();
+      }
+    };
+    let paused = false;
+    let show = true;
+    let canMountInline = false;
+    const setPaused = vi.fn((next: boolean) => {
+      paused = next;
+    });
+    const getExtraState = vi.fn(() => ({}));
+
+    const fakeController = {
+      sync: () => undefined,
+      ledger,
+      onFlush: (listener: () => void) => {
+        flushListeners.add(listener);
+        return () => flushListeners.delete(listener);
+      },
+      hasActiveRules: () => true,
+      isPaused: () => paused,
+      setPaused,
+      togglePaused: () => setPaused(!paused),
+      setAuxCount: () => undefined,
+    };
+
+    const host = createScopeFilterHost({
+      doc: document,
+      scope,
+      controller: fakeController,
+      config: {
+        mode: 'bar-and-dock',
+        tagPrefix: 'host-test',
+        popoverId: 'fs-host-test-popover',
+        nounSingular: 'item',
+        nounPlural: 'items',
+        scopeTitle: 'Test',
+        mountInline: (bar) => {
+          if (!canMountInline) {
+            return false;
+          }
+          document.body.prepend(bar);
+          return true;
+        },
+      },
+      shouldMount: () => show,
+      getExtraState,
+    });
+
+    // Initial mount fails (`canMountInline === false`): must not cache version so a later flush retries.
+    host.flush();
+    expect(host.isConnected()).toBe(false);
+    expect(getExtraState).not.toHaveBeenCalled();
+
+    canMountInline = true;
+    emitFlush();
+    await Promise.resolve();
+    expect(host.isConnected()).toBe(true);
+    expect(getExtraState).toHaveBeenCalledTimes(1);
+
+    // Unchanged flush skips redundant DOM update via version-gating.
+    emitFlush();
+    await Promise.resolve();
+    expect(getExtraState).toHaveBeenCalledTimes(1);
+
+    // Host SPA detaching the bar self-heals on the next flush when totalCount > 0.
+    ledger.setItem(document.createElement('div'), 'i-1', 'ad');
+    emitFlush();
+    await Promise.resolve();
+    expect(getExtraState).toHaveBeenCalledTimes(2);
+    document.querySelector(`[${OWN_ATTR}="host-test-bar"]`)!.remove();
+    expect(host.isConnected()).toBe(false);
+    emitFlush();
+    await Promise.resolve();
+    expect(host.isConnected()).toBe(true);
+
+    // Hiding the host while paused auto-resumes the controller.
+    paused = true;
+    show = false;
+    host.flush();
+    expect(host.isConnected()).toBe(false);
+    expect(setPaused).toHaveBeenCalledWith(false);
+
+    // Disposing the scope cancels queued microtask flushes cleanly.
+    show = true;
+    host.scheduleFlush();
+    scope.dispose();
+    await Promise.resolve();
+    expect(host.isConnected()).toBe(false);
   });
 });

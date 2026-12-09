@@ -65,6 +65,8 @@ export type OptionValues<S extends OptionSpecs> = { [K in keyof S]: Widen<S[K]['
 export interface FeatureOptions<S extends OptionSpecs> {
   get: <K extends keyof S & string>(key: K) => OptionValues<S>[K];
   set: <K extends keyof S & string>(key: K, value: OptionValues<S>[K]) => Promise<void>;
+  /** Applies multiple option updates atomically with one storage write and consistent watcher reads. */
+  setMany: (patch: Partial<OptionValues<S>>) => Promise<void>;
   /**
    * Calls `listener` with the current value, then again after every change.
    * Returns a function that stops the calls.
@@ -179,6 +181,40 @@ export class Options implements FeatureOptions<OptionSpecs> {
     }
     this.#saved[key] = value;
     this.#emit(key);
+    await this.#persist();
+  }
+
+  /**
+   * Applies multiple option updates atomically: validates every key before
+   * mutating, updates all changed keys before emitting watchers (so every
+   * watcher reads the full new state), and performs a single storage write.
+   */
+  async setMany(patch: Readonly<Record<string, OptionValue | undefined>>): Promise<void> {
+    const changed: [string, OptionValue][] = [];
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) {
+        continue;
+      }
+      if (this.get(key) !== value) {
+        changed.push([key, value]);
+      }
+    }
+    if (changed.length === 0) {
+      return;
+    }
+    for (const [key, value] of changed) {
+      this.#saved[key] = value;
+    }
+    for (const [key, value] of changed) {
+      // Skip if an earlier watcher already updated this key (its own set/setMany notified watchers).
+      if (this.get(key) === value) {
+        this.#emit(key);
+      }
+    }
+    await this.#persist();
+  }
+
+  async #persist(): Promise<void> {
     this.#pendingSaves++;
     try {
       await this.#store.set(this.#storageKey, this.#saved);
