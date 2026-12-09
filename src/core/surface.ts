@@ -1,7 +1,7 @@
 import type { DomEnvironment } from './dom-env';
 import type { PageWatcher } from './page-watcher';
 import type { Scope } from './scope';
-import { addStyle, isShadowRoot } from './dom';
+import { addStyle, isShadowRoot, notifyManagedStyleChange } from './dom';
 import { OWN_ATTR, pageWatcher } from './page-watcher';
 
 /** Attribute marking one of Facebook's elements that a feature is temporarily hiding. */
@@ -27,6 +27,7 @@ export const COLLAPSE_HIDE_DECLARATIONS =
   'height: 1px !important; min-height: 1px !important; max-height: 1px !important; margin: 0 !important; padding: 0 !important; border: 0 !important; box-sizing: border-box !important; overflow: hidden !important; opacity: 0 !important; pointer-events: none !important; visibility: hidden !important;';
 
 const SURFACE_STYLE_ID = 'feed_sanity_surface';
+const CLUTTER_TARGET_CHANGE_ID = 'feed_sanity_clutter_target';
 const SURFACE_HIDE_CSS = [
   `[${HIDDEN_ATTR}="none"] { display: none !important; }`,
   `[${HIDDEN_ATTR}="collapse"] { ${COLLAPSE_HIDE_DECLARATIONS} }`,
@@ -209,8 +210,22 @@ export function createHiddenTargetTracker(
 ): HiddenTargetTracker {
   const hidden = new Map<Element, HiddenEntry>();
   const sourceTargets = new WeakMap<Element, Element>();
+  const notifyTargetDoc = (target: Element): void => {
+    notifyManagedStyleChange(target.ownerDocument ?? document, CLUTTER_TARGET_CHANGE_ID);
+  };
   scope.add(() => {
+    // Runs LIFO after each `hideElement` cleanup has already unhidden its target.
+    if (hidden.size === 0) {
+      return;
+    }
+    const docs = new Set<Document>();
+    for (const target of hidden.keys()) {
+      docs.add(target.ownerDocument ?? document);
+    }
     hidden.clear();
+    for (const doc of docs) {
+      notifyManagedStyleChange(doc, CLUTTER_TARGET_CHANGE_ID);
+    }
   });
 
   const releaseTarget = (target: Element, entry: HiddenEntry): void => {
@@ -222,6 +237,7 @@ export function createHiddenTargetTracker(
     entry.sources.clear();
     entry.release();
     hidden.delete(target);
+    notifyTargetDoc(target);
   };
 
   const detachSource = (source: Element, target: Element): void => {
@@ -263,6 +279,7 @@ export function createHiddenTargetTracker(
       if (!entry) {
         entry = { release: hideElement(scope, target, mode), sources: new Set() };
         hidden.set(target, entry);
+        notifyTargetDoc(target);
       }
       link(source, target, entry);
     },

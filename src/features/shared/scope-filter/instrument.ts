@@ -18,6 +18,7 @@ import {
   DEFAULT_CONTENT_SHIELD_STATE,
   detectContentShieldPreset,
 } from '../../../core/content-signals';
+import { onManagedStyleChange } from '../../../core/dom';
 import { OWN_ATTR } from '../../../core/surface';
 import { detectConfirmedHostColorScheme } from '../../../core/theming/host-scheme';
 import { EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from '../content-shields';
@@ -49,7 +50,7 @@ import {
   summarizeHiddenReasons,
 } from './dom-controls';
 import { computeDockPlacement } from './placement';
-import { acquireFilterBarStyle } from './styles';
+import { acquireFilterBarStyle, SCOPE_FILTER_BAR_STYLE_ID } from './styles';
 
 interface InlineBarRefs {
   readonly root: HTMLDivElement;
@@ -866,6 +867,11 @@ export function mountScopeFilterInstrument(
           config.dockObstacleAttributes,
         )
       : undefined;
+  const stopManagedStyleWatch = onManagedStyleChange(doc, (styleId) => {
+    if (styleId !== SCOPE_FILTER_BAR_STYLE_ID) {
+      scheduleDockPositionSync();
+    }
+  });
   if (isFloatingOnly) {
     scheduleHydrationSettle();
   }
@@ -987,6 +993,7 @@ export function mountScopeFilterInstrument(
     }
     settleTimerIds.length = 0;
     stopObstacleWatch?.();
+    stopManagedStyleWatch();
     obstacleResizeObserver?.disconnect();
     obstacleResizeObserver = undefined;
     observedObstacles.clear();

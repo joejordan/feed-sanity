@@ -3,12 +3,13 @@ import type { ContentShieldState } from '../../core/content-signals';
 import type { Platform } from '../../core/platform';
 import type { ScopeHideReason } from './scope-filter-bar';
 import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
+import { addStyle } from '../../core/dom';
 import { createDomEnvironment } from '../../core/dom-env';
 import { FilterHitTracker } from '../../core/filter-hits';
 import { Options } from '../../core/options';
 import { Scope } from '../../core/scope';
 import { startSite } from '../../core/site';
-import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
+import { createHiddenTargetTracker, HIDDEN_ATTR, hideElement, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
 import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
@@ -985,6 +986,104 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       env.dispose();
       miniplayer.remove();
       chatHost.remove();
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it('recalibrates dock placement automatically when CSS clutter styles or HiddenTargetTracker hide/reveal obstacles', () => {
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    const origRaf = globalThis.requestAnimationFrame;
+    const grokDrawer = document.createElement('div');
+    const unrelatedHidden = document.createElement('div');
+    let removeClutterStyle: (() => void) | undefined;
+    let inst: ReturnType<typeof mountScopeFilterInstrument> = null;
+    const keepSurfaceMountedScope = new Scope();
+    const trackerScope = new Scope();
+
+    try {
+      Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: 720, configurable: true });
+      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      }) as typeof globalThis.requestAnimationFrame;
+
+      // Obstacle stays connected in the DOM the entire time; visibility changes via CSS `<style>` or `HIDDEN_ATTR`.
+      grokDrawer.dataset.testid = 'GrokDrawer';
+      grokDrawer.getBoundingClientRect = () => {
+        const hiddenByStyle = Boolean(document.querySelector('#feed_sanity_clutter_x_hide_grok'));
+        const hiddenByAttr = grokDrawer.hasAttribute(HIDDEN_ATTR);
+        return hiddenByStyle || hiddenByAttr
+          ? makeTestRect(0, 0, 0, 0)
+          : makeTestRect(1204, 644, 56, 56);
+      };
+      document.body.append(grokDrawer, unrelatedHidden);
+
+      // Start with the clutter rule already hiding Grok so the dock mounts at `bottom: 20px`.
+      removeClutterStyle = addStyle(
+        'feed_sanity_clutter_x_hide_grok',
+        '[data-testid="GrokDrawer"] { display: none !important; }',
+        document,
+      );
+
+      inst = mountScopeFilterInstrument(
+        document,
+        {
+          mode: 'floating',
+          tagPrefix: 'style-recal',
+          popoverId: 'fs-style-recal-popover',
+          nounSingular: 'post',
+          nounPlural: 'posts',
+          scopeTitle: 'Feed',
+          dockObstacleSelector: '[data-testid="GrokDrawer"]',
+        },
+        {},
+      );
+      expect(inst).not.toBeNull();
+      expect(inst!.dock.style.bottom).toBe('20px');
+
+      // 1. Disabling the CSS clutter rule reveals `GrokDrawer` -> dock automatically lifts above it!
+      removeClutterStyle();
+      removeClutterStyle = undefined;
+      expect(inst!.dock.style.bottom).toBe('88px');
+
+      // 2. Re-enabling the CSS clutter rule hides `GrokDrawer` -> dock automatically settles back to `20px`!
+      removeClutterStyle = addStyle(
+        'feed_sanity_clutter_x_hide_grok',
+        '[data-testid="GrokDrawer"] { display: none !important; }',
+        document,
+      );
+      expect(inst!.dock.style.bottom).toBe('20px');
+
+      // 3. Keep `#feed_sanity_surface` mounted via an unrelated hidden element so `createHiddenTargetTracker`'s
+      // own hide / `releaseFor` / `scope.dispose` notifications are genuinely exercised.
+      removeClutterStyle();
+      removeClutterStyle = undefined;
+      expect(inst!.dock.style.bottom).toBe('88px');
+      hideElement(keepSurfaceMountedScope, unrelatedHidden);
+
+      const tracker = createHiddenTargetTracker(trackerScope);
+      tracker.hide(grokDrawer, grokDrawer);
+      expect(inst!.dock.style.bottom).toBe('20px');
+
+      tracker.releaseFor(grokDrawer);
+      expect(inst!.dock.style.bottom).toBe('88px');
+
+      tracker.hide(grokDrawer, grokDrawer);
+      expect(inst!.dock.style.bottom).toBe('20px');
+
+      trackerScope.dispose();
+      expect(inst!.dock.style.bottom).toBe('88px');
+    } finally {
+      trackerScope.dispose();
+      keepSurfaceMountedScope.dispose();
+      removeClutterStyle?.();
+      inst?.dispose();
+      grokDrawer.remove();
+      unrelatedHidden.remove();
       Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
       Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
       globalThis.requestAnimationFrame = origRaf;

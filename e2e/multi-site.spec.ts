@@ -558,6 +558,71 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
         )
         .toEqual({ dockAboveFab: true, fabUnobstructed: true });
 
+      // Toggling a clutter setting (`x_hide_grok` OFF -> ON) automatically recalibrates the dock
+      // when CSS hides/reveals a bottom-right host element (`[data-testid="GrokDrawer"]`) in place.
+      await page.evaluate(() => {
+        document.querySelector('#e2e-unlabeled-fab')?.remove();
+        const grokDrawer = document.querySelector<HTMLElement>('[data-testid="GrokDrawer"]');
+        if (grokDrawer) {
+          Object.assign(grokDrawer.style, {
+            position: 'fixed',
+            right: '20px',
+            bottom: '20px',
+            width: '120px',
+            height: '48px',
+            zIndex: '1000',
+          });
+        }
+        globalThis.dispatchEvent(new Event('resize'));
+      });
+      // While `x_hide_grok` is ON, GrokDrawer is hidden (`display: none !important`) so dock sits at `20px`.
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              document.querySelector<HTMLElement>('[data-feed-sanity="x-feed-dock"]')?.style.bottom,
+          ),
+        )
+        .toBe('20px');
+
+      // Toggle `Hide Grok` OFF in Settings -> GrokDrawer appears -> dock lifts above it automatically!
+      await page.evaluate(() =>
+        (
+          globalThis as unknown as { __openFeedSanityOptions: () => void }
+        ).__openFeedSanityOptions(),
+      );
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: /^Timeline & Clutter/ }).click();
+      const grokSwitch = dialog.getByRole('checkbox', { name: /Grok/i });
+      await expect(grokSwitch).toBeChecked();
+      await grokSwitch.uncheck();
+      await expect(page.locator('[data-testid="GrokDrawer"]')).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const dock = document.querySelector('[data-feed-sanity="x-feed-dock"]')!;
+            const grok = document.querySelector('[data-testid="GrokDrawer"]')!;
+            const dr = dock.getBoundingClientRect();
+            const gr = grok.getBoundingClientRect();
+            return dr.bottom <= gr.top - 8;
+          }),
+        )
+        .toBe(true);
+
+      // Toggle `Hide Grok` back ON -> GrokDrawer hides -> dock glides back down to `20px`!
+      await grokSwitch.check();
+      await expect(page.locator('[data-testid="GrokDrawer"]')).toBeHidden();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              document.querySelector<HTMLElement>('[data-feed-sanity="x-feed-dock"]')?.style.bottom,
+          ),
+        )
+        .toBe('20px');
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await expect(dialog).toBeHidden();
+
       await page.reload();
       await expect(page.locator('#tweet-organic')).toBeHidden();
       await expect

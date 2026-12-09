@@ -16,6 +16,7 @@ import type {
   ThemePalette,
   ThemeRibbonSpec,
 } from './types';
+import { notifyManagedStyleChange } from '../dom';
 import { Listeners } from '../listeners';
 import { createLogger } from '../log';
 import { isOwnUiElement } from '../surface';
@@ -485,11 +486,13 @@ export function createThemeController(
     beforeStyle?: HTMLStyleElement,
   ): void => {
     const isDoc = root.nodeType === Node.DOCUMENT_NODE;
+    const owner = isDoc ? (root as Document) : (root.ownerDocument ?? env.doc);
     if (isDoc) {
       syncDarkReaderLock(root as Document, Boolean(effectiveTheme()?.palette));
     }
     const existing = findExistingStyle(root, styleId, store);
     if (!cssText) {
+      const hadExisting = Boolean(existing);
       existing?.remove();
       store.delete(root);
       if (!styles.has(root) && !adaptiveStyles.has(root)) {
@@ -501,12 +504,17 @@ export function createThemeController(
       } else {
         syncLayerOrder(root);
       }
+      if (hadExisting && styleId === THEME_STYLE_ID) {
+        notifyManagedStyleChange(owner, styleId);
+      }
       return;
     }
     syncLayerOrder(root);
     if (existing) {
+      let changed = false;
       if (existing.textContent !== cssText) {
         existing.textContent = cssText;
+        changed = true;
       }
       // Promote an early `document_start` style appended to `<html>` into `<head>`
       // once parsed so it sits after host stylesheets in CSS cascade order.
@@ -520,9 +528,11 @@ export function createThemeController(
           }
         }
       }
+      if (changed && styleId === THEME_STYLE_ID) {
+        notifyManagedStyleChange(owner, styleId);
+      }
       return;
     }
-    const owner = isDoc ? (root as Document) : (root.ownerDocument ?? env.doc);
     const style = owner.createElement('style');
     style.id = styleId;
     style.textContent = cssText;
@@ -536,6 +546,9 @@ export function createThemeController(
       target.append(style);
     }
     store.set(root, style);
+    if (styleId === THEME_STYLE_ID) {
+      notifyManagedStyleChange(owner, styleId);
+    }
   };
 
   let hasRenderedCss = false;

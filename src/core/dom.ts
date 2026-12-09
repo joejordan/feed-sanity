@@ -11,6 +11,51 @@ export function waitForElement(selector: string): Promise<Element> {
   return pageWatcher.waitForElement(selector);
 }
 
+const managedStyleListeners = new WeakMap<Document, Set<(styleId: string) => void>>();
+
+/**
+ * Subscribes to Feed Sanity stylesheet / visibility-rule insertions, updates, and
+ * removals targeting `doc` (including ShadowRoots owned by `doc`). Used by
+ * viewport-anchored UI (such as the floating filter dock) to recalibrate geometry
+ * whenever settings hide or reveal host elements.
+ */
+export function onManagedStyleChange(
+  doc: Document,
+  listener: (styleId: string) => void,
+): () => void {
+  let set = managedStyleListeners.get(doc);
+  if (!set) {
+    set = new Set();
+    managedStyleListeners.set(doc, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = managedStyleListeners.get(doc);
+    if (!current) {
+      return;
+    }
+    current.delete(listener);
+    if (current.size === 0) {
+      managedStyleListeners.delete(doc);
+    }
+  };
+}
+
+/** Notifies subscribers that a Feed Sanity managed stylesheet/visibility rule changed in `doc`. */
+export function notifyManagedStyleChange(doc: Document, styleId: string): void {
+  const set = managedStyleListeners.get(doc);
+  if (!set || set.size === 0) {
+    return;
+  }
+  for (const listener of [...set]) {
+    try {
+      listener(styleId);
+    } catch {
+      // Keep style insertion/removal resilient to subscriber failures.
+    }
+  }
+}
+
 /**
  * Adds a style sheet to `root` (defaults to the main `document`, also accepts
  * same-origin iframe `Document`s and open `ShadowRoot`s). Does nothing if one
@@ -34,7 +79,16 @@ export function addStyle(
     style.id = id;
     style.textContent = css;
     root.append(style);
-    return () => style.remove();
+    notifyManagedStyleChange(owner, id);
+    let removed = false;
+    return () => {
+      if (removed) {
+        return;
+      }
+      removed = true;
+      style.remove();
+      notifyManagedStyleChange(owner, id);
+    };
   }
   const doc = root as Document;
   let removed = false;
@@ -48,6 +102,7 @@ export function addStyle(
     style.id = id;
     style.textContent = css;
     head.append(style);
+    notifyManagedStyleChange(doc, id);
   };
   if (doc.head) {
     insert(doc.head);
@@ -60,10 +115,17 @@ export function addStyle(
     });
   }
   return () => {
+    if (removed) {
+      return;
+    }
     removed = true;
     stopWait?.();
     stopWait = undefined;
-    style?.remove();
+    if (style) {
+      style.remove();
+      style = undefined;
+      notifyManagedStyleChange(doc, id);
+    }
   };
 }
 

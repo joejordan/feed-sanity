@@ -1,3 +1,4 @@
+import { notifyManagedStyleChange } from '../../core/dom';
 import { defineFeature } from '../../core/feature';
 import { OWN_ATTR, pageWatcher } from '../../core/page-watcher';
 import { isPlainHttpsUrl } from '../../core/urls';
@@ -47,7 +48,10 @@ export default defineFeature({
       // Also finds one left by an earlier copy of the content script, which is taken over.
       const current = document.querySelector(LINK_SELECTOR);
       if (!wanted || scope.disposed) {
-        current?.remove();
+        if (current) {
+          current.remove();
+          notifyManagedStyleChange(document, CUSTOM_STYLESHEET_LINK_ID);
+        }
         return;
       }
       const { head } = document;
@@ -60,8 +64,19 @@ export default defineFeature({
       next.rel = 'stylesheet';
       next.href = wanted;
       next.setAttribute(OWN_ATTR, '');
+      next.addEventListener(
+        'load',
+        () => {
+          if (next.isConnected && !scope.disposed) {
+            notifyManagedStyleChange(document, CUSTOM_STYLESHEET_LINK_ID);
+          }
+        },
+        { once: true },
+      );
       if (current) {
         current.replaceWith(next);
+        // Replacing removes the previous stylesheet immediately (even if `next` later fails/CSP-blocks).
+        notifyManagedStyleChange(document, CUSTOM_STYLESHEET_LINK_ID);
       } else {
         head.append(next);
       }
@@ -98,7 +113,11 @@ export default defineFeature({
 
     scope.add(() => {
       stopHeal?.();
-      document.querySelector(LINK_SELECTOR)?.remove();
+      const current = document.querySelector(LINK_SELECTOR);
+      if (current) {
+        current.remove();
+        notifyManagedStyleChange(document, CUSTOM_STYLESHEET_LINK_ID);
+      }
     });
   },
 });
