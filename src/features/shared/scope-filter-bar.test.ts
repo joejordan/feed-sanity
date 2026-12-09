@@ -21,6 +21,7 @@ import {
 } from './content-shields';
 import { ScopeLedger } from './page-tally';
 import {
+  computeDockPlacement,
   createRouteThreadBarHost,
   createScopeFilterHost,
   mountScopeFilterInstrument,
@@ -41,6 +42,20 @@ function makeTestPlatform(initial: Record<string, unknown>): {
     installPageWorld: () => Promise.reject(new Error('no page world')),
   };
   return { store, platform };
+}
+
+function makeTestRect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
 }
 
 describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
@@ -675,5 +690,304 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     scope.dispose();
     options.dispose();
     env.dispose();
+  });
+
+  it('computeDockPlacement lifts above compact FABs/stacks, shifts left of tall drawers, pierces fixed portals/ShadowRoots, and ignores scrollable sidebars', () => {
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    const origEfp = document.elementsFromPoint;
+
+    Object.defineProperty(globalThis, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { value: 900, configurable: true });
+
+    try {
+      // 1. Compact Facebook-style New Message FAB (`48x48` at `bottom: 16, right: 16`, so `top: 836`).
+      const fab = document.createElement('div');
+      fab.setAttribute('aria-label', 'New message');
+      fab.getBoundingClientRect = () => makeTestRect(1376, 836, 48, 48);
+      document.body.append(fab);
+
+      const aboveFab = computeDockPlacement(document, null, {
+        obstacleSelector: '[aria-label="New message"]',
+      });
+      // `vh (900) - top (836) + gap (12) = 76` (not `height + 16 = 64` which would touch the FAB!).
+      expect(aboveFab.right).toBe(20);
+      expect(aboveFab.bottom).toBe(76);
+      expect(aboveFab.obstacles).toContain(fab);
+
+      // 2. Stacked chat head bubble directly above the FAB (`top: 776, bottom: 824`).
+      const chatHead = document.createElement('div');
+      chatHead.setAttribute('data-pagelet', 'ChatTab');
+      chatHead.getBoundingClientRect = () => makeTestRect(1376, 776, 48, 48);
+      document.body.append(chatHead);
+
+      const aboveStack = computeDockPlacement(document, null, {
+        obstacleSelector: '[aria-label="New message"], [data-pagelet="ChatTab"]',
+      });
+      expect(aboveStack.right).toBe(20);
+      expect(aboveStack.bottom).toBe(136);
+
+      // 3. Tall expanded chat drawer (`400x530` at `bottom: 0, right: 20`): shifts left instead of mid-screen.
+      chatHead.remove();
+      fab.remove();
+      const drawer = document.createElement('div');
+      drawer.dataset.testid = 'chat-drawer-main';
+      drawer.getBoundingClientRect = () => makeTestRect(1020, 370, 400, 530);
+      document.body.append(drawer);
+
+      const leftOfDrawer = computeDockPlacement(document, null, {
+        obstacleSelector: '[data-testid="chat-drawer-main"]',
+      });
+      // `vw (1440) - left (1020) + gap (12) = 432`.
+      expect(leftOfDrawer.right).toBe(432);
+      expect(leftOfDrawer.bottom).toBe(20);
+      drawer.remove();
+
+      // 4. Zero-selector `elementsFromPoint` detection inside a full-screen `pointer-events: none`
+      // fixed portal AND through an open ShadowRoot (e.g. X Chat / localized Facebook New Message).
+      const portal = document.createElement('div');
+      portal.style.position = 'fixed';
+      portal.style.pointerEvents = 'none';
+      portal.getBoundingClientRect = () => makeTestRect(0, 0, 1440, 900);
+      const shadowHost = document.createElement('div');
+      shadowHost.getBoundingClientRect = () => makeTestRect(0, 0, 0, 0);
+      const sr = shadowHost.attachShadow({ mode: 'open' });
+      const innerBtn = document.createElement('button');
+      innerBtn.style.pointerEvents = 'auto';
+      innerBtn.getBoundingClientRect = () => makeTestRect(1368, 824, 56, 56);
+      sr.append(innerBtn);
+      portal.append(shadowHost);
+      document.body.append(portal);
+
+      (
+        sr as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }
+      ).elementsFromPoint = (x, y) =>
+        x >= 1368 && x <= 1424 && y >= 824 && y <= 880 ? [innerBtn] : [];
+      document.elementsFromPoint = (x, y) =>
+        x >= 1368 && x <= 1424 && y >= 824 && y <= 880 ? [shadowHost, portal] : [];
+
+      const zeroSelector = computeDockPlacement(document);
+      expect(zeroSelector.right).toBe(20);
+      expect(zeroSelector.bottom).toBe(88);
+      portal.remove();
+
+      // 5. Full-height scrollable right sidebar (`position: fixed`, `top: 56`, `height: 844`) must NOT be dodged.
+      const sidebar = document.createElement('aside');
+      sidebar.style.position = 'fixed';
+      sidebar.style.overflowY = 'auto';
+      sidebar.getBoundingClientRect = () => makeTestRect(1140, 56, 300, 844);
+      const friendLink = document.createElement('a');
+      friendLink.href = '/friend';
+      friendLink.getBoundingClientRect = () => makeTestRect(1160, 840, 260, 40);
+      sidebar.append(friendLink);
+      document.body.append(sidebar);
+
+      document.elementsFromPoint = () => [friendLink, sidebar];
+      const overSidebar = computeDockPlacement(document);
+      expect(overSidebar.right).toBe(20);
+      expect(overSidebar.bottom).toBe(20);
+      sidebar.remove();
+
+      // 6. Unshiftable wide tall dialog (`width > 55% vw`) must NOT shadow a compact bottom-right FAB.
+      const wideDialog = document.createElement('div');
+      wideDialog.setAttribute('role', 'dialog');
+      wideDialog.setAttribute('aria-label', 'Wide compose');
+      wideDialog.getBoundingClientRect = () => makeTestRect(400, 120, 1000, 780);
+      const compactToggle = document.createElement('button');
+      compactToggle.setAttribute('aria-label', 'Side panel');
+      compactToggle.getBoundingClientRect = () => makeTestRect(1380, 840, 44, 44);
+      document.body.append(wideDialog, compactToggle);
+      document.elementsFromPoint = () => [];
+
+      const widePlusCompact = computeDockPlacement(document, null, {
+        obstacleSelector: 'div[role="dialog"][aria-label], [aria-label="Side panel"]',
+      });
+      expect(widePlusCompact.right).toBe(20);
+      expect(widePlusCompact.bottom).toBe(72);
+      wideDialog.remove();
+      compactToggle.remove();
+    } finally {
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+      document.elementsFromPoint = origEfp;
+    }
+  });
+
+  it('mountScopeFilterInstrument reacts to watchObstacles changes and clamps dock popover inside viewport', () => {
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    const origRaf = globalThis.requestAnimationFrame;
+    Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { value: 720, configurable: true });
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof globalThis.requestAnimationFrame;
+
+    let triggerWatch: (() => void) | undefined;
+    const inst = mountScopeFilterInstrument(
+      document,
+      {
+        mode: 'floating',
+        tagPrefix: 'obs-test',
+        popoverId: 'fs-obs-test-popover',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        scopeTitle: 'Feed',
+        dockObstacleSelector: '[data-testid="chat-drawer-main"]',
+        watchObstacles: (_sel, onChange) => {
+          triggerWatch = onChange;
+          return () => {
+            triggerWatch = undefined;
+          };
+        },
+      },
+      {},
+    );
+    expect(inst).not.toBeNull();
+    expect(inst!.dock.style.bottom).toBe('20px');
+    expect(inst!.dock.style.right).toBe('20px');
+
+    try {
+      // Late-mounted compact New Chat button lifts the dock above it.
+      const chatBtn = document.createElement('div');
+      chatBtn.dataset.testid = 'chat-drawer-main';
+      chatBtn.getBoundingClientRect = () => makeTestRect(1204, 644, 56, 56);
+      document.body.append(chatBtn);
+
+      triggerWatch?.();
+      expect(inst!.dock.style.bottom).toBe('88px');
+      expect(inst!.dock.style.right).toBe('20px');
+
+      // Opening the popover places it cleanly above the lifted dock (`88 + 36 + 10 = 134`)
+      // and clamps `maxHeight` to the remaining viewport height (`720 - 134 - 16 = 570`).
+      const trigger = inst!.dock.querySelector<HTMLButtonElement>(
+        `[${OWN_ATTR}="obs-test-dock-trigger"]`,
+      )!;
+      trigger.click();
+      const popover = document.querySelector<HTMLDivElement>('#fs-obs-test-popover')!;
+      expect(popover.hidden).toBe(false);
+      expect(popover.style.bottom).toBe('134px');
+      expect(popover.style.maxHeight).toBe('570px');
+
+      // On a narrow viewport (`600x480`) with a drawer shifting the dock to `right: 320px`,
+      // popover `right` clamps inside `vw - popWidth - 16` (`600 - 304 - 16 = 280px`) so it never clips left!
+      Object.defineProperty(globalThis, 'innerWidth', { value: 600, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: 480, configurable: true });
+      chatBtn.getBoundingClientRect = () => makeTestRect(292, 100, 300, 380);
+      triggerWatch?.();
+      expect(inst!.dock.style.right).toBe('320px');
+      expect(popover.style.right).toBe('280px');
+      expect(popover.style.maxHeight).toBe('398px');
+
+      // Removing the obstacle while the popover is open settles BOTH dock and open popover live.
+      Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: 720, configurable: true });
+      chatBtn.remove();
+      triggerWatch?.();
+      expect(inst!.dock.style.bottom).toBe('20px');
+      expect(inst!.dock.style.right).toBe('20px');
+      expect(popover.style.bottom).toBe('66px');
+      expect(popover.style.right).toBe('20px');
+    } finally {
+      inst!.dispose();
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it('createScopeFilterHost wires real DomEnvironment watch (including dockObstacleAttributes) and Shadow-DOM queryAll', async () => {
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    const origRaf = globalThis.requestAnimationFrame;
+    Object.defineProperty(globalThis, 'innerWidth', { value: 1440, configurable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { value: 900, configurable: true });
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof globalThis.requestAnimationFrame;
+
+    const env = createDomEnvironment({ doc: document, pierceShadow: true });
+    const scope = new Scope();
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    ledger.setAuxCount('ads', 2, 'ad');
+
+    // Persistent host element whose `[active]` attribute toggles in place (like YouTube's `<ytd-miniplayer>`).
+    const miniplayer = document.createElement('ytd-miniplayer');
+    let miniActive = false;
+    miniplayer.getBoundingClientRect = () =>
+      miniActive ? makeTestRect(1020, 640, 400, 240) : makeTestRect(0, 0, 0, 0);
+    document.body.append(miniplayer);
+
+    // Shadow-DOM chat launcher discovered via `env.queryAll`.
+    const chatHost = document.createElement('div');
+    const chatShadow = chatHost.attachShadow({ mode: 'open' });
+    const chatDrawer = document.createElement('div');
+    chatDrawer.dataset.testid = 'chat-drawer-main';
+    chatDrawer.getBoundingClientRect = () => makeTestRect(1364, 824, 56, 56);
+    chatShadow.append(chatDrawer);
+    document.body.append(chatHost);
+    env.scanShadowRoots();
+
+    try {
+      const host = createScopeFilterHost({
+        doc: document,
+        scope,
+        env,
+        controller: {
+          ledger,
+          hasActiveRules: () => true,
+          isPaused: () => false,
+          setPaused: () => undefined,
+          togglePaused: () => undefined,
+        },
+        config: {
+          mode: 'floating',
+          tagPrefix: 'env-obs',
+          popoverId: 'fs-env-obs-popover',
+          nounSingular: 'video',
+          nounPlural: 'videos',
+          scopeTitle: 'Feed',
+          dockObstacleSelector: 'ytd-miniplayer[active], [data-testid="chat-drawer-main"]',
+          dockObstacleAttributes: ['active'],
+        },
+        shouldMount: () => true,
+      });
+
+      host.flush();
+      const dock = document.querySelector<HTMLDivElement>(`[${OWN_ATTR}="env-obs-dock"]`)!;
+      expect(dock).not.toBeNull();
+      // Initially clears the Shadow-DOM `[data-testid="chat-drawer-main"]` via `env.queryAll`.
+      expect(dock.style.bottom).toBe('88px');
+      expect(dock.style.right).toBe('20px');
+
+      // Toggling `[active]` in place on `<ytd-miniplayer>` fires `env.watch` via `dockObstacleAttributes`.
+      miniActive = true;
+      miniplayer.setAttribute('active', '');
+      await vi.waitFor(() => {
+        expect(dock.style.right).toBe('432px');
+        expect(dock.style.bottom).toBe('20px');
+      });
+
+      // Removing `[active]` glides the dock back above the Shadow-DOM chat button.
+      miniActive = false;
+      miniplayer.removeAttribute('active');
+      await vi.waitFor(() => {
+        expect(dock.style.right).toBe('20px');
+        expect(dock.style.bottom).toBe('88px');
+      });
+
+      scope.dispose();
+      expect(document.querySelector(`[${OWN_ATTR}="env-obs-dock"]`)).toBeNull();
+    } finally {
+      scope.dispose();
+      env.dispose();
+      miniplayer.remove();
+      chatHost.remove();
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+      globalThis.requestAnimationFrame = origRaf;
+    }
   });
 });

@@ -489,26 +489,3 @@ export function isDomNode(value: unknown): value is Node {
     value !== null && typeof value === 'object' && typeof (value as Node).nodeType === 'number'
   );
 }
-
-export function computeDockBottomPx(doc: Document, obstacleSelector?: string): number {
-  if (!obstacleSelector) {
-    return 20;
-  }
-  const trigger = doc.querySelector<HTMLElement>(obstacleSelector);
-  if (!trigger) {
-    return 20;
-  }
-  const rect = trigger.getBoundingClientRect();
-  const view = doc.defaultView ?? globalThis;
-  const vh = view.innerHeight || 0;
-  // Only lift above compact bottom-corner buttons/collapsed drawers (ignore expanded chat drawers).
-  if (
-    rect.height > 0 &&
-    rect.height <= 120 &&
-    rect.width > 0 &&
-    (vh === 0 || rect.bottom >= vh - 80)
-  ) {
-    return clampNumber(Math.round(rect.height + 16), 20, 140);
-  }
-  return 20;
-}

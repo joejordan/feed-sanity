@@ -2,6 +2,7 @@ import type { InstagramPage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
 import { IG_POST_SHIELD_KEYS } from '../content-shields';
 import { instagramPageType } from '../page';
+import { IG_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 /**
  * Hides Sponsored ads, "Suggested for you" algorithmic posts, and keyword-matched
@@ -17,6 +18,7 @@ export default createFeedFiltersFeature<InstagramPage>({
   suggestedDescription: 'Hides "Suggested for you" posts from accounts you do not follow.',
   shields: { keys: IG_POST_SHIELD_KEYS },
   floatingDock: {
+    dockObstacleSelector: IG_DOCK_OBSTACLE_SELECTOR,
     shouldShowOnRoute: () => {
       const kind = instagramPageType();
       return kind !== 'direct' && kind !== 'stories' && kind !== 'post';

@@ -2,6 +2,7 @@ import type { XPage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
 import { X_POST_SHIELD_KEYS } from '../content-shields';
 import { xPageType } from '../page';
+import { X_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 /**
  * Hides Promoted ads (both by stripping promoted entries from GraphQL timeline
@@ -21,7 +22,7 @@ export default createFeedFiltersFeature<XPage>({
   shields: { keys: X_POST_SHIELD_KEYS },
   isRouteActive: () => xPageType() !== 'status',
   floatingDock: {
-    dockObstacleSelector: '[data-testid="DMDrawer"]',
+    dockObstacleSelector: X_DOCK_OBSTACLE_SELECTOR,
     shouldShowOnRoute: () => {
       const kind = xPageType();
       return kind !== 'messages' && kind !== 'settings' && kind !== 'grok' && kind !== 'status';

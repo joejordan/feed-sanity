@@ -9,6 +9,7 @@ import type { HideMode } from '../../core/surface';
 import type { ContentShieldOptionKeys } from './content-shields';
 import type { ScopeHideReason } from './page-tally';
 import type { QuickToggleSpec } from './quick-toggles';
+import type { ScopeFilterObstacleEnv } from './scope-filter-bar';
 import { defineCapabilityFeature } from '../../capabilities';
 import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
 import { createLazyFields } from '../../core/filter-engine';
@@ -47,6 +48,8 @@ export interface SharedFeedShieldsConfig {
 export interface SharedFeedDockConfig<P extends FeedFilterablePage> {
   /** Optional bottom-right host obstacle selector (e.g. DM drawer or Messages button). */
   readonly dockObstacleSelector?: string;
+  /** Optional attribute names toggled in-place on `dockObstacleSelector` matches (e.g. `['active']`). */
+  readonly dockObstacleAttributes?: readonly string[];
   /** Optional route gate (return `false` on non-feed routes like Messages or Settings). */
   readonly shouldShowOnRoute?: (page: P) => boolean;
   /** Default enabled state for `${prefix}_show_filter_dock` (default `true`). */
@@ -89,10 +92,11 @@ export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
 
 export interface FeedFilterablePage extends CapablePage {
   readonly doc: Document;
-  readonly env?: Pick<DomEnvironment, 'doc' | 'onShadowRoot'> & {
-    readonly pierceShadow?: boolean;
-    readonly onUrlChange?: DomEnvironment['onUrlChange'];
-  };
+  readonly env?: Pick<DomEnvironment, 'doc' | 'onShadowRoot'> &
+    ScopeFilterObstacleEnv & {
+      readonly pierceShadow?: boolean;
+      readonly onUrlChange?: DomEnvironment['onUrlChange'];
+    };
 }
 
 function readItemLowerText(item: FeedItem): string {
@@ -337,6 +341,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
             doc: page.doc,
             scope,
             controller,
+            ...(page.env ? { env: page.env } : {}),
             config: {
               mode: 'floating',
               tagPrefix: `${config.prefix}-feed`,
@@ -346,6 +351,9 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
               scopeTitle: 'Feed',
               ...(dockConfig.dockObstacleSelector
                 ? { dockObstacleSelector: dockConfig.dockObstacleSelector }
+                : {}),
+              ...(dockConfig.dockObstacleAttributes
+                ? { dockObstacleAttributes: dockConfig.dockObstacleAttributes }
                 : {}),
             },
             ...(patchFeedShields ? { handlers: { patchShields: patchFeedShields } } : {}),

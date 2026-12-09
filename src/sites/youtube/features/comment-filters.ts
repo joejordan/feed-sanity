@@ -23,7 +23,7 @@ import { createCommentFiltersFeature } from '../../../features/shared/comment-fi
 import { classifyContentShieldItem } from '../../../features/shared/content-shields';
 import { YT_COMMENT_SHIELD_KEYS } from '../content-shields';
 import { youtubePageType } from '../page';
-import { YT_COMMENT_THREAD } from '../selectors';
+import { YT_COMMENT_THREAD, YT_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 const YT_INTERNAL_HOSTS: readonly string[] = ['youtube.com', 'youtu.be'];
 const YT_COMMENT_ROOT_SELECTOR = 'ytd-comment-view-model#comment, ytd-comment-renderer#comment';
@@ -199,6 +199,8 @@ export default createCommentFiltersFeature<YouTubePage>({
   isOnRoute: () => youtubePageType() === 'watch',
   routeKey: youtubeWatchRouteKey,
   tagPrefix: 'yt-comment',
+  dockObstacleSelector: YT_DOCK_OBSTACLE_SELECTOR,
+  dockObstacleAttributes: ['active'],
   mountInline: (doc, bar) => {
     const comments = doc.querySelector('ytd-comments#comments');
     const contents = comments?.querySelector('#contents');

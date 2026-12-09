@@ -146,3 +146,9 @@ export const YT_LIVE_CHAT_PAID_SELECTOR =
 /** Live Chat floating emoji reactions inside `iframe#chatframe`. */
 export const YT_LIVE_CHAT_REACTIONS_SELECTOR =
   'yt-reaction-control-panel-overlay-view-model, yt-emoji-fountain-view-model';
+
+/** Bottom-right floating Miniplayer on main YouTube pages that the filter dock shifts clear of. */
+export const YT_DOCK_OBSTACLE_SELECTOR = 'ytd-miniplayer[active]';
+
+/** Bottom Live Chat composer bar inside `iframe#chatframe` that the Live Chat dock lifts above. */
+export const YT_LIVE_CHAT_OBSTACLE_SELECTOR = '#input-panel, yt-live-chat-message-input-renderer';

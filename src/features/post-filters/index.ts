@@ -142,6 +142,7 @@ class Filtering {
     this.#dockHost = createScopeFilterHost({
       doc: document,
       scope: ctx.scope,
+      env: { watch: ctx.page.watch },
       controller: {
         ledger: this.#ledger,
         hasActiveRules: () => true,
@@ -156,6 +157,7 @@ class Filtering {
         nounSingular: 'post',
         nounPlural: 'posts',
         scopeTitle: 'Feed',
+        dockObstacleSelector: '[aria-label="New message"], [data-pagelet="ChatTab"]',
       },
       handlers: {
         patchShields: createShieldPatchHandler(

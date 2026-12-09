@@ -239,6 +239,7 @@ html[style*="color-scheme: dark"] .fs-rf-popover {
   bottom: 20px;
   z-index: 2147483000;
   transform-origin: center center;
+  transition: bottom 180ms cubic-bezier(0.22, 1, 0.36, 1), right 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .fs-rf-dock-trigger {
   appearance: none;
@@ -478,6 +479,7 @@ html[style*="color-scheme: dark"] .fs-rf-popover {
 }
 @media (prefers-reduced-motion: reduce) {
   .fs-rf-bar,
+  .fs-rf-dock,
   .fs-rf-ghost,
   .fs-rf-mode-btn,
   .fs-rf-dock-trigger,

@@ -269,6 +269,7 @@ export default defineTruthSocialFeature({
     const dockHost = createScopeFilterHost({
       doc: page.doc,
       scope,
+      env: page.env,
       controller,
       config: {
         mode: 'floating',

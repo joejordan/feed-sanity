@@ -27,6 +27,7 @@ import { createScopeFilterHost } from '../../../features/shared/scope-filter-bar
 import { defineYouTubeFeature } from '../feature';
 import {
   YT_LIVE_CHAT_MESSAGE_SELECTOR,
+  YT_LIVE_CHAT_OBSTACLE_SELECTOR,
   YT_LIVE_CHAT_PAID_SELECTOR,
   YT_LIVE_CHAT_REACTIONS_SELECTOR,
 } from '../selectors';
@@ -708,6 +709,7 @@ export default defineYouTubeFeature({
       const dockHost = createScopeFilterHost({
         doc: childEnv.doc,
         scope: frameScope,
+        env: childEnv,
         controller,
         config: {
           mode: 'floating',
@@ -716,6 +718,7 @@ export default defineYouTubeFeature({
           nounSingular: 'message',
           nounPlural: 'messages',
           scopeTitle: 'Live Chat',
+          dockObstacleSelector: YT_LIVE_CHAT_OBSTACLE_SELECTOR,
         },
         shouldMount: () => showDock && (controller.isPaused() || controller.ledger.totalCount > 0),
         canSchedule: () => showDock,

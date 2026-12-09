@@ -61,3 +61,11 @@ export const X_DISPLAY_SETTINGS = firstOf('x-display-settings', [
   { selector: '[data-testid="primaryColumn"]', seen: '2026-11-24' },
   { selector: '[role="dialog"]', seen: '2026-11-24' },
 ]);
+
+/** Bottom-right floating drawers & launchers (DM drawer, New Chat button, Grok launcher) that the filter dock clears. */
+export const X_DOCK_OBSTACLE_SELECTOR = [
+  '[data-testid="DMDrawer"]',
+  '[data-testid="chat-drawer-main"]',
+  '[data-testid="GrokDrawer"]',
+  '[data-testid="GrokDrawerHeader"]',
+].join(', ');

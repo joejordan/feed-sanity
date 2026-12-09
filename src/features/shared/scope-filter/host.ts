@@ -17,6 +17,51 @@ import { watchOptionScope } from '../../../core/options';
 import { createShieldPatchHandler } from '../content-shields';
 import { mountScopeFilterInstrument } from './instrument';
 
+export interface ScopeFilterObstacleEnv {
+  readonly watch?: PageWatcher['watch'];
+  readonly queryAll?: DomEnvironment['queryAll'];
+}
+
+function withObstacleEnv(
+  config: ScopeFilterInstrumentConfig,
+  env?: ScopeFilterObstacleEnv,
+): ScopeFilterInstrumentConfig {
+  if (!env || !config.dockObstacleSelector) {
+    return config;
+  }
+  const { queryAll, watch } = env;
+  const queryObstacles =
+    config.queryObstacles ?? (queryAll ? (sel: string) => queryAll(sel) : undefined);
+  const watchObstacles =
+    config.watchObstacles ??
+    (watch
+      ? (sel: string, onChange: () => void, attributes?: readonly string[]) => {
+          // Skip the synchronous initial `added` pass since mount already measured initial obstacles.
+          let armed = false;
+          const notify = (): void => {
+            if (armed) {
+              onChange();
+            }
+          };
+          const stop = watch(
+            sel,
+            { added: notify, removed: notify },
+            attributes && attributes.length > 0 ? { attributes } : undefined,
+          );
+          armed = true;
+          return stop;
+        }
+      : undefined);
+  if (!queryObstacles && !watchObstacles) {
+    return config;
+  }
+  return {
+    ...config,
+    ...(queryObstacles ? { queryObstacles } : {}),
+    ...(watchObstacles ? { watchObstacles } : {}),
+  };
+}
+
 /**
  * Manages a `ScopeFilterInstrument`'s mount/reconnect, version-gated
  * controller-flush subscription, default `toggleReveal` handler, auto-resume on
@@ -27,11 +72,13 @@ export function createScopeFilterHost(opts: {
   readonly scope: Scope;
   readonly config: ScopeFilterInstrumentConfig;
   readonly controller: ScopeFilterHostController;
+  readonly env?: ScopeFilterObstacleEnv;
   readonly handlers?: ScopeFilterInstrumentHandlers;
   readonly shouldMount: () => boolean;
   readonly canSchedule?: () => boolean;
   readonly getExtraState?: () => ScopeFilterHostExtraState;
 }): ScopeFilterHost {
+  const resolvedConfig = withObstacleEnv(opts.config, opts.env);
   let instrument: ScopeFilterInstrumentController | null = null;
   let flushQueued = false;
   let lastRenderedVersion = -1;
@@ -69,7 +116,7 @@ export function createScopeFilterHost(opts: {
     }
     if (!instrument || !instrument.root.isConnected) {
       instrument?.dispose();
-      instrument = mountScopeFilterInstrument(opts.doc, opts.config, resolvedHandlers);
+      instrument = mountScopeFilterInstrument(opts.doc, resolvedConfig, resolvedHandlers);
     }
     if (!instrument) {
       lastRenderedVersion = -1;
@@ -138,7 +185,7 @@ export function createScopeFilterHost(opts: {
  */
 export function createRouteThreadBarHost<Item extends FilterableItem>(opts: {
   readonly doc: Document;
-  readonly env: Pick<DomEnvironment, 'whileOnRoute'>;
+  readonly env: Pick<DomEnvironment, 'whileOnRoute'> & ScopeFilterObstacleEnv;
   readonly options: Pick<Options, 'get' | 'watch'>;
   readonly scope: Scope;
   readonly controller: ItemFilterController;
@@ -170,6 +217,7 @@ export function createRouteThreadBarHost<Item extends FilterableItem>(opts: {
     doc: opts.doc,
     scope: opts.scope,
     controller: opts.controller,
+    env: opts.env,
     config: opts.config,
     handlers: {
       patchShields: createShieldPatchHandler(opts.shieldBinding, opts.controller.isPaused, () =>

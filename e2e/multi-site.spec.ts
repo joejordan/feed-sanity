@@ -468,6 +468,96 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       await note.click();
       await expect(page.locator('#tweet-organic')).toBeVisible();
 
+      // Floating filter dock stays clear of bottom-right host chrome (late-mounted New Chat button
+      // and expanded chat drawer) on real Chromium geometry with zero occlusion.
+      const xDock = page.locator('[data-feed-sanity="x-feed-dock"]');
+      await expect(xDock).toBeVisible();
+      await page.evaluate(() => {
+        const chatBtn = document.createElement('button');
+        chatBtn.id = 'e2e-x-new-chat';
+        chatBtn.dataset.testid = 'chat-drawer-main';
+        chatBtn.textContent = 'New Chat';
+        Object.assign(chatBtn.style, {
+          position: 'fixed',
+          right: '20px',
+          bottom: '20px',
+          width: '120px',
+          height: '48px',
+          zIndex: '1000',
+        });
+        document.body.append(chatBtn);
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const dock = document.querySelector('[data-feed-sanity="x-feed-dock"]')!;
+            const btn = document.querySelector('#e2e-x-new-chat')!;
+            const dr = dock.getBoundingClientRect();
+            const br = btn.getBoundingClientRect();
+            const hit = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2);
+            return {
+              dockAboveButton: dr.bottom <= br.top - 8,
+              buttonUnobstructed: hit === btn,
+            };
+          }),
+        )
+        .toEqual({ dockAboveButton: true, buttonUnobstructed: true });
+
+      // Expanding the chat drawer shifts the dock cleanly to the left of the open drawer.
+      await page.evaluate(() => {
+        const btn = document.querySelector('#e2e-x-new-chat') as HTMLElement;
+        btn.style.width = '360px';
+        btn.style.height = '440px';
+        btn.style.bottom = '0px';
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const dock = document.querySelector('[data-feed-sanity="x-feed-dock"]')!;
+            const drawer = document.querySelector('#e2e-x-new-chat')!;
+            const dr = dock.getBoundingClientRect();
+            const wr = drawer.getBoundingClientRect();
+            return {
+              dockLeftOfDrawer: dr.right <= wr.left - 8,
+              dockInsideViewport: dr.left >= 12 && dr.bottom <= globalThis.innerHeight - 12,
+            };
+          }),
+        )
+        .toEqual({ dockLeftOfDrawer: true, dockInsideViewport: true });
+
+      // Even an unlabeled bottom-right fixed FAB (no matching obstacle selector) is cleared via `elementsFromPoint`.
+      await page.evaluate(() => {
+        document.querySelector('#e2e-x-new-chat')?.remove();
+        const fab = document.createElement('button');
+        fab.id = 'e2e-unlabeled-fab';
+        fab.textContent = '+';
+        Object.assign(fab.style, {
+          position: 'fixed',
+          right: '16px',
+          bottom: '16px',
+          width: '48px',
+          height: '48px',
+          zIndex: '1000',
+        });
+        document.body.append(fab);
+        globalThis.dispatchEvent(new Event('resize'));
+      });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const dock = document.querySelector('[data-feed-sanity="x-feed-dock"]')!;
+            const fab = document.querySelector('#e2e-unlabeled-fab')!;
+            const dr = dock.getBoundingClientRect();
+            const fr = fab.getBoundingClientRect();
+            const hit = document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2);
+            return {
+              dockAboveFab: dr.bottom <= fr.top - 8,
+              fabUnobstructed: hit === fab,
+            };
+          }),
+        )
+        .toEqual({ dockAboveFab: true, fabUnobstructed: true });
+
       await page.reload();
       await expect(page.locator('#tweet-organic')).toBeHidden();
       await expect

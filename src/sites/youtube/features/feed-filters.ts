@@ -3,7 +3,7 @@ import type { YouTubePage } from '../feature';
 import { createFeedFiltersFeature } from '../../../features/shared/feed-filters';
 import { isWatchedYouTubeCard } from '../feed';
 import { youtubePageType } from '../page';
-import { YT_FEED_ITEM_SELECTOR } from '../selectors';
+import { YT_DOCK_OBSTACLE_SELECTOR, YT_FEED_ITEM_SELECTOR } from '../selectors';
 
 /**
  * YouTube feed, search, and Watch-sidebar filtering: hides in-feed & search
@@ -37,6 +37,8 @@ export default createFeedFiltersFeature<YouTubePage>({
     },
   ],
   floatingDock: {
+    dockObstacleSelector: YT_DOCK_OBSTACLE_SELECTOR,
+    dockObstacleAttributes: ['active'],
     shouldShowOnRoute: () => {
       const kind = youtubePageType();
       return kind !== 'watch' && kind !== 'shorts';

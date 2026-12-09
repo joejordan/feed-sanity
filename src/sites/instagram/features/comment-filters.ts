@@ -27,7 +27,7 @@ import {
 } from '../content-shields';
 import { IG_INTERNAL_HOSTS, isInstagramChromeInternalUrl, unwrapInstagramHref } from '../feed';
 import { instagramPageType } from '../page';
-import { IG_COMMENT } from '../selectors';
+import { IG_COMMENT, IG_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 const IG_COMMENT_SELECTOR = '[data-testid="post-comment-root"], [data-testid="post-comment-item"]';
 const IG_COMMENT_SKIP_SELECTOR = 'button, [role="button"], time, nav, form';
@@ -355,6 +355,7 @@ export default createCommentFiltersFeature<InstagramPage>({
   isOnRoute: () => instagramPageType() === 'post',
   routeKey: instagramPostRouteKey,
   tagPrefix: 'ig-comment',
+  dockObstacleSelector: IG_DOCK_OBSTACLE_SELECTOR,
   mountInline: (doc, bar) => {
     const firstComment = doc.querySelector(IG_COMMENT_SELECTOR);
     const listContainer = firstComment?.closest('ul');

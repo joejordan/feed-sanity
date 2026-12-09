@@ -41,3 +41,6 @@ export const IG_NAV_THREADS = anyOf('ig-nav-threads', [
 
 /** Top-level Home link in Instagram's navigation chrome. */
 export const IG_NAV_HOME = anyOf('ig-nav-home', [{ selector: 'a[href="/"]', seen: '2026-11-22' }]);
+
+/** Bottom-right floating Messages pill on desktop Instagram (viewport overlap check ignores left-nav links). */
+export const IG_DOCK_OBSTACLE_SELECTOR = '[aria-label="Messages"]';

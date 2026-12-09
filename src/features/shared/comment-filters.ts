@@ -10,6 +10,7 @@ import type { Locate, LocatorSpec } from '../../core/locator';
 import type { PageWatcher } from '../../core/page-watcher';
 import type { ContentShieldHideReason, ContentShieldOptionKeys } from './content-shields';
 import type { FilterableItem } from './item-filters';
+import type { ScopeFilterObstacleEnv } from './scope-filter-bar';
 import { defineFeature } from '../../core/feature';
 import { pauseMediaIn } from './apply-filter-outcome';
 import {
@@ -23,7 +24,8 @@ import { createRouteThreadBarHost } from './scope-filter-bar';
 
 export interface CommentFilterablePage {
   readonly doc: Document;
-  readonly env: Pick<DomEnvironment, 'watch' | 'onUrlChange' | 'whileOnRoute'>;
+  readonly env: Pick<DomEnvironment, 'watch' | 'onUrlChange' | 'whileOnRoute'> &
+    ScopeFilterObstacleEnv;
   readonly locate: Locate;
   readonly onUrlChange: PageWatcher['onUrlChange'];
 }
@@ -56,6 +58,8 @@ export interface SharedCommentFiltersConfig<Item extends CommentFilterItem = Com
   readonly isOnRoute: () => boolean;
   readonly routeKey: (doc: Document) => string;
   readonly tagPrefix: string;
+  readonly dockObstacleSelector?: string;
+  readonly dockObstacleAttributes?: readonly string[];
   readonly mountInline: (doc: Document, bar: HTMLDivElement) => boolean;
 }
 
@@ -155,6 +159,12 @@ export function createCommentFiltersFeature<
           nounPlural: 'comments',
           scopeTitle: 'Comment',
           ...(config.primaryScopeLabel ? { primaryScopeLabel: config.primaryScopeLabel } : {}),
+          ...(config.dockObstacleSelector
+            ? { dockObstacleSelector: config.dockObstacleSelector }
+            : {}),
+          ...(config.dockObstacleAttributes
+            ? { dockObstacleAttributes: config.dockObstacleAttributes }
+            : {}),
           mountInline: (bar) => config.mountInline(page.doc, bar),
         },
       });

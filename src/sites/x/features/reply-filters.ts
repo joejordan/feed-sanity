@@ -31,6 +31,7 @@ import {
 } from '../content-shields';
 import { defineXFeature } from '../feature';
 import { xPageType } from '../page';
+import { X_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 const X_STATUS_ID_RE = /\/status\/(\d+)/;
 
@@ -144,7 +145,7 @@ export default defineXFeature({
         nounPlural: 'replies',
         scopeTitle: 'Reply',
         primaryScopeLabel: 'Feed Posts',
-        dockObstacleSelector: '[data-testid="DMDrawer"]',
+        dockObstacleSelector: X_DOCK_OBSTACLE_SELECTOR,
         mountInline: (bar) => {
           const primaryCol = page.doc.querySelector('[data-testid="primaryColumn"]');
           const section =

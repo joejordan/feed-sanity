@@ -6,6 +6,7 @@ import type {
   MediaFilterMode,
 } from '../../../core/content-signals';
 import type { HiddenSummary } from './dom-controls';
+import type { DockObstacleContext, DockPlacement } from './placement';
 import type {
   ScopeExtraToggleItem,
   ScopeFilterInstrumentConfig,
@@ -24,7 +25,6 @@ import {
   CHEVRON_DOWN_PATH,
   CHEVRON_UP_PATH,
   clampNumber,
-  computeDockBottomPx,
   createActionButton,
   createChipGroup,
   createSegmentedRow,
@@ -48,6 +48,7 @@ import {
   startAnimation,
   summarizeHiddenReasons,
 } from './dom-controls';
+import { computeDockPlacement } from './placement';
 import { acquireFilterBarStyle } from './styles';
 
 interface InlineBarRefs {
@@ -80,11 +81,18 @@ export function mountScopeFilterInstrument(
   const scopeTitleLower = scopeTitle.toLowerCase();
   const patchShields = handlers.patchShields;
 
+  const obstacleCtx: DockObstacleContext | undefined = config.dockObstacleSelector
+    ? {
+        obstacleSelector: config.dockObstacleSelector,
+        ...(config.queryObstacles ? { queryObstacles: config.queryObstacles } : {}),
+      }
+    : undefined;
+
   // Read host polarity & bottom-corner obstacle geometry BEFORE injecting styles
   // or appending nodes to avoid read-after-write style/layout thrashing on mount.
   const initialIsDark = detectConfirmedHostColorScheme(doc) === 'dark';
-  const initialDockBottomPx = isFloatingOnly
-    ? computeDockBottomPx(doc, config.dockObstacleSelector)
+  const initialPlacement = isFloatingOnly
+    ? computeDockPlacement(doc, null, obstacleCtx)
     : undefined;
 
   const applySchemeAttr = (surface: HTMLElement | undefined, isDark: boolean): void => {
@@ -184,13 +192,115 @@ export function mountScopeFilterInstrument(
 
   const releaseStyle = acquireFilterBarStyle(doc);
 
-  const syncDockBottom = (): number => {
-    const bottomPx = computeDockBottomPx(doc, config.dockObstacleSelector);
-    const next = `${bottomPx}px`;
-    if (dock.style.bottom !== next) {
-      dock.style.bottom = next;
+  let disposed = false;
+  let dockPosRafId: number | undefined;
+  const settleTimerIds: ReturnType<typeof setTimeout>[] = [];
+  let settleScheduled = false;
+  let observedObstacles = new Map<Element, string | undefined>();
+  const RO = view.ResizeObserver ?? globalThis.ResizeObserver;
+  let obstacleResizeObserver: ResizeObserver | undefined;
+
+  const syncObservedObstacles = (nextObstacles: readonly Element[]): void => {
+    if (typeof RO !== 'function') {
+      return;
     }
-    return bottomPx;
+    if (nextObstacles.length === 0) {
+      if (observedObstacles.size > 0) {
+        obstacleResizeObserver?.disconnect();
+        observedObstacles.clear();
+      }
+      return;
+    }
+    if (!obstacleResizeObserver) {
+      obstacleResizeObserver = new RO((entries) => {
+        let resized = false;
+        for (const entry of entries) {
+          const rect = entry.contentRect;
+          const sizeKey = `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+          const prev = observedObstacles.get(entry.target);
+          observedObstacles.set(entry.target, sizeKey);
+          // Skip the spec-mandated initial callback emitted immediately after `observe(el)`.
+          if (prev !== undefined && prev !== sizeKey) {
+            resized = true;
+          }
+        }
+        if (resized) {
+          scheduleDockPositionSync();
+        }
+      });
+    }
+    const nextMap = new Map<Element, string | undefined>();
+    for (const el of nextObstacles) {
+      nextMap.set(el, observedObstacles.get(el));
+    }
+    for (const prev of observedObstacles.keys()) {
+      if (!nextMap.has(prev)) {
+        obstacleResizeObserver.unobserve(prev);
+      }
+    }
+    for (const el of nextMap.keys()) {
+      if (!observedObstacles.has(el)) {
+        obstacleResizeObserver.observe(el);
+      }
+    }
+    observedObstacles = nextMap;
+  };
+
+  const applyDockPlacement = (placement: DockPlacement): DockPlacement => {
+    const nextRight = `${placement.right}px`;
+    const nextBottom = `${placement.bottom}px`;
+    if (dock.style.right !== nextRight) {
+      dock.style.right = nextRight;
+    }
+    if (dock.style.bottom !== nextBottom) {
+      dock.style.bottom = nextBottom;
+    }
+    syncObservedObstacles(placement.obstacles);
+    return placement;
+  };
+
+  const syncDockPosition = (): DockPlacement =>
+    applyDockPlacement(computeDockPlacement(doc, dock, obstacleCtx));
+
+  const runDockSync = (): void => {
+    if (disposed || dock.hidden) {
+      return;
+    }
+    const placement = syncDockPosition();
+    if (popoverAnchor === 'dock') {
+      positionPopover('dock', placement);
+    }
+  };
+
+  const rafOwner = typeof view.requestAnimationFrame === 'function' ? view : globalThis;
+
+  const scheduleDockPositionSync = (): void => {
+    if (disposed || dock.hidden || dockPosRafId !== undefined) {
+      return;
+    }
+    if (typeof rafOwner.requestAnimationFrame === 'function') {
+      let ranSync = false;
+      const id = rafOwner.requestAnimationFrame(() => {
+        ranSync = true;
+        dockPosRafId = undefined;
+        runDockSync();
+      });
+      if (!ranSync) {
+        dockPosRafId = id;
+      }
+    } else {
+      runDockSync();
+    }
+  };
+
+  const scheduleHydrationSettle = (): void => {
+    if (settleScheduled || disposed) {
+      return;
+    }
+    settleScheduled = true;
+    for (const delayMs of [500, 1500]) {
+      settleTimerIds.push(setTimeout(scheduleDockPositionSync, delayMs));
+    }
   };
 
   // 2. Compact floating lower-right dock (same anchor anatomy as the top bar).
@@ -199,8 +309,8 @@ export function mountScopeFilterInstrument(
   dock.setAttribute(OWN_ATTR, `${tagPrefix}-dock`);
   dock.hidden = !isFloatingOnly || Boolean(doc.fullscreenElement);
   applySchemeAttr(dock, initialIsDark);
-  if (initialDockBottomPx !== undefined) {
-    dock.style.bottom = `${initialDockBottomPx}px`;
+  if (initialPlacement) {
+    applyDockPlacement(initialPlacement);
   }
 
   const dockTrigger = createPopoverTrigger('dock', {
@@ -366,8 +476,7 @@ export function mountScopeFilterInstrument(
   applySchemeAttr(popover, initialIsDark);
   doc.body.append(popover);
 
-  const syncHostScheme = (): void => {
-    const isDark = detectConfirmedHostColorScheme(doc) === 'dark';
+  const applyHostScheme = (isDark: boolean): void => {
     applySchemeAttr(bar?.root, isDark);
     applySchemeAttr(dock, isDark);
     applySchemeAttr(popover, isDark);
@@ -470,31 +579,49 @@ export function mountScopeFilterInstrument(
     return null;
   };
 
-  const positionPopover = (anchor: 'bar' | 'dock', knownDockBottomPx?: number): void => {
+  const positionPopover = (anchor: 'bar' | 'dock', knownPlacement?: DockPlacement): void => {
     const vw = view.innerWidth || 1280;
     const vh = view.innerHeight || 720;
+    const popWidth = Math.min(304, vw - 32);
+    const maxRight = Math.max(16, vw - popWidth - 16);
+
+    // For `'dock'`, reuse `knownPlacement` directly to avoid a forced reflow after writing `dock.style`.
+    if (anchor === 'dock' && knownPlacement) {
+      const bottomPx = clampNumber(
+        Math.round(knownPlacement.bottom + knownPlacement.dockHeight + 10),
+        16,
+        vh - 16,
+      );
+      popover.style.right = `${clampNumber(knownPlacement.right, 16, maxRight)}px`;
+      setAttrIfChanged(popover, 'data-placement', 'up');
+      popover.style.top = 'auto';
+      popover.style.bottom = `${bottomPx}px`;
+      popover.style.maxHeight = `${Math.max(120, vh - bottomPx - 16)}px`;
+      return;
+    }
+
     const trigger = anchor === 'bar' && bar ? bar.modeBtn : dockTrigger;
     const rect = trigger.getBoundingClientRect();
     const hasRect = rect.width > 0 && rect.height > 0;
-    const rightPx = hasRect ? clampNumber(Math.round(vw - rect.right), 16, vw - 16) : 20;
+    const rightPx = clampNumber(hasRect ? Math.round(vw - rect.right) : 20, 16, maxRight);
     popover.style.right = `${rightPx}px`;
 
     const spaceBelow = hasRect ? vh - rect.bottom : vh;
     const placeUp = anchor === 'dock' || (hasRect && spaceBelow < 360 && rect.top > spaceBelow);
     if (placeUp) {
       const gap = anchor === 'dock' ? 10 : 8;
-      const fallbackBottom =
-        (knownDockBottomPx ?? computeDockBottomPx(doc, config.dockObstacleSelector)) + 46;
-      const bottomPx = hasRect
-        ? clampNumber(Math.round(vh - rect.top + gap), 16, vh - 16)
-        : fallbackBottom;
+      const rawBottom = hasRect ? Math.round(vh - rect.top + gap) : 66;
+      const bottomPx = clampNumber(rawBottom, 16, vh - 16);
       setAttrIfChanged(popover, 'data-placement', 'up');
       popover.style.top = 'auto';
       popover.style.bottom = `${bottomPx}px`;
+      popover.style.maxHeight = `${Math.max(120, vh - bottomPx - 16)}px`;
     } else {
+      const topPx = hasRect ? clampNumber(Math.round(rect.bottom + 8), 16, vh - 16) : 64;
       setAttrIfChanged(popover, 'data-placement', 'down');
       popover.style.bottom = 'auto';
-      popover.style.top = `${hasRect ? clampNumber(Math.round(rect.bottom + 8), 16, vh - 16) : 64}px`;
+      popover.style.top = `${topPx}px`;
+      popover.style.maxHeight = `${Math.max(120, vh - topPx - 16)}px`;
     }
   };
 
@@ -531,10 +658,15 @@ export function mountScopeFilterInstrument(
     const isOpen = nextAnchor !== null;
 
     if (nextAnchor !== null) {
-      // Perform geometry reads BEFORE style/attribute writes to avoid forced synchronous reflow.
-      const dockBottomPx = nextAnchor === 'dock' ? syncDockBottom() : undefined;
-      positionPopover(nextAnchor, dockBottomPx);
-      syncHostScheme();
+      // Perform all DOM/style reads BEFORE style/attribute writes to avoid forced synchronous reflow.
+      const isDark = detectConfirmedHostColorScheme(doc) === 'dark';
+      const dockPlacement =
+        nextAnchor === 'dock' ? computeDockPlacement(doc, dock, obstacleCtx) : undefined;
+      if (dockPlacement) {
+        applyDockPlacement(dockPlacement);
+      }
+      positionPopover(nextAnchor, dockPlacement);
+      applyHostScheme(isDark);
       if (popoverDirty) {
         syncPopover();
       }
@@ -586,7 +718,8 @@ export function mountScopeFilterInstrument(
 
     if (nextDocked) {
       const fromRect = shouldAnimate ? (knownBarRect ?? bar.root.getBoundingClientRect()) : null;
-      syncDockBottom();
+      syncDockPosition();
+      scheduleHydrationSettle();
       setPopoverAnchor(null);
       dock.hidden = Boolean(doc.fullscreenElement);
       bar.root.classList.add('fs-rf-bar--docked');
@@ -639,6 +772,7 @@ export function mountScopeFilterInstrument(
 
     const fromRect = shouldAnimate ? dock.getBoundingClientRect() : null;
     setPopoverAnchor(null);
+    syncObservedObstacles([]);
     dock.hidden = true;
     bar.root.classList.remove('fs-rf-bar--docked');
 
@@ -718,13 +852,33 @@ export function mountScopeFilterInstrument(
     observer.observe(observedBar);
   }
 
+  // Keep the floating dock clear of late-hydrated chat FABs, resized viewports, and toggled drawers.
+  view.addEventListener('resize', scheduleDockPositionSync, { passive: true });
+  const listeningForLoad = doc.readyState !== 'complete';
+  if (listeningForLoad) {
+    view.addEventListener('load', scheduleDockPositionSync, { once: true });
+  }
+  const stopObstacleWatch =
+    config.dockObstacleSelector && config.watchObstacles
+      ? config.watchObstacles(
+          config.dockObstacleSelector,
+          scheduleDockPositionSync,
+          config.dockObstacleAttributes,
+        )
+      : undefined;
+  if (isFloatingOnly) {
+    scheduleHydrationSettle();
+  }
+
   // Hide the floating dock cleanly whenever a video enters fullscreen playback.
   const onFullscreenChange = (): void => {
     if (doc.fullscreenElement) {
       setPopoverAnchor(null);
+      syncObservedObstacles([]);
       dock.hidden = true;
     } else if (isDocked) {
       dock.hidden = false;
+      scheduleDockPositionSync();
     }
   };
   doc.addEventListener('fullscreenchange', onFullscreenChange);
@@ -823,6 +977,23 @@ export function mountScopeFilterInstrument(
   };
 
   const dispose = (): void => {
+    disposed = true;
+    if (dockPosRafId !== undefined) {
+      rafOwner.cancelAnimationFrame?.(dockPosRafId);
+      dockPosRafId = undefined;
+    }
+    for (const timerId of settleTimerIds) {
+      clearTimeout(timerId);
+    }
+    settleTimerIds.length = 0;
+    stopObstacleWatch?.();
+    obstacleResizeObserver?.disconnect();
+    obstacleResizeObserver = undefined;
+    observedObstacles.clear();
+    view.removeEventListener('resize', scheduleDockPositionSync);
+    if (listeningForLoad) {
+      view.removeEventListener('load', scheduleDockPositionSync);
+    }
     doc.removeEventListener('fullscreenchange', onFullscreenChange);
     observer?.disconnect();
     observer = undefined;

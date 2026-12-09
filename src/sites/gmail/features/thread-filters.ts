@@ -1,5 +1,6 @@
 import type { GmailPage } from '../feature';
 import { createThreadFiltersFeature } from '../../../features/shared/thread-filters';
+import { GMAIL_DOCK_OBSTACLE_SELECTOR } from '../selectors';
 
 /**
  * Hides inline Promotions/Social ad rows and keyword-matched email threads in
@@ -14,5 +15,7 @@ export default createThreadFiltersFeature<GmailPage>({
   keywordsTitle: 'Hide threads containing keywords',
   keywordsDescription:
     'Hide inbox threads whose sender, subject, or snippet matches any keyword (one per line).',
-  floatingDock: {},
+  floatingDock: {
+    dockObstacleSelector: GMAIL_DOCK_OBSTACLE_SELECTOR,
+  },
 });

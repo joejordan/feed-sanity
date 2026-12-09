@@ -10,6 +10,7 @@ import type { FilterFields } from '../../core/filter-engine';
 import type { OptionSpec } from '../../core/options';
 import type { ScopeHideReason } from './page-tally';
 import type { QuickToggleSpec } from './quick-toggles';
+import type { ScopeFilterObstacleEnv } from './scope-filter-bar';
 import { defineCapabilityFeature } from '../../capabilities';
 import { createLazyFields } from '../../core/filter-engine';
 import { watchOptionChange } from '../../core/options';
@@ -20,12 +21,14 @@ import { createScopeFilterHost } from './scope-filter-bar';
 
 export interface ThreadFilterablePage extends CapablePage {
   readonly doc?: Document;
-  readonly env?: Pick<DomEnvironment, 'onUrlChange'>;
+  readonly env?: Pick<DomEnvironment, 'onUrlChange'> & ScopeFilterObstacleEnv;
 }
 
 export interface ThreadFiltersDockConfig<P extends ThreadFilterablePage> {
   /** Optional bottom-right host obstacle selector (e.g. compose button or dock). */
   readonly dockObstacleSelector?: string;
+  /** Optional attribute names toggled in-place on `dockObstacleSelector` matches. */
+  readonly dockObstacleAttributes?: readonly string[];
   /** Optional route gate (return `false` on non-list routes). */
   readonly shouldShowOnRoute?: (page: P) => boolean;
   /** Default enabled state for `${prefix}_show_filter_dock` (default `true`). */
@@ -168,6 +171,7 @@ export function createThreadFiltersFeature<P extends ThreadFilterablePage>(
               doc: page.doc,
               scope,
               controller,
+              ...(page.env ? { env: page.env } : {}),
               config: {
                 mode: 'floating',
                 tagPrefix: `${config.prefix}-inbox`,
@@ -177,6 +181,9 @@ export function createThreadFiltersFeature<P extends ThreadFilterablePage>(
                 scopeTitle: 'Inbox',
                 ...(dockConfig.dockObstacleSelector
                   ? { dockObstacleSelector: dockConfig.dockObstacleSelector }
+                  : {}),
+                ...(dockConfig.dockObstacleAttributes
+                  ? { dockObstacleAttributes: dockConfig.dockObstacleAttributes }
                   : {}),
               },
               shouldMount: () => {

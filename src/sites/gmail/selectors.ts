@@ -67,3 +67,11 @@ export const GMAIL_CATEGORY_TABS: LocatorSpec = {
     },
   ],
 };
+
+/** Bottom-right floating Compose dialogs and Side Panel toggles that the inbox dock clears. */
+export const GMAIL_DOCK_OBSTACLE_SELECTOR = [
+  'div[role="dialog"][aria-label]',
+  '[aria-label="Side panel"]',
+  '[aria-label="Hide side panel"]',
+  '[aria-label="Show side panel"]',
+].join(', ');

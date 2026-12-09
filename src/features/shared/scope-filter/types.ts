@@ -43,8 +43,18 @@ interface ScopeFilterInstrumentBaseConfig {
   readonly scopeTitle: string;
   /** Primary scope display name for `matchPrimary` note (e.g. `'Feed Posts'`). */
   readonly primaryScopeLabel?: string;
-  /** Optional selector for a bottom-right host button/drawer that the floating dock should lift above. */
+  /** Optional selector for bottom-right host chrome (buttons, FABs, drawers, input bars) that the floating dock should clear. */
   readonly dockObstacleSelector?: string;
+  /** Optional attribute names toggled in-place on `dockObstacleSelector` matches (e.g. `['active']` for `ytd-miniplayer[active]`). */
+  readonly dockObstacleAttributes?: readonly string[];
+  /** Optional Shadow-piercing query for `dockObstacleSelector` (e.g. `env.queryAll`). */
+  readonly queryObstacles?: (selector: string) => readonly Element[];
+  /** Optional DOM watcher hook for `dockObstacleSelector` additions/removals/attribute toggles (reuses `PageWatcher`). */
+  readonly watchObstacles?: (
+    selector: string,
+    onChange: () => void,
+    attributes?: readonly string[],
+  ) => () => void;
 }
 
 export type ScopeFilterInstrumentConfig =

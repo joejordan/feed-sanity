@@ -1875,6 +1875,15 @@ describe('truthSocialSite adapter', () => {
       globalThis.IntersectionObserver = origObserver;
     });
 
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { value: 720, configurable: true });
+    cleanups.push(() => {
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+    });
+
     const msgTrigger = document.createElement('div');
     msgTrigger.className = 'messages-trigger';
     msgTrigger.getBoundingClientRect = () => new DOMRect(1100, 668, 160, 52);
@@ -1955,7 +1964,7 @@ describe('truthSocialSite adapter', () => {
     topBar.getBoundingClientRect = () => new DOMRect(200, -40, 620, 44);
     ioCallback!([makeIoEntry(topBar, false, new DOMRect(200, -40, 620, 44))]);
     expect(dock.hidden).toBe(false);
-    expect(dock.style.bottom).toBe('68px');
+    expect(dock.style.bottom).toBe('64px');
     expect(topBar.classList.contains('fs-rf-bar--docked')).toBe(true);
     expect(dockAnimate).toHaveBeenCalledTimes(1);
     expect(dockTrigger.textContent).toContain('Filtered');
