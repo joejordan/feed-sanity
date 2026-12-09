@@ -82,6 +82,8 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   readonly useCustomFilters?: boolean;
   /** Returns true when at least one built-in quick toggle or keyword list is active. */
   readonly hasBuiltInRules: () => boolean;
+  /** Optional route/context gate; when false, filtering and pre-paint conceal pause/teardown cleanly. */
+  readonly isActive?: () => boolean;
   /** Optional route-change stream (e.g. `page.env?.onUrlChange`) that auto-resumes when paused. */
   readonly onRouteChange?: (listener: () => void) => () => void;
   /** Optional callback fired synchronously whenever controller pause state changes via `setPaused`. */
@@ -143,8 +145,10 @@ export function filterItemSource<Item extends FilterableItem>(
 ): ItemFilterSource<Item> {
   return createLazyItemSource<Item>(log, (hub) => {
     const stops: Array<() => void> = [];
+    const allItems = new Map<HTMLElement, Item>();
     const syncItem = (item: Item): void => {
       const key = keyOf(item);
+      allItems.set(key, item);
       if (predicate(item)) {
         hub.upsert(key, item);
       } else {
@@ -164,18 +168,48 @@ export function filterItemSource<Item extends FilterableItem>(
       register(source.onUpdate(syncItem));
     }
     if (hub.isStarted()) {
-      register(source.onRemove((item) => hub.evict(keyOf(item))));
+      register(
+        source.onRemove((item) => {
+          const key = keyOf(item);
+          allItems.delete(key);
+          hub.evict(key);
+        }),
+      );
     }
     if (hub.isStarted() && source.onReset) {
       register(
         source.onReset(() => {
+          for (const key of allItems.keys()) {
+            if (!key.isConnected) {
+              allItems.delete(key);
+            }
+          }
           hub.pruneDisconnected();
+          // Phase 1: evict items whose route/context predicate turned false before resetting tallies.
+          for (const [key, item] of [...hub.items]) {
+            if (!hub.isStarted()) {
+              return;
+            }
+            if (!predicate(item)) {
+              hub.evict(key);
+            }
+          }
           hub.reset();
+          // Phase 2: promote already-connected items whose predicate turned true on the new route.
+          for (const [key, item] of [...allItems]) {
+            if (!hub.isStarted()) {
+              return;
+            }
+            if (!hub.items.has(key) && predicate(item)) {
+              hub.upsert(key, item);
+            }
+          }
         }),
       );
     }
 
     return () => {
+      allItems.clear();
       for (const stop of stops.splice(0)) {
         stop();
       }
@@ -198,7 +232,8 @@ function filtersUseContentSignals(filters: readonly Filter[]): boolean {
 }
 
 export interface ItemFilterController {
-  readonly sync: () => void;
+  /** Re-syncs active state and (unless `reevaluate === false`) re-evaluates tracked items. */
+  readonly sync: (reevaluate?: boolean) => void;
   /** Unified read-only cumulative ledger (reasons, O(1) buckets, aux channels, shield count, monotonic version). */
   readonly ledger: ScopeLedgerView;
   /** Subscribes to coalesced post-evaluation/aux/pause flush notifications. */
@@ -229,6 +264,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   itemNoun,
   useCustomFilters = true,
   hasBuiltInRules,
+  isActive,
   onRouteChange,
   onPauseChange,
   shieldScope,
@@ -511,7 +547,20 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         }
       };
 
+      const ensureStillActive = (): boolean => {
+        if (isActive && !isActive()) {
+          if (!initializing) {
+            sync(false);
+          }
+          return false;
+        }
+        return !subScope.disposed;
+      };
+
       const onAddItem = (item: Item): void => {
+        if (!ensureStillActive()) {
+          return;
+        }
         ephemeralElements.delete(item.element);
         tracked.set(item.element, item);
         evaluateOne(item, false);
@@ -519,6 +568,9 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       };
 
       const onUpdateItem = (item: Item): void => {
+        if (!ensureStillActive()) {
+          return;
+        }
         const prev = tracked.get(item.element);
         // Pre-reset nodes awaiting SPA unmount stay ephemeral across late in-flight updates
         // unless recycled in-place to a brand-new item ID.
@@ -545,6 +597,9 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       if (source.onReset) {
         subScope.add(
           source.onReset(() => {
+            if (!ensureStillActive()) {
+              return;
+            }
             // Route/page changed: drop off-screen IDs from the previous page immediately.
             // Any still-connected DOM nodes are re-recorded ephemerally (by element, not ID)
             // so SPA unmounts occurring a frame later never contaminate the new page's tally.
@@ -581,15 +636,16 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     }
   };
 
-  const sync = (): void => {
+  const sync = (reevaluate = true): void => {
     if (scope.disposed) {
       return;
     }
-    if (paused && !hasActiveRules()) {
+    const routeActive = isActive ? isActive() : true;
+    if (paused && (!hasActiveRules() || !routeActive)) {
       setPaused(false);
       return;
     }
-    const want = !paused && hasActiveRules();
+    const want = !paused && routeActive && hasActiveRules();
     if (want && !activeScope) {
       activeScope = scope.child();
       reevaluateActive = startFiltering(activeScope);
@@ -597,10 +653,12 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       activeScope.dispose();
       activeScope = undefined;
       reevaluateActive = undefined;
-    } else if (want) {
-      reevaluateActive?.();
-    } else {
-      flushNow();
+    } else if (reevaluate) {
+      if (want) {
+        reevaluateActive?.();
+      } else {
+        flushNow();
+      }
     }
   };
 

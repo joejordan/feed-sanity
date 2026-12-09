@@ -756,4 +756,108 @@ describe('Phase 1 shared filtering primitives', () => {
       env.dispose();
     }
   });
+
+  it('re-evaluates route predicates on reset in filterItemSource and gates conceal/activeScope via isActive', () => {
+    let onTargetRoute = false;
+    const itemA = document.createElement('div');
+    const itemB = document.createElement('div');
+    document.body.append(itemA, itemB);
+
+    const addListeners = new Set<
+      (item: { element: HTMLElement; id: string; isReply: boolean }) => void
+    >();
+    const removeListeners = new Set<
+      (item: { element: HTMLElement; id: string; isReply: boolean }) => void
+    >();
+    const resetListeners = new Set<() => void>();
+    const items = [
+      { element: itemA, id: 'a', isReply: true },
+      { element: itemB, id: 'b', isReply: false },
+    ];
+    const baseSource = {
+      onAdd(fn: (item: { element: HTMLElement; id: string; isReply: boolean }) => void) {
+        addListeners.add(fn);
+        for (const item of items) {
+          fn(item);
+        }
+        return () => addListeners.delete(fn);
+      },
+      onRemove(fn: (item: { element: HTMLElement; id: string; isReply: boolean }) => void) {
+        removeListeners.add(fn);
+        return () => removeListeners.delete(fn);
+      },
+      onReset(fn: () => void) {
+        resetListeners.add(fn);
+        return () => resetListeners.delete(fn);
+      },
+    };
+
+    const filtered = filterItemSource(baseSource, (item) => onTargetRoute && item.isReply);
+    const events: string[] = [];
+    const stopAdd = filtered.onAdd((item) => events.push(`add:${item.id}`));
+    const stopRemove = filtered.onRemove((item) => events.push(`remove:${item.id}`));
+    const stopReset = filtered.onReset!(() => events.push('reset'));
+
+    expect(events).toEqual([]);
+
+    // Flipping route predicate true and emitting reset promotes connected matching items AFTER reset.
+    onTargetRoute = true;
+    for (const fn of resetListeners) {
+      fn();
+    }
+    expect(events).toEqual(['reset', 'add:a']);
+
+    // Flipping route predicate false and emitting reset evicts items BEFORE reset.
+    events.length = 0;
+    onTargetRoute = false;
+    for (const fn of resetListeners) {
+      fn();
+    }
+    expect(events).toEqual(['remove:a', 'reset']);
+
+    stopAdd();
+    stopRemove();
+    stopReset();
+
+    // Verify `isActive` tears down `conceal` and hidden state cleanly when false.
+    const scope = new Scope();
+    const store = inMemoryStore();
+    const data = new SavedData(store, 'test');
+    let routeActive = false;
+    const controller = createItemFilterController({
+      source: baseSource,
+      data,
+      scope,
+      badge: () => undefined,
+      itemNoun: 'item',
+      useCustomFilters: false,
+      hasBuiltInRules: () => true,
+      isActive: () => routeActive,
+      shouldBuiltInHide: (item) => (item.isReply ? 'keyword' : null),
+      conceal: {
+        doc: document,
+        activeAttr: 'data-test-filtering',
+        checkedAttr: 'data-test-checked',
+        styleId: 'test_is_active_conceal',
+        itemSelector: 'div',
+      },
+    });
+
+    controller.sync();
+    expect(document.documentElement.hasAttribute('data-test-filtering')).toBe(false);
+    expect(itemA.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    routeActive = true;
+    controller.sync();
+    expect(document.documentElement.hasAttribute('data-test-filtering')).toBe(true);
+    expect(itemA.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    routeActive = false;
+    controller.sync();
+    expect(document.documentElement.hasAttribute('data-test-filtering')).toBe(false);
+    expect(itemA.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    scope.dispose();
+    data.dispose();
+  });
 });

@@ -787,4 +787,112 @@ describe('post_filters', () => {
       expect(filtered(permalinkPost)).toBeNull();
     });
   });
+
+  describe('floating filter dock', () => {
+    const dockEl = (): HTMLElement | null =>
+      document.querySelector<HTMLElement>('[data-feed-sanity="fb-feed-dock"]');
+    const popoverEl = (): HTMLElement | null =>
+      document.querySelector<HTMLElement>('#fs-fb-feed-popover');
+
+    it('shows hidden breakdown, pauses and resumes posts and right-rail ads, applies popover edits, and cleans up on disable', async () => {
+      const rail = document.createElement('div');
+      rail.dataset.pagelet = 'RightRail';
+      const adCard = document.createElement('div');
+      adCard.id = 'ad';
+      const inner = document.createElement('span');
+      inner.textContent = 'Sponsored ad';
+      adCard.append(inner);
+      const birthdays = document.createElement('div');
+      const bInner = document.createElement('span');
+      bInner.textContent = 'Birthdays';
+      birthdays.append(bInner);
+      rail.append(adCard, birthdays);
+      document.body.append(rail);
+      const bridge = testBridge({
+        'right-rail-sponsored': (element) => ({ sponsored: element.id === 'ad' }),
+      });
+
+      await start(
+        {
+          hide_suggested_posts: true,
+          hide_sponsored_posts: true,
+          [FB_POST_SHIELD_KEYS.mediaMode]: 'media-only',
+        },
+        bridge,
+      );
+
+      const suggested = posts.add(
+        makePost(`${postHeader('Some Page', 'Follow')}<p>clickbait</p>`),
+        'dock-sug-1',
+      );
+      const photoOnly = posts.add(
+        makePost(`${postHeader('Alice')}<img src="https://scontent.fbcdn.net/photo.jpg" alt="" />`),
+        'dock-photo-1',
+      );
+      expect(filtered(suggested)).toBe('hidden');
+      expect(filtered(photoOnly)).toBe('hidden');
+      await vi.waitFor(() => expect(adCard.getAttribute(HIDDEN_ATTR)).toBe('none'));
+
+      // Floating dock mounts and reflects the unified ledger count & popover breakdown.
+      await vi.waitFor(() => expect(dockEl()).not.toBeNull());
+      const dock = dockEl()!;
+      expect(dock.querySelector(`[${OWN_ATTR}="fb-feed-dock-badge"]`)?.textContent).toBe('2');
+
+      const trigger = dock.querySelector<HTMLButtonElement>(
+        `[${OWN_ATTR}="fb-feed-dock-trigger"]`,
+      )!;
+      trigger.click();
+      const popover = popoverEl()!;
+      expect(popover.hidden).toBe(false);
+      expect(popover.textContent).toContain('Filtered 2 posts');
+      expect(popover.textContent).toContain('1 suggested');
+      expect(popover.textContent).toContain('1 media');
+
+      // Clicking "Show all" pauses feed filtering, reveals hidden posts & right-rail ads, and removes FEED_FILTERING.
+      const revealBtn = popover.querySelector<HTMLButtonElement>(
+        `[${OWN_ATTR}="fb-feed-pop-reveal"]`,
+      )!;
+      expect(revealBtn.textContent).toBe('Show all');
+      revealBtn.click();
+      expect(filtered(suggested)).toBeNull();
+      expect(filtered(photoOnly)).toBeNull();
+      expect(adCard.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(document.documentElement.hasAttribute(FEED_FILTERING)).toBe(false);
+      expect(revealBtn.textContent).toBe('Resume');
+      expect(dock.textContent).toContain('Paused');
+
+      // Clicking "Resume" restores filtering for posts and right-rail ads.
+      revealBtn.click();
+      expect(filtered(suggested)).toBe('hidden');
+      expect(filtered(photoOnly)).toBe('hidden');
+      expect(document.documentElement.hasAttribute(FEED_FILTERING)).toBe(true);
+      await vi.waitFor(() => expect(adCard.getAttribute(HIDDEN_ATTR)).toBe('none'));
+      expect(revealBtn.textContent).toBe('Show all');
+
+      // Applying a preset in the popover while paused auto-resumes and updates options.
+      revealBtn.click();
+      expect(filtered(suggested)).toBeNull();
+      const textFirstRadio = [
+        ...popover.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+      ].find((btn) => btn.textContent === 'Text-First')!;
+      textFirstRadio.click();
+      await vi.waitFor(() => {
+        expect(options.get(FB_POST_SHIELD_KEYS.mediaMode)).toBe('all');
+        expect(filtered(suggested)).toBe('hidden');
+      });
+
+      // Disabling fb_show_filter_dock while paused auto-resumes and unmounts the dock.
+      revealBtn.click();
+      expect(filtered(suggested)).toBeNull();
+      await options.set('fb_show_filter_dock', false);
+      expect(dockEl()).toBeNull();
+      expect(filtered(suggested)).toBe('hidden');
+
+      // Re-enabling mounts again; disabling post_filters unmounts cleanly.
+      await options.set('fb_show_filter_dock', true);
+      await vi.waitFor(() => expect(dockEl()).not.toBeNull());
+      await options.set('post_filters', false);
+      expect(dockEl()).toBeNull();
+    });
+  });
 });

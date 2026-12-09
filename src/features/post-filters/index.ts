@@ -1,26 +1,33 @@
 // Post filters on Facebook: the built-in switches (keywords, suggested posts,
-// ads) and the user's saved filters, run on every post as it is found, as
-// Facebook refills it, and again whenever an option or a filter changes.
+// ads), Content Shields, and the user's saved filters, backed by the unified
+// `ScopeLedger` and lower-right floating `ScopeFilterInstrument` dock.
 
+import type { ContentHideReason, ContentShieldTracker } from '../../core/content-signals';
 import type { FeatureContext } from '../../core/feature';
 import type { FilterOutcome } from '../../core/filter-engine';
 import type { Filter } from '../../core/filter-types';
-import type { HiddenCategory, NerdStatsRecorder } from '../../core/nerd-stats';
+import type { NerdStatsRecorder } from '../../core/nerd-stats';
 import type { Scope } from '../../core/scope';
 import type { FacebookPage } from '../../facebook/feature';
 import type { PostFields } from '../../facebook/post-fields';
 import type { Post } from '../../facebook/posts';
-import type { ShieldScopeTally } from '../shared/content-shields';
+import type { ScopeHideReason } from '../shared/page-tally';
+import type { ScopeFilterHost } from '../shared/scope-filter-bar';
 import type { FilterStatusController } from './filter-status';
 import type { FilterSettings, PostFilterOptions } from './settings';
 import { BridgeError } from '../../core/bridge';
-import { evaluateContentShields, hasActiveContentShields } from '../../core/content-signals';
+import {
+  evaluateContentShields,
+  getContentShieldTracker,
+  hasActiveContentShields,
+} from '../../core/content-signals';
 import { addStyle } from '../../core/dom';
 import { runFilters } from '../../core/filter-engine';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
 import { onUrlChange } from '../../core/navigation';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
+import { watchOptionChange } from '../../core/options';
 import { hideElement } from '../../core/surface';
 import { defineFeature } from '../../facebook/feature';
 import { pageContext } from '../../facebook/page';
@@ -28,12 +35,23 @@ import { readPostFields, SPONSORED } from '../../facebook/post-fields';
 import { hasPostText } from '../../facebook/post-text';
 import { isValidPostId, savedReadHistory, setPostsRead } from '../../facebook/read-history';
 import { FEED_FILTERING, POST_CHECKED } from '../../facebook/selectors';
-import { createShieldScopeTally } from '../shared/content-shields';
-import { PageFilterTally } from '../shared/page-tally';
+import {
+  createShieldPatchHandler,
+  isContentShieldReason,
+  listContentShieldOptionKeys,
+  watchContentShieldOptions,
+  writeContentShieldState,
+} from '../shared/content-shields';
+import { ScopeLedger } from '../shared/page-tally';
+import { createScopeFilterHost } from '../shared/scope-filter-bar';
 import { applyStyling, replaceText } from './apply';
 import { BUILT_IN_IDS, builtInFilters, testsPart } from './built-ins';
 import { postConditions } from './conditions';
-import { readFacebookContentSignals, shieldNoteLabel } from './content-shields';
+import {
+  FB_POST_SHIELD_KEYS,
+  readFacebookContentSignals,
+  shieldNoteLabel,
+} from './content-shields';
 import { createFilterStatus } from './filter-status';
 import { FILTERED_ATTR, FILTERED_HIDDEN, FILTERED_SHOWN, isPagePost } from './markers';
 import { FilterNote } from './notes';
@@ -67,8 +85,7 @@ interface PostState {
   label: string;
   /** True or false once the user has clicked the note. Until then the page post starts revealed. */
   revealed: boolean | null;
-  hidden: boolean;
-  shieldHidden: boolean;
+  hideReason: ScopeHideReason | null;
   ad: AdAnswer;
   /** The read state last recorded for the post's ID, so the same write is not repeated. */
   read: 'read' | 'unread' | undefined;
@@ -79,31 +96,105 @@ const isTransient = (error: unknown): boolean =>
   error instanceof BridgeError &&
   (error.failure === 'timeout' || error.failure === 'detached' || error.failure === 'cancelled');
 
+interface MutableDockToggle {
+  readonly id: string;
+  readonly label: string;
+  checked: boolean;
+  readonly onToggle: () => void;
+}
+
 /** Filtering while it has something to do. Disposing its context's scope undoes all of it. */
 class Filtering {
   readonly #ctx: Context;
-  readonly #tally: PageFilterTally;
-  readonly #shieldTally: ShieldScopeTally;
+  readonly #ledger: ScopeLedger;
+  readonly #shieldTracker: ContentShieldTracker;
   readonly #stats: NerdStatsRecorder;
   readonly #status: FilterStatusController;
+  readonly #dockHost: ScopeFilterHost;
   readonly #states = new Map<HTMLElement, PostState>();
   readonly #remembered = new Map<string, RememberedPostState>();
+  readonly #dockToggles: readonly [MutableDockToggle, MutableDockToggle];
   #settings: FilterSettings;
   #filters: readonly Filter[];
   #askAds: boolean;
   #batching = false;
   #navigated = false;
+  #paused = false;
   #rail: Scope | undefined;
 
   constructor(ctx: Context, settings: FilterSettings, filters: readonly Filter[]) {
     this.#ctx = ctx;
-    this.#tally = new PageFilterTally(getFilterHitTracker(ctx.data));
-    this.#shieldTally = createShieldScopeTally(ctx.data, ctx.scope, 'posts');
+    this.#ledger = new ScopeLedger(getFilterHitTracker(ctx.data), {
+      isShieldReason: (reason) => isContentShieldReason(reason, false),
+    });
+    this.#shieldTracker = getContentShieldTracker(ctx.data);
     this.#stats = getNerdStatsRecorder(ctx.data);
     this.#status = createFilterStatus(ctx.scope, ctx.page, ctx.log);
     this.#settings = settings;
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
+    this.#dockToggles = [
+      {
+        id: 'suggested',
+        label: 'Hide suggested posts',
+        checked: settings.suggested,
+        onToggle: () => {
+          this.#paused = false;
+          void ctx.options.set('hide_suggested_posts', !this.#settings.suggested);
+        },
+      },
+      {
+        id: 'sponsored',
+        label: 'Hide ads',
+        checked: settings.sponsored,
+        onToggle: () => {
+          this.#paused = false;
+          void ctx.options.set('hide_sponsored_posts', !this.#settings.sponsored);
+        },
+      },
+    ];
+    this.#dockHost = createScopeFilterHost({
+      doc: document,
+      scope: ctx.scope,
+      controller: {
+        ledger: this.#ledger,
+        hasActiveRules: () => true,
+        isPaused: () => this.#paused,
+        setPaused: (next) => this.#setPaused(next),
+        togglePaused: () => this.#setPaused(!this.#paused),
+      },
+      config: {
+        mode: 'floating',
+        tagPrefix: 'fb-feed',
+        popoverId: 'fs-fb-feed-popover',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        scopeTitle: 'Feed',
+      },
+      handlers: {
+        patchShields: createShieldPatchHandler(
+          {
+            getState: () => this.#settings.shields,
+            writeOwnState: (next) => {
+              this.#paused = false;
+              return writeContentShieldState(ctx.options, FB_POST_SHIELD_KEYS, next);
+            },
+          },
+          () => this.#paused,
+          () => this.#setPaused(false),
+        ),
+      },
+      shouldMount: () => this.#settings.showDock && (this.#paused || this.#ledger.totalCount > 0),
+      canSchedule: () => this.#settings.showDock,
+      getExtraState: () => {
+        this.#dockToggles[0].checked = this.#settings.suggested;
+        this.#dockToggles[1].checked = this.#settings.sponsored;
+        return {
+          shields: this.#settings.shields,
+          extraToggles: this.#dockToggles,
+        };
+      },
+    });
   }
 
   start(): void {
@@ -115,6 +206,9 @@ class Filtering {
     this.#syncFlash();
     scope.add(
       onUrlChange(() => {
+        if (this.#paused) {
+          this.#setPaused(false);
+        }
         this.#syncFlash();
         if (this.#states.size === 0) {
           this.#reset();
@@ -128,7 +222,8 @@ class Filtering {
     page.posts.onAdd((post) => this.#see(post));
     page.posts.onUpdate((post) => this.#see(post));
     page.posts.onUntrack((post) => this.#forget(post));
-    this.#shieldTally.flush();
+    this.#publishCounts();
+    this.#dockHost.flush();
   }
 
   /** Takes new options or filters, and filters every post again. */
@@ -136,11 +231,48 @@ class Filtering {
     this.#settings = settings;
     this.#filters = filters;
     this.#askAds = testsPart(filters, 'sponsored');
+    if (!settings.showDock && this.#paused) {
+      this.#paused = false;
+    }
+    this.#reapplyAll();
+  }
+
+  /** Toggles floating dock visibility without re-evaluating mounted posts unless unpausing. */
+  setShowDock(showDock: boolean): void {
+    if (this.#settings.showDock === showDock) {
+      return;
+    }
+    this.#settings = { ...this.#settings, showDock };
+    if (!showDock && this.#paused) {
+      this.#setPaused(false);
+      return;
+    }
+    this.#dockHost.flush();
+  }
+
+  #setPaused(nextPaused: boolean): void {
+    if (this.#ctx.scope.disposed || nextPaused === this.#paused) {
+      return;
+    }
+    this.#paused = nextPaused;
+    this.#reapplyAll();
+  }
+
+  #reapplyAll(): void {
     this.#status.clear();
-    this.#tally.clear();
-    this.#shieldTally.clear();
+    this.#ledger.clearItems();
     this.#syncRail();
     this.#syncFlash();
+    if (this.#paused) {
+      for (const state of this.#states.values()) {
+        this.#undo(state);
+        state.hideReason = null;
+        this.#markChecked(state);
+      }
+      this.#publishCounts();
+      this.#dockHost.flush();
+      return;
+    }
     this.#batching = true;
     try {
       for (const state of this.#states.values()) {
@@ -149,8 +281,16 @@ class Filtering {
     } finally {
       this.#batching = false;
     }
-    this.#ctx.badge(this.#tally.count);
-    this.#shieldTally.flush();
+    this.#publishCounts();
+    this.#dockHost.flush();
+  }
+
+  #publishCounts(): void {
+    if (this.#ctx.scope.disposed) {
+      return;
+    }
+    this.#ctx.badge(this.#paused ? 0 : this.#ledger.totalCount);
+    this.#shieldTracker.setScopeCount('posts', this.#paused ? 0 : this.#ledger.shieldCount);
   }
 
   #see(post: Post): void {
@@ -168,8 +308,7 @@ class Filtering {
         note: null,
         label: '',
         revealed: null,
-        hidden: false,
-        shieldHidden: false,
+        hideReason: null,
         ad: 'unknown',
         read: undefined,
       };
@@ -177,6 +316,10 @@ class Filtering {
     }
     if (post.id !== null && (isNew || prevId !== post.id)) {
       this.#syncRemembered(state);
+    }
+    if (this.#paused) {
+      this.#markChecked(state);
+      return;
     }
     this.#filter(state);
   }
@@ -228,9 +371,8 @@ class Filtering {
     const { locate } = this.#ctx.page;
     if (!filtersPageType(this.#settings, state.pageType)) {
       this.#undo(state);
-      this.#tally.setMatches(post.element, post.id, []);
-      this.#setShieldHidden(state, false);
-      this.#setHidden(state, false);
+      this.#ledger.setMatches(post.element, post.id, []);
+      this.#setHideReason(state, null);
       this.#markChecked(state);
       return;
     }
@@ -259,19 +401,18 @@ class Filtering {
       onFilterMatch: (filter) => matched.push(filter),
       report: (message, error) => this.#ctx.log.debug(message, error),
     });
-    let hiddenByShield = false;
+    let shieldReason: ContentHideReason | null = null;
     if (
       outcome.hiding === null &&
       !outcome.kept &&
       !pagePost &&
       hasActiveContentShields(this.#settings.shields)
     ) {
-      const shieldReason = evaluateContentShields(
+      shieldReason = evaluateContentShields(
         readFacebookContentSignals(post.content, locate, fields),
         this.#settings.shields,
       );
       if (shieldReason !== null) {
-        hiddenByShield = true;
         outcome = {
           ...outcome,
           hiding: {
@@ -282,14 +423,16 @@ class Filtering {
         };
       }
     }
-    this.#setShieldHidden(state, hiddenByShield);
-    this.#tally.setMatches(post.element, post.id, matched);
+    this.#ledger.setMatches(post.element, post.id, matched);
+    let hideReason: ScopeHideReason | null = null;
     if (outcome.hiding === null) {
       this.#stats.recordSeen(post.element, post.id);
     } else {
-      this.#stats.recordHidden(post.element, this.#classifyHidden(matched, fields), post.id);
+      const category = this.#classifyStatsCategory(matched, fields);
+      hideReason = this.#classifyHideReason(matched, category, shieldReason);
+      this.#stats.recordHidden(post.element, category, post.id);
     }
-    const silentlyHidden = this.#apply(state, outcome, fields, pagePost);
+    const silentlyHidden = this.#apply(state, outcome, fields, pagePost, hideReason);
     if (!bulk) {
       if (silentlyHidden) {
         this.#status.recordSilentHide(post);
@@ -302,7 +445,24 @@ class Filtering {
     }
   }
 
-  #classifyHidden(matched: readonly Filter[], fields: PostFields): HiddenCategory {
+  #classifyHideReason(
+    matched: readonly Filter[],
+    category: 'ad' | 'suggested' | 'custom',
+    shieldReason: ContentHideReason | null,
+  ): ScopeHideReason {
+    if (shieldReason !== null) {
+      return shieldReason;
+    }
+    if (category !== 'custom') {
+      return category;
+    }
+    return matched.some((filter) => filter.id === BUILT_IN_IDS.keywords) ? 'keyword' : 'custom';
+  }
+
+  #classifyStatsCategory(
+    matched: readonly Filter[],
+    fields: PostFields,
+  ): 'ad' | 'suggested' | 'custom' {
     if (
       fields.get('sponsored') !== null ||
       matched.some((filter) => filter.id === BUILT_IN_IDS.sponsored)
@@ -318,7 +478,13 @@ class Filtering {
     return 'custom';
   }
 
-  #apply(state: PostState, outcome: FilterOutcome, fields: PostFields, pagePost: boolean): boolean {
+  #apply(
+    state: PostState,
+    outcome: FilterOutcome,
+    fields: PostFields,
+    pagePost: boolean,
+    hideReason: ScopeHideReason | null,
+  ): boolean {
     const { element } = state.post;
     const { locate } = this.#ctx.page;
     state.effects?.dispose();
@@ -345,7 +511,7 @@ class Filtering {
     }
     applyStyling(effects, state.post, outcome, locate);
     replaceText(fields, outcome.replacements, locate);
-    this.#setHidden(state, hiding !== null);
+    this.#setHideReason(state, hideReason);
     this.#record(state, outcome.read);
     return silentlyHidden;
   }
@@ -402,7 +568,9 @@ class Filtering {
           if (sponsored === true) {
             state.ad = 'yes';
             this.#remember(state);
-            this.#filter(state, bulk);
+            if (!this.#paused) {
+              this.#filter(state, bulk);
+            }
           } else {
             state.ad = 'no';
             this.#remember(state);
@@ -424,7 +592,7 @@ class Filtering {
 
   #finishAdCheck(state: PostState, bulk: boolean): void {
     this.#markChecked(state);
-    if (!bulk && (!state.hidden || state.note !== null)) {
+    if (!bulk && !this.#paused && (state.hideReason === null || state.note !== null)) {
       this.#status.recordVisible(state.post);
     }
   }
@@ -433,19 +601,12 @@ class Filtering {
     state.post.element.setAttribute(POST_CHECKED, '');
   }
 
-  #setShieldHidden(state: PostState, hidden: boolean): void {
-    state.shieldHidden = hidden;
-    this.#shieldTally.set(state.post.element, state.post.id, hidden);
+  #setHideReason(state: PostState, reason: ScopeHideReason | null): void {
+    state.hideReason = reason;
+    this.#ledger.setItem(state.post.element, state.post.id, reason);
     if (!this.#batching) {
-      this.#shieldTally.flush();
-    }
-  }
-
-  #setHidden(state: PostState, hidden: boolean): void {
-    state.hidden = hidden;
-    this.#tally.setHidden(state.post.element, state.post.id, hidden);
-    if (!this.#batching) {
-      this.#ctx.badge(this.#tally.count);
+      this.#publishCounts();
+      this.#dockHost.scheduleIfChanged();
     }
   }
 
@@ -464,45 +625,41 @@ class Filtering {
     this.#status.forget(post.element);
     this.#remember(state);
     this.#undo(state);
-    state.hidden = false;
-    state.shieldHidden = false;
+    state.hideReason = null;
     state.post.element.removeAttribute(POST_CHECKED);
     this.#states.delete(post.element);
-    this.#shieldTally.unmount(post.element);
-    this.#tally.unmount(post.element);
+    this.#ledger.unmount(post.element);
     if (this.#navigated && this.#states.size === 0) {
       this.#reset();
       return;
     }
-    this.#ctx.badge(this.#tally.count);
-    this.#shieldTally.flush();
+    this.#publishCounts();
+    this.#dockHost.scheduleIfChanged();
   }
 
   /** Numbering started again after an in-page move: every post from before has gone. */
   #reset(): void {
     this.#navigated = false;
-    this.#tally.clear();
-    this.#shieldTally.clear();
+    this.#ledger.clearItems();
     if (this.#states.size === 0) {
       this.#remembered.clear();
       this.#status.reset();
-    } else {
+    } else if (!this.#paused) {
       for (const state of this.#states.values()) {
-        if (state.hidden) {
+        if (state.hideReason !== null) {
           // Track still-mounted pre-reset posts ephemerally by element so pending unmounts drop cleanly.
-          this.#tally.setHidden(state.post.element, null, true);
-        }
-        if (state.shieldHidden) {
-          this.#shieldTally.set(state.post.element, null, true);
+          this.#ledger.setItem(state.post.element, null, state.hideReason);
         }
       }
     }
-    this.#ctx.badge(this.#tally.count);
-    this.#shieldTally.flush();
+    this.#publishCounts();
+    this.#dockHost.flush();
   }
 
   #undoAll(): void {
     this.#navigated = false;
+    this.#paused = false;
+    this.#dockHost.remove();
     this.#status.reset();
     for (const state of this.#states.values()) {
       this.#undo(state);
@@ -510,14 +667,16 @@ class Filtering {
     }
     this.#states.clear();
     this.#remembered.clear();
-    this.#tally.clear();
+    this.#ledger.clearAll();
+    this.#shieldTracker.clearScope('posts');
     document.documentElement.removeAttribute(FEED_FILTERING);
   }
 
-  /** Hides the right rail's ads while ad hiding is on. */
+  /** Hides the right rail's ads while ad hiding is on and unpaused. */
   #syncRail(): void {
     const { scope, page } = this.#ctx;
-    if (this.#settings.sponsored && !this.#rail) {
+    const wantRail = this.#settings.sponsored && !this.#paused;
+    if (wantRail && !this.#rail) {
       const rail = scope.child();
       this.#rail = rail;
       // Starts the bridge early, so the first feed ads are checked before they paint.
@@ -525,7 +684,7 @@ class Filtering {
       watchRightRailAds(page, rail, (unit) => {
         this.#stats.recordHidden(unit, 'ad');
       });
-    } else if (!this.#settings.sponsored && this.#rail) {
+    } else if (!wantRail && this.#rail) {
       this.#rail.dispose();
       this.#rail = undefined;
     }
@@ -536,7 +695,8 @@ class Filtering {
     const context = pageContext();
     document.documentElement.toggleAttribute(
       FEED_FILTERING,
-      this.#settings.preventFlash &&
+      !this.#paused &&
+        this.#settings.preventFlash &&
         !context.singlePost &&
         filtersPageType(this.#settings, context.type),
     );
@@ -550,10 +710,9 @@ export default defineFeature({
     const { options, data, scope } = ctx;
     const saved = savedFilters(data);
     let watching: { ctx: Context; filtering: Filtering } | undefined;
-    let ready = false;
 
     const sync = (): void => {
-      if (!ready || scope.disposed) {
+      if (scope.disposed) {
         return;
       }
       const settings = readSettings(options);
@@ -575,8 +734,25 @@ export default defineFeature({
       watching.filtering.start();
     };
 
+    const shieldKeySet = new Set<string>(listContentShieldOptionKeys(FB_POST_SHIELD_KEYS));
+    let ready = false;
+    scope.add(
+      watchContentShieldOptions(options, FB_POST_SHIELD_KEYS, {
+        onState: () => {
+          if (ready) {
+            sync();
+          }
+        },
+      }),
+    );
+    watchOptionChange(options, scope, 'fb_show_filter_dock', (val) => {
+      watching?.filtering.setShowDock(val === true);
+    });
     for (const key of Object.keys(POST_FILTER_OPTIONS) as (keyof PostFilterOptions)[]) {
-      options.watch(key, sync);
+      if (key === 'fb_show_filter_dock' || shieldKeySet.has(key)) {
+        continue;
+      }
+      watchOptionChange(options, scope, key, sync);
     }
     scope.add(saved.onChange(sync));
     ready = true;

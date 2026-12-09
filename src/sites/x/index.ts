@@ -13,6 +13,7 @@ import xDefaultFollowing from './features/default-following';
 import xDisplayNotice from './features/display-notice';
 import xFeedFilters from './features/feed-filters';
 import xHideClutter from './features/hide-clutter';
+import xReplyFilters from './features/reply-filters';
 import xVideoScrubber from './features/video-controls';
 import xVideoSpeed, { readSavedVideoSpeed, X_VIDEO_SPEED_KEY } from './features/video-speed';
 import { X_FILTER_SCHEMA } from './filter-schema';
@@ -25,6 +26,7 @@ export const xFeatures: readonly Feature<XPage>[] = [
   xDefaultFollowing,
   xDisplayNotice,
   xFeedFilters,
+  xReplyFilters,
   xHideClutter,
   xVideoScrubber,
   xVideoSpeed,

@@ -21,9 +21,11 @@ import type {
   LinkFilterMode,
   MediaFilterMode,
 } from '../../core/content-signals';
+import type { DomEnvironment } from '../../core/dom-env';
+import type { Options } from '../../core/options';
 import type { Scope } from '../../core/scope';
-import type { ModeChoice } from './content-shields';
-import type { ItemFilterController } from './item-filters';
+import type { ContentShieldScopeBinding, ModeChoice } from './content-shields';
+import type { FilterableItem, ItemFilterController, ItemFilterSource } from './item-filters';
 import type { ScopeHideReason, ScopeLedgerView } from './page-tally';
 import {
   CONTENT_SHIELD_PRESETS,
@@ -32,9 +34,10 @@ import {
   detectContentShieldPreset,
 } from '../../core/content-signals';
 import { addStyle } from '../../core/dom';
+import { watchOptionScope } from '../../core/options';
 import { OWN_ATTR } from '../../core/surface';
 import { detectConfirmedHostColorScheme } from '../../core/theming/host-scheme';
-import { EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from './content-shields';
+import { createShieldPatchHandler, EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from './content-shields';
 import { SCOPE_REASON_BUCKET_LABEL } from './page-tally';
 
 export type { ScopeHideReason } from './page-tally';
@@ -683,9 +686,18 @@ export interface ScopeFilterHostExtraState {
 export interface ScopeFilterHost {
   readonly flush: () => void;
   readonly scheduleFlush: () => void;
+  /** Queues a microtask flush only when ledger/pause/active state changed or the instrument detached. */
+  readonly scheduleIfChanged: () => void;
   readonly remove: () => void;
   readonly isConnected: () => boolean;
 }
+
+export type ScopeFilterHostController = Pick<
+  ItemFilterController,
+  'ledger' | 'hasActiveRules' | 'isPaused' | 'setPaused' | 'togglePaused'
+> & {
+  readonly onFlush?: ItemFilterController['onFlush'];
+};
 
 /**
  * Manages a `ScopeFilterInstrument`'s mount/reconnect, version-gated
@@ -696,7 +708,7 @@ export function createScopeFilterHost(opts: {
   readonly doc: Document;
   readonly scope: Scope;
   readonly config: ScopeFilterInstrumentConfig;
-  readonly controller: ItemFilterController;
+  readonly controller: ScopeFilterHostController;
   readonly handlers?: ScopeFilterInstrumentHandlers;
   readonly shouldMount: () => boolean;
   readonly canSchedule?: () => boolean;
@@ -773,26 +785,147 @@ export function createScopeFilterHost(opts: {
     });
   };
 
-  opts.scope.add(
-    opts.controller.onFlush(() => {
-      if (
-        opts.controller.ledger.version !== lastRenderedVersion ||
-        opts.controller.isPaused() !== lastRenderedPaused ||
-        opts.controller.hasActiveRules() !== lastRenderedActive ||
-        (opts.controller.ledger.totalCount > 0 && !isConnected())
-      ) {
-        scheduleFlush();
-      }
-    }),
-  );
+  const scheduleIfChanged = (): void => {
+    if (
+      opts.controller.ledger.version !== lastRenderedVersion ||
+      opts.controller.isPaused() !== lastRenderedPaused ||
+      opts.controller.hasActiveRules() !== lastRenderedActive ||
+      (opts.controller.ledger.totalCount > 0 && !isConnected())
+    ) {
+      scheduleFlush();
+    }
+  };
+
+  if (opts.controller.onFlush) {
+    opts.scope.add(opts.controller.onFlush(scheduleIfChanged));
+  }
   opts.scope.add(remove);
 
   return {
     flush,
     scheduleFlush,
+    scheduleIfChanged,
     remove,
     isConnected,
   };
+}
+
+/**
+ * Wires a route-scoped thread filter bar (`bar-and-dock`) with:
+ * - `showBarKey` option scoping via `watchOptionScope`
+ * - route-scoped item presence tracking (`env.whileOnRoute` + `source.onAdd`)
+ * - Content Shield popover patching & `matchPrimary` status reflection
+ * - clean SPA route transitions (skipping redundant work on non-thread -> non-thread navs)
+ */
+export function createRouteThreadBarHost<Item extends FilterableItem>(opts: {
+  readonly doc: Document;
+  readonly env: Pick<DomEnvironment, 'whileOnRoute'>;
+  readonly options: Pick<Options, 'get' | 'watch'>;
+  readonly scope: Scope;
+  readonly controller: ItemFilterController;
+  readonly source: Pick<ItemFilterSource<Item>, 'onAdd'>;
+  readonly shieldBinding: ContentShieldScopeBinding;
+  readonly showBarKey: string;
+  readonly isOnRoute: () => boolean;
+  /** Optional stable identity for the current thread (e.g. post/status ID) so same-thread hash/query/lightbox URL changes keep the bar mounted. */
+  readonly routeKey?: () => string;
+  readonly onRouteChange: (listener: () => void) => () => void;
+  readonly config: ScopeFilterInstrumentConfig;
+  readonly getExtraToggles?: () => readonly ScopeExtraToggleItem[];
+  /** When true, syncs the controller's route activation state (`controller.sync(false)`) on route changes. */
+  readonly syncRouteActive?: boolean;
+}): ScopeFilterHost {
+  const resolveRouteKey = (onRoute: boolean): string => {
+    if (!onRoute) {
+      return '';
+    }
+    return opts.routeKey ? opts.routeKey() : 'on';
+  };
+
+  let showFilterBar = opts.options.get(opts.showBarKey) === true;
+  let hadItemsOnRoute = false;
+  let wasOnRoute = opts.isOnRoute();
+  let lastRouteKey = resolveRouteKey(wasOnRoute);
+
+  const barHost = createScopeFilterHost({
+    doc: opts.doc,
+    scope: opts.scope,
+    controller: opts.controller,
+    config: opts.config,
+    handlers: {
+      patchShields: createShieldPatchHandler(opts.shieldBinding, opts.controller.isPaused, () =>
+        opts.controller.setPaused(false),
+      ),
+    },
+    shouldMount: () =>
+      showFilterBar &&
+      opts.isOnRoute() &&
+      (opts.controller.isPaused() ||
+        opts.controller.hasActiveRules() ||
+        opts.controller.ledger.totalCount > 0 ||
+        hadItemsOnRoute),
+    canSchedule: () => showFilterBar && opts.isOnRoute(),
+    getExtraState: () => ({
+      matchPrimary: opts.shieldBinding.isMatchingPrimary(),
+      shields: opts.shieldBinding.getState(),
+      ...(opts.getExtraToggles ? { extraToggles: opts.getExtraToggles() } : {}),
+    }),
+  });
+
+  // Register `onRouteChange` BEFORE `watchOptionScope` / `whileOnRoute` so route resets
+  // always run prior to `whileOnRoute` subscribing and replaying `source.onAdd`.
+  opts.scope.add(
+    opts.onRouteChange(() => {
+      const onRoute = opts.isOnRoute();
+      const nextKey = resolveRouteKey(onRoute);
+      if (!onRoute && !wasOnRoute) {
+        return;
+      }
+      if (onRoute && wasOnRoute && nextKey === lastRouteKey) {
+        // Same thread URL tweak (e.g. `#hash`, `?sort=`, or `/photo/1` lightbox): keep `hadItemsOnRoute` and bar intact.
+        if (showFilterBar && !barHost.isConnected()) {
+          barHost.scheduleFlush();
+        }
+        return;
+      }
+      wasOnRoute = onRoute;
+      lastRouteKey = nextKey;
+      hadItemsOnRoute = false;
+      barHost.remove();
+      if (opts.syncRouteActive) {
+        opts.controller.sync(false);
+      }
+      if (onRoute) {
+        barHost.scheduleFlush();
+      }
+    }),
+  );
+
+  watchOptionScope(opts.options, opts.scope, opts.showBarKey, (barOptScope) => {
+    showFilterBar = true;
+    opts.env.whileOnRoute(barOptScope, opts.isOnRoute, (routeScope) => {
+      routeScope.add(
+        opts.source.onAdd(() => {
+          const shouldFlush = !hadItemsOnRoute || !barHost.isConnected();
+          hadItemsOnRoute = true;
+          if (shouldFlush) {
+            barHost.scheduleFlush();
+          }
+        }),
+      );
+      routeScope.add(() => {
+        hadItemsOnRoute = false;
+        barHost.remove();
+      });
+    });
+    barOptScope.add(() => {
+      showFilterBar = false;
+      barHost.flush();
+    });
+    barHost.flush();
+  });
+
+  return barHost;
 }
 
 function clampNumber(value: number, min: number, max: number): number {

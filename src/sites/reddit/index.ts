@@ -9,6 +9,7 @@ import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
 import { REDDIT_CONTENT_SHIELDS_CONFIG } from './content-shields';
 import { createRedditPage, REDDIT_LOCATOR_OVERRIDES } from './feature';
+import redditCommentFilters from './features/comment-filters';
 import redditFeedFilters from './features/feed-filters';
 import redditHideClutter from './features/hide-clutter';
 import redditVideoControls from './features/video-controls';
@@ -20,6 +21,7 @@ import { isRedditHost } from './urls';
 
 export const redditFeatures: readonly Feature<RedditPage>[] = [
   redditFeedFilters,
+  redditCommentFilters,
   redditHideClutter,
   redditVideoControls,
   customStylesheet,

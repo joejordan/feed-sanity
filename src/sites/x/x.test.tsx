@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Badge, Platform } from '../../core/platform';
 import type { NetworkTapHost } from '../../engines/network-tap';
+import { CUSTOM_FILTERS_KEY, newCondition, newFilter } from '../../core/filter-types';
 import { startSite } from '../../core/site';
-import { HIDDEN_ATTR } from '../../core/surface';
+import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
 import { xSite } from '.';
+import {
+  X_POST_SHIELD_KEYS,
+  X_REPLIES_MATCH_POSTS_KEY,
+  X_REPLY_SHIELD_KEYS,
+} from './content-shields';
 import { startXPageWorld } from './page-world';
 
 function fakePlatform(
@@ -292,5 +298,189 @@ describe('xSite adapter and features', () => {
     await vi.waitFor(() => expect(player.querySelector('[data-feed-sanity]')).toBeNull());
     expect(document.querySelector('#t-ad')?.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(document.querySelector('#feed_sanity_clutter_x_hide_sidebar')).toBeNull();
+  });
+
+  it('splits X status routes into focal post protection + reply scope with Content Shields, promoted reply hiding, bar-and-dock, and clean SPA handoff', async () => {
+    history.replaceState({}, '', '/alice/status/999');
+
+    const primaryCol = document.createElement('div');
+    primaryCol.dataset.testid = 'primaryColumn';
+    const section = document.createElement('section');
+    section.setAttribute('role', 'region');
+
+    const makeTweet = (
+      id: string,
+      href: string,
+      opts: { text?: string; photo?: boolean; ad?: boolean; author?: string } = {},
+    ) => {
+      const article = document.createElement('article');
+      article.id = id;
+      article.dataset.testid = 'tweet';
+      const link = document.createElement('a');
+      link.href = href;
+      article.append(link);
+      if (opts.author) {
+        const user = document.createElement('div');
+        user.dataset.testid = 'User-Name';
+        user.textContent = opts.author;
+        article.append(user);
+      }
+      if (opts.ad) {
+        const ad = document.createElement('div');
+        ad.dataset.testid = 'placementTracking';
+        ad.textContent = 'Ad';
+        article.append(ad);
+      }
+      if (opts.text !== undefined) {
+        const body = document.createElement('div');
+        body.dataset.testid = 'tweetText';
+        body.textContent = opts.text;
+        article.append(body);
+      }
+      if (opts.photo) {
+        const photo = document.createElement('div');
+        photo.dataset.testid = 'tweetPhoto';
+        article.append(photo);
+      }
+      return article;
+    };
+
+    const focal = makeTweet('t-focal', '/alice/status/999', {
+      text: 'Main thread post with replyspam',
+      photo: true,
+      author: 'Alice @alice',
+    });
+    const mediaReply = makeTweet('t-media-reply', '/bob/status/1001', {
+      photo: true,
+      author: 'Bob @bob',
+    });
+    const adReply = makeTweet('t-ad-reply', '/promo/status/1002', {
+      text: 'Promoted reply offer',
+      ad: true,
+    });
+    const kwReply = makeTweet('t-kw-reply', '/troll/status/1005', {
+      text: 'replyspam from a random account',
+      author: 'Troll @troll',
+    });
+    const keptReply = makeTweet('t-kept-reply', '/vip/status/1003', {
+      text: 'replyspam from allowlisted author',
+      author: 'VIP @vip',
+    });
+    const cleanReply = makeTweet('t-clean-reply', '/carol/status/1004', {
+      text: 'Thoughtful technical reply with real substance.',
+      author: 'Carol @carol',
+    });
+
+    section.append(focal, mediaReply, adReply, kwReply, keptReply, cleanReply);
+    primaryCol.append(section);
+    document.body.append(primaryCol);
+
+    const optionsKey = 'v2/x/424242/options';
+    const filtersKey = `v2/x/424242/${CUSTOM_FILTERS_KEY}`;
+    const { platform, store } = fakePlatform({
+      [optionsKey]: {
+        x_hide_sponsored: true,
+        x_hide_suggested: false,
+        x_keywords: 'feedspam',
+        [X_REPLY_SHIELD_KEYS.keywords!]: 'replyspam',
+        [X_POST_SHIELD_KEYS.mediaMode]: 'media-only',
+        [X_REPLIES_MATCH_POSTS_KEY]: true,
+      },
+      [filtersKey]: [
+        newFilter({
+          name: 'Keep VIP',
+          conditions: [{ ...newCondition(), part: 'author', values: ['@vip'] }],
+          actions: [{ kind: 'keep' }],
+        }),
+      ],
+    });
+
+    const failed = await startSite(xSite, platform);
+    cleanups.push(() => globalThis.dispatchEvent(new Event('pagehide')));
+    expect(failed).toEqual([]);
+
+    // Feed scope yields on `/status/` (no conceal attr, no feed dock).
+    expect(document.documentElement.hasAttribute('data-feed-sanity-x-filtering')).toBe(false);
+    expect(document.querySelector(`[${OWN_ATTR}="x-feed-dock"]`)).toBeNull();
+
+    // Reply inline bar mounts safely before the virtualized `section`.
+    const bar = document.querySelector<HTMLElement>(`[${OWN_ATTR}="x-reply-bar"]`)!;
+    expect(bar).not.toBeNull();
+    expect(bar.nextElementSibling).toBe(section);
+
+    // Focal tweet & clean/kept replies stay visible; media-only, keyword, & promoted replies are hidden.
+    expect(focal.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(cleanReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(keptReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(kwReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(mediaReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(adReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // "Show all" pauses reply filtering and "Resume" restores it.
+    const revealBtn = bar.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="x-reply-reveal"]`)!;
+    revealBtn.click();
+    expect(mediaReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(adReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(kwReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    expect(revealBtn.textContent).toBe('Resume');
+
+    revealBtn.click();
+    expect(mediaReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(adReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(kwReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+
+    // Editing a shield preset in the reply popover detaches from Feed Posts (`x_replies_match_posts -> false`).
+    const modeBtn = bar.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="x-reply-bar-trigger"]`)!;
+    modeBtn.click();
+    const popover = document.querySelector<HTMLElement>('#fs-x-reply-popover')!;
+    const textFirstRadio = [...popover.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (btn) => btn.textContent === 'Text-First',
+    )!;
+    textFirstRadio.click();
+    await vi.waitFor(async () => {
+      const saved = ((await store.get(optionsKey)) as Record<string, unknown> | undefined) ?? {};
+      expect(saved[X_REPLIES_MATCH_POSTS_KEY]).toBe(false);
+      expect(saved[X_REPLY_SHIELD_KEYS.mediaMode]).toBe('all');
+    });
+
+    // Toggling "Hide Promoted replies" in the reply popover while paused writes `x_hide_sponsored: false` and auto-resumes.
+    revealBtn.click();
+    expect(mediaReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    const sponsoredToggle = popover.querySelector<HTMLButtonElement>(
+      `[${OWN_ATTR}="x-reply-extra-sponsored"]`,
+    )!;
+    expect(sponsoredToggle.getAttribute('aria-checked')).toBe('true');
+    sponsoredToggle.click();
+    await vi.waitFor(async () => {
+      const saved = ((await store.get(optionsKey)) as Record<string, unknown> | undefined) ?? {};
+      expect(saved.x_hide_sponsored).toBe(false);
+      expect(adReply.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(mediaReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    });
+
+    // Same-thread photo lightbox route `/alice/status/999/photo/1` keeps the reply bar mounted.
+    history.pushState({}, '', '/alice/status/999/photo/1');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await Promise.resolve();
+    expect(document.querySelector(`[${OWN_ATTR}="x-reply-bar"]`)).not.toBeNull();
+
+    // Navigating back to `/home` tears down the reply bar and reactivates feed filtering without hiding clean tweets.
+    history.pushState({}, '', '/home');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(document.querySelector(`[${OWN_ATTR}="x-reply-bar"]`)).toBeNull();
+      expect(document.documentElement.hasAttribute('data-feed-sanity-x-filtering')).toBe(true);
+    });
+
+    // Navigating `/home` -> `/alice/status/999` tears down feed conceal/dock and re-activates reply filtering cleanly.
+    history.pushState({}, '', '/alice/status/999');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(document.documentElement.hasAttribute('data-feed-sanity-x-filtering')).toBe(false);
+      expect(document.querySelector(`[${OWN_ATTR}="x-reply-bar"]`)).not.toBeNull();
+      expect(focal.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(mediaReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+      expect(kwReply.getAttribute(HIDDEN_ATTR)).toBe('none');
+    });
   });
 });

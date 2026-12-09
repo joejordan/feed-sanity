@@ -9,14 +9,17 @@ import { SavedData } from '../../core/saved';
 import { inMemoryStore } from '../../core/testing';
 import { buildContentShieldOptionSpecs } from '../../features/shared/content-shields';
 import {
+  IG_POST_SHIELD_KEYS,
+  INSTAGRAM_CONTENT_SHIELDS_CONFIG,
+} from '../../sites/instagram/content-shields';
+import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
+import {
   TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG,
   TS_POST_SHIELD_KEYS,
   TS_REPLIES_MATCH_POSTS_KEY,
   TS_REPLY_SHIELD_KEYS,
 } from '../../sites/truthsocial/content-shields';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
-import { X_CONTENT_SHIELDS_CONFIG, X_POST_SHIELD_KEYS } from '../../sites/x/content-shields';
-import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { ContentShields } from './content-shields';
 import { createFiltersPanel, SiteFiltersPanel } from './filters-panel';
 
@@ -233,11 +236,11 @@ describe('ContentShields', () => {
     }
   });
 
-  it('omits scope tabs and derives single-scope search copy for 1-scope sites like X', async () => {
+  it('omits scope tabs and derives single-scope search copy for 1-scope sites like Instagram', async () => {
     const store = inMemoryStore();
-    const options = new Options(store, 'v2/x/test/options');
+    const options = new Options(store, 'v2/instagram/test/options');
     options.register(
-      buildContentShieldOptionSpecs(X_POST_SHIELD_KEYS, {
+      buildContentShieldOptionSpecs(IG_POST_SHIELD_KEYS, {
         section: 'Filtering',
         group: 'Content shields',
         nounSingular: 'post',
@@ -246,13 +249,13 @@ describe('ContentShields', () => {
     );
     await options.load();
 
-    const data = new SavedData(store, 'v2/x/test');
-    const panel = createFiltersPanel(data, X_FILTER_SCHEMA, {
-      shields: X_CONTENT_SHIELDS_CONFIG,
+    const data = new SavedData(store, 'v2/instagram/test');
+    const panel = createFiltersPanel(data, INSTAGRAM_FILTER_SCHEMA, {
+      shields: INSTAGRAM_CONTENT_SHIELDS_CONFIG,
     });
     await panel.ready;
 
-    render(<ContentShields config={X_CONTENT_SHIELDS_CONFIG} options={options} />);
+    render(<ContentShields config={INSTAGRAM_CONTENT_SHIELDS_CONFIG} options={options} />);
     expect(screen.queryByRole('group', { name: 'Shield scope' })).toBeNull();
     expect(screen.getByText('Hide tag-only posts')).toBeTruthy();
 

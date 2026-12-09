@@ -157,7 +157,7 @@ function readFlair(element: Element): string {
   return flair ? deepTextContent(flair) : '';
 }
 
-const REDDIT_INTERNAL_HOSTS: readonly string[] = [
+export const REDDIT_INTERNAL_HOSTS: readonly string[] = [
   'reddit.com',
   'redd.it',
   'redditmedia.com',
@@ -168,7 +168,12 @@ const REDDIT_MEDIA_HOST =
 const REDDIT_MENTION_TEXT = /^u\/[A-Za-z0-9_-]+$/i;
 const REDDIT_MENTION_HREF = /^\/u(?:ser)?\/[A-Za-z0-9_-]+\/?$/i;
 
-const REDDIT_VIDEO_SELECTOR = 'video, shreddit-player, shreddit-player-2';
+/** True when a link inside Reddit post or comment prose represents a `@user` / `u/user` mention. */
+export function isRedditMentionAnchor(_anchor: Element, text: string, href: string): boolean {
+  return text.startsWith('@') || REDDIT_MENTION_TEXT.test(text) || REDDIT_MENTION_HREF.test(href);
+}
+
+export const REDDIT_VIDEO_SELECTOR = 'video, shreddit-player, shreddit-player-2';
 const REDDIT_IMAGE_SELECTOR =
   '[slot="post-media-container"] img, gallery-carousel, shreddit-aspect-ratio img, img[alt*="Post image"]';
 const REDDIT_CROSSPOST_SELECTOR = '[slot="crosspost-content"], shreddit-crosspost';
@@ -244,8 +249,7 @@ export function readRedditContentSignals(element: HTMLElement): ContentSignals {
     internalHosts: REDDIT_INTERNAL_HOSTS,
     skipAttr: OWN_ATTR,
     pierceShadow: true,
-    isMentionAnchor: (_anchor, text, href) =>
-      text.startsWith('@') || REDDIT_MENTION_TEXT.test(text) || REDDIT_MENTION_HREF.test(href),
+    isMentionAnchor: isRedditMentionAnchor,
     unwrapAnchor: (_anchor, href) => {
       const classified = classifyUrl(href, REDDIT_INTERNAL_HOSTS);
       return (
@@ -315,13 +319,18 @@ export function readRedditContentSignals(element: HTMLElement): ContentSignals {
   });
 }
 
-/** Absolute link targets inside the post that leave Reddit. */
-function readLinkUrls(element: Element): readonly string[] | null {
-  return listPart(
-    queryDeepAll(element, 'a[href^="http"]', OWN_ATTR)
-      .map((link) => link.getAttribute('href') ?? '')
-      .filter((href) => classifyUrl(href, REDDIT_INTERNAL_HOSTS).kind === 'external'),
-  );
+/** Absolute link targets inside one or more Reddit subtrees that leave Reddit. */
+export function readRedditExternalLinkUrls(roots: readonly Element[]): readonly string[] | null {
+  const urls: string[] = [];
+  for (const root of roots) {
+    for (const link of queryDeepAll(root, 'a[href^="http"]', OWN_ATTR)) {
+      const href = link.getAttribute('href') ?? '';
+      if (classifyUrl(href, REDDIT_INTERNAL_HOSTS).kind === 'external') {
+        urls.push(href);
+      }
+    }
+  }
+  return listPart(urls);
 }
 
 /** Parts whose text a filter's replace action rewrites on screen. */
@@ -355,7 +364,7 @@ function readRedditFields(
       subreddit: () => readSubreddit(element),
       author: () => readAuthor(element),
       domain: () => readDomain(element),
-      link_urls: () => readLinkUrls(element),
+      link_urls: () => readRedditExternalLinkUrls([element]),
       flair: () => readFlair(element),
       sponsored: () => (signals.isAd ? 'sponsored' : null),
       suggested: () => (signals.isSuggested ? 'suggested' : null),
@@ -363,6 +372,17 @@ function readRedditFields(
     REDDIT_TEXT_PARTS,
   );
   return fields;
+}
+
+function isFocalRedditPost(element: HTMLElement, id: string | null): boolean {
+  const pathname = element.ownerDocument.defaultView?.location.pathname ?? '';
+  const routeMatch = COMMENTS_LINK.exec(pathname);
+  if (!routeMatch?.[1]) {
+    return false;
+  }
+  const routePostId = `t3_${routeMatch[1].toLowerCase()}`;
+  const resolvedId = id ?? extractPostId(element);
+  return resolvedId !== null && resolvedId.toLowerCase() === routePostId;
 }
 
 /**
@@ -399,6 +419,7 @@ export class RedditFeed extends SiteFeed {
         },
         readFields: readRedditFields,
         readSignals: readRedditContentSignals,
+        isPermalink: isFocalRedditPost,
       },
       onBridgeActive,
     );

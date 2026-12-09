@@ -11,7 +11,6 @@ import type { Scope } from '../../../core/scope';
 import type { ScopeHideReason } from '../../../features/shared/page-tally';
 import type { QuickToggleSpec } from '../../../features/shared/quick-toggles';
 import type { TruthSocialStatus } from '../statuses';
-import { hasActiveContentShields } from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { getNerdStatsRecorder } from '../../../core/nerd-stats';
@@ -246,10 +245,7 @@ export default defineTruthSocialFeature({
         scopeId: 'posts',
         isShieldReason: (reason) => isContentShieldReason(reason, true),
       },
-      hasBuiltInRules: () =>
-        toggles.hasActive() ||
-        hasActiveContentShields(shieldBinding.getState()) ||
-        shieldBinding.getKeywords().length > 0,
+      hasBuiltInRules: () => toggles.hasActive() || shieldBinding.hasActive(),
       shouldBuiltInHide: (status) =>
         toggles.match(status) ??
         classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords()),

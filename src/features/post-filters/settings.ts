@@ -58,6 +58,16 @@ export const POST_FILTER_OPTIONS: OptionSpecs = {
     keywords: ['flicker', 'flash'],
     default: true,
   },
+  fb_show_filter_dock: {
+    section: SECTION,
+    group: SHIELDS,
+    dependsOn: 'post_filters',
+    title: 'Show floating filter dock',
+    description:
+      'Show a compact lower-right filter pill while scrolling with live filtered counts, presets, and quick toggles.',
+    keywords: ['dock', 'floating', 'toolbar', 'pill', 'counter', 'bar'],
+    default: true,
+  },
   hidden_keywords: {
     section: SECTION,
     group: KEYWORDS,
@@ -142,6 +152,7 @@ export interface FilterSettings {
   readonly sponsored: boolean;
   readonly notes: boolean;
   readonly preventFlash: boolean;
+  readonly showDock: boolean;
   readonly keywords: string;
   readonly showMatch: boolean;
   readonly partial: boolean;
@@ -159,6 +170,7 @@ export function readSettings(options: FeatureOptions<PostFilterOptions>): Filter
     sponsored: options.get('hide_sponsored_posts') === true,
     notes: options.get('post_filters_notes') === true,
     preventFlash: options.get('post_filters_prevent_flash') === true,
+    showDock: options.get('fb_show_filter_dock') === true,
     keywords: String(options.get('hidden_keywords') ?? ''),
     showMatch: options.get('hidden_keywords_show_match') === true,
     partial: options.get('hidden_keywords_partial') === true,

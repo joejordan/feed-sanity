@@ -13,6 +13,13 @@ export const REDDIT_POST = anyOf('reddit-post', [
   { selector: 'article[data-testid="post-container"]', seen: '2026-11-23' },
 ]);
 
+/** Comment elements inside Shreddit post threads (nested via `[slot="children"]`). */
+export const REDDIT_COMMENT = anyOf(
+  'reddit-comment',
+  [{ selector: 'shreddit-comment', seen: '2026-12-09' }],
+  { optional: true },
+);
+
 /** Native `<video>` elements inside Shreddit media players (including Shadow Roots). */
 export const REDDIT_VIDEO = anyOf(
   'reddit-video',

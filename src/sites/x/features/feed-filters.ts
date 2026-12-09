@@ -19,11 +19,12 @@ export default createFeedFiltersFeature<XPage>({
   suggestedTitle: 'Hide Suggested topic posts',
   suggestedDescription: 'Hides algorithmic topic and community recommendations in your timeline.',
   shields: { keys: X_POST_SHIELD_KEYS },
+  isRouteActive: () => xPageType() !== 'status',
   floatingDock: {
     dockObstacleSelector: '[data-testid="DMDrawer"]',
     shouldShowOnRoute: () => {
       const kind = xPageType();
-      return kind !== 'messages' && kind !== 'settings' && kind !== 'grok';
+      return kind !== 'messages' && kind !== 'settings' && kind !== 'grok' && kind !== 'status';
     },
   },
   onSponsoredChange: (() => {

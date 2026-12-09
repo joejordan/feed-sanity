@@ -2,15 +2,13 @@
 // `reply-filters`, `truthSocialSite.createPanels`, and standalone Settings.
 
 import type { ContentShieldState } from '../../core/content-signals';
-import type {
-  ContentShieldHideReason,
-  ContentShieldsConfig,
-} from '../../features/shared/content-shields';
+import type { ContentShieldHideReason } from '../../features/shared/content-shields';
 import type { TruthSocialStatus } from './statuses';
 import { hasActiveContentShields } from '../../core/content-signals';
 import {
   classifyContentShieldItem,
   contentShieldKeys,
+  dualScopeShieldsConfig,
 } from '../../features/shared/content-shields';
 
 export const TS_POST_SHIELD_KEYS = contentShieldKeys('ts_posts', 'ts_keywords');
@@ -29,24 +27,13 @@ export function classifyStatusContentShield(
   return classifyContentShieldItem(state, keywords, () => status.signals, status.readLowerText);
 }
 
-export const TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG: ContentShieldsConfig = {
+export const TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG = dualScopeShieldsConfig({
   siteName: 'Truth Social',
-  scopes: [
-    {
-      id: 'posts',
-      label: 'Feed Posts',
-      nounSingular: 'post',
-      nounPlural: 'posts',
-      keys: TS_POST_SHIELD_KEYS,
-    },
-    {
-      id: 'replies',
-      label: 'Replies',
-      nounSingular: 'reply',
-      nounPlural: 'replies',
-      keys: TS_REPLY_SHIELD_KEYS,
-      matchPrimaryKey: TS_REPLIES_MATCH_POSTS_KEY,
-      matchPrimaryLabel: 'Use the same shields as Feed Posts',
-    },
-  ],
-};
+  postKeys: TS_POST_SHIELD_KEYS,
+  threadScopeId: 'replies',
+  threadLabel: 'Replies',
+  threadNounSingular: 'reply',
+  threadNounPlural: 'replies',
+  threadKeys: TS_REPLY_SHIELD_KEYS,
+  matchPrimaryKey: TS_REPLIES_MATCH_POSTS_KEY,
+});

@@ -3,7 +3,9 @@ import type { ContentShieldState } from '../../core/content-signals';
 import type { Platform } from '../../core/platform';
 import type { ScopeHideReason } from './scope-filter-bar';
 import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
+import { createDomEnvironment } from '../../core/dom-env';
 import { FilterHitTracker } from '../../core/filter-hits';
+import { Options } from '../../core/options';
 import { Scope } from '../../core/scope';
 import { startSite } from '../../core/site';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
@@ -11,9 +13,15 @@ import { inMemoryStore } from '../../core/testing';
 import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
 import { youtubeSite } from '../../sites/youtube';
-import { createShieldPatchHandler } from './content-shields';
+import {
+  bindContentShieldScope,
+  buildThreadShieldOptionSpecs,
+  contentShieldKeys,
+  createShieldPatchHandler,
+} from './content-shields';
 import { ScopeLedger } from './page-tally';
 import {
+  createRouteThreadBarHost,
   createScopeFilterHost,
   mountScopeFilterInstrument,
   SCOPE_FILTER_BAR_STYLE_ID,
@@ -555,5 +563,126 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     scope.dispose();
     await Promise.resolve();
     expect(host.isConnected()).toBe(false);
+  });
+
+  it('createRouteThreadBarHost mounts on non-thread -> thread replay with no active rules, preserves bar on same-thread URL tweaks, and resets cleanly across threads', async () => {
+    const env = createDomEnvironment({ pierceShadow: false });
+    const scope = new Scope();
+    const store = inMemoryStore();
+    const options = new Options(store, 'test/thread-host');
+    const keys = contentShieldKeys('demo_replies', 'demo_reply_keywords');
+    options.register(
+      buildThreadShieldOptionSpecs({
+        keys,
+        matchPrimaryKey: 'demo_replies_match_posts',
+        showFilterBarKey: 'demo_show_bar',
+        nounSingular: 'reply',
+        nounPlural: 'replies',
+        matchDescription: 'Mirror feed shields',
+        barTitle: 'Show reply bar',
+        barDescription: 'Inline bar',
+      }),
+    );
+    await options.load();
+
+    history.replaceState({}, '', '/home');
+    const itemEl = document.createElement('div');
+    document.body.append(itemEl);
+
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    let paused = false;
+    const syncSpy = vi.fn();
+    const setPaused = vi.fn((next: boolean) => {
+      paused = next;
+    });
+    const controller = {
+      sync: syncSpy,
+      ledger,
+      onFlush: () => () => undefined,
+      hasActiveRules: () => false,
+      isPaused: () => paused,
+      setPaused,
+      togglePaused: () => setPaused(!paused),
+      setAuxCount: () => undefined,
+    };
+    const shieldBinding = bindContentShieldScope(options, scope, {
+      keys,
+      onChange: () => undefined,
+    });
+
+    const addListeners = new Set<(item: { element: HTMLElement }) => void>();
+    const source = {
+      onAdd(fn: (item: { element: HTMLElement }) => void) {
+        addListeners.add(fn);
+        // Synchronous initial replay (just like SiteFeed / createDomItemStream)
+        fn({ element: itemEl });
+        return () => addListeners.delete(fn);
+      },
+    };
+
+    const routeKey = (): string => /\/thread\/([^/?#]+)/.exec(location.pathname)?.[1] ?? '';
+
+    const host = createRouteThreadBarHost({
+      doc: document,
+      env,
+      options,
+      scope,
+      controller,
+      source,
+      shieldBinding,
+      showBarKey: 'demo_show_bar',
+      isOnRoute: () => location.pathname.startsWith('/thread/'),
+      routeKey,
+      onRouteChange: env.onUrlChange,
+      syncRouteActive: true,
+      config: {
+        mode: 'bar-and-dock',
+        tagPrefix: 'route-test',
+        popoverId: 'fs-route-test-popover',
+        nounSingular: 'reply',
+        nounPlural: 'replies',
+        scopeTitle: 'Reply',
+        mountInline: (bar) => {
+          document.body.prepend(bar);
+          return true;
+        },
+      },
+    });
+
+    expect(host.isConnected()).toBe(false);
+
+    // 1. Non-thread -> thread SPA transition: `onRouteChange` runs BEFORE `whileOnRoute`, so synchronous
+    // `source.onAdd` replay is NOT clobbered and mounts the inline bar even when `hasActiveRules()` is false.
+    history.pushState({}, '', '/thread/abc');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => expect(host.isConnected()).toBe(true));
+    expect(syncSpy).toHaveBeenCalledWith(false);
+
+    // 2. Same-thread hash/query/subpath URL change (`/thread/abc?sort=new#c1`) keeps the bar mounted.
+    const barBefore = document.querySelector(`[${OWN_ATTR}="route-test-bar"]`);
+    history.pushState({}, '', '/thread/abc/photo/1?sort=new#c1');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    await Promise.resolve();
+    expect(host.isConnected()).toBe(true);
+    expect(document.querySelector(`[${OWN_ATTR}="route-test-bar"]`)).toBe(barBefore);
+
+    // 3. Thread A -> Thread B resets the old bar, and mounts fresh once Thread B emits an item.
+    history.pushState({}, '', '/thread/def');
+    globalThis.dispatchEvent(new PopStateEvent('popstate'));
+    expect(host.isConnected()).toBe(false);
+    for (const fn of addListeners) {
+      fn({ element: itemEl });
+    }
+    await vi.waitFor(() => expect(host.isConnected()).toBe(true));
+
+    // 4. Toggling `demo_show_bar` off while paused auto-resumes and unmounts cleanly.
+    paused = true;
+    await options.set('demo_show_bar', false);
+    expect(host.isConnected()).toBe(false);
+    expect(setPaused).toHaveBeenCalledWith(false);
+
+    scope.dispose();
+    options.dispose();
+    env.dispose();
   });
 });

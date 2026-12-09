@@ -15,7 +15,6 @@ import {
   DEFAULT_CONTENT_SHIELD_STATE,
   DEFAULT_MENTION_SPAM_MAX,
   evaluateContentShields,
-  getContentShieldTracker,
   hasActiveContentShields,
   normalizeContentShieldState,
   sameContentShieldState,
@@ -23,7 +22,6 @@ import {
 import { DEFAULT_EMOJI_SPAM_MAX } from '../../core/emoji';
 import { watchOptionScope } from '../../core/options';
 import { parseKeywords } from './apply-filter-outcome';
-import { DEFAULT_MAX_TALLY_IDS, trimFifo } from './page-tally';
 
 export interface ContentShieldOptionKeys {
   readonly mediaMode: string;
@@ -99,66 +97,37 @@ export function singleScopeShieldsConfig(
   };
 }
 
-export interface ShieldScopeTally {
-  readonly set: (element: HTMLElement, id: string | null | undefined, hidden: boolean) => void;
-  readonly unmount: (element: HTMLElement) => void;
-  readonly clear: () => void;
-  readonly flush: () => void;
-}
-
-/**
- * Tracks cumulative per-scope Content Shield hidden counts (migrating temporary
- * element keys to stable item IDs so virtualized unmounts preserve page counts)
- * and publishes updates to `ContentShieldTracker`.
- */
-export function createShieldScopeTally(
-  data: object,
-  scope: Scope,
-  scopeId = 'posts',
-  maxIds = DEFAULT_MAX_TALLY_IDS,
-): ShieldScopeTally {
-  const tracker = getContentShieldTracker(data);
-  const hidden = new Set<string | HTMLElement>();
-  const cap = Math.max(1, maxIds);
-
-  const flush = (): void => {
-    if (!scope.disposed) {
-      tracker.setScopeCount(scopeId, hidden.size);
-    }
-  };
-
-  scope.add(() => {
-    hidden.clear();
-    tracker.clearScope(scopeId);
-  });
-
-  const set = (element: HTMLElement, id: string | null | undefined, isHidden: boolean): void => {
-    const stableId = id || null;
-    const key: string | HTMLElement = stableId ?? element;
-    if (stableId !== null) {
-      hidden.delete(element);
-    }
-    if (isHidden) {
-      hidden.add(key);
-      trimFifo(hidden, cap);
-    } else {
-      hidden.delete(key);
-    }
-  };
-
-  const unmount = (element: HTMLElement): void => {
-    hidden.delete(element);
-  };
-
-  const clear = (): void => {
-    hidden.clear();
-  };
-
+/** Builds a two-scope (`Feed Posts` + thread `Comments`/`Replies`) `ContentShieldsConfig`. */
+export function dualScopeShieldsConfig(opts: {
+  readonly siteName: string;
+  readonly postKeys: ContentShieldOptionKeys;
+  readonly threadScopeId: 'comments' | 'replies';
+  readonly threadLabel: string;
+  readonly threadNounSingular: string;
+  readonly threadNounPlural: string;
+  readonly threadKeys: ContentShieldOptionKeys;
+  readonly matchPrimaryKey: string;
+}): ContentShieldsConfig {
   return {
-    set,
-    unmount,
-    clear,
-    flush,
+    siteName: opts.siteName,
+    scopes: [
+      {
+        id: 'posts',
+        label: 'Feed Posts',
+        nounSingular: 'post',
+        nounPlural: 'posts',
+        keys: opts.postKeys,
+      },
+      {
+        id: opts.threadScopeId,
+        label: opts.threadLabel,
+        nounSingular: opts.threadNounSingular,
+        nounPlural: opts.threadNounPlural,
+        keys: opts.threadKeys,
+        matchPrimaryKey: opts.matchPrimaryKey,
+        matchPrimaryLabel: 'Use the same shields as Feed Posts',
+      },
+    ],
   };
 }
 
@@ -267,6 +236,48 @@ export function buildContentShieldOptionSpecs(
   return specs;
 }
 
+/**
+ * Generates standard `OptionSpec` entries for a thread scope (comments/replies):
+ * the hidden `matchPrimaryKey` toggle, all `ContentShieldOptionKeys` specs, and
+ * the inline filter bar toggle under `'Comments' / 'Thread Reading Aids'`.
+ */
+export function buildThreadShieldOptionSpecs(opts: {
+  readonly keys: ContentShieldOptionKeys;
+  readonly matchPrimaryKey: string;
+  readonly showFilterBarKey: string;
+  readonly nounSingular: string;
+  readonly nounPlural: string;
+  readonly matchDescription: string;
+  readonly barTitle: string;
+  readonly barDescription: string;
+}): Record<string, OptionSpec> {
+  return {
+    [opts.matchPrimaryKey]: {
+      section: 'Filtering',
+      group: 'Content shields',
+      hiddenInList: true,
+      title: `Use the same shields as Feed Posts for ${opts.nounPlural}`,
+      description: opts.matchDescription,
+      keywords: [opts.nounPlural, 'posts', 'mirror', 'sync', 'same', 'shields'],
+      default: false,
+    },
+    ...buildContentShieldOptionSpecs(opts.keys, {
+      section: 'Filtering',
+      group: 'Content shields',
+      nounSingular: opts.nounSingular,
+      nounPlural: opts.nounPlural,
+    }),
+    [opts.showFilterBarKey]: {
+      section: 'Comments',
+      group: 'Thread Reading Aids',
+      title: opts.barTitle,
+      description: opts.barDescription,
+      keywords: ['bar', 'banner', 'reveal', 'toggle', opts.nounPlural, 'toolbar', 'dock'],
+      default: true,
+    },
+  };
+}
+
 /** Reads a canonical `ContentShieldState` snapshot from `options` using `keys`. */
 export function readContentShieldState(
   options: Pick<Options, 'get'>,
@@ -354,7 +365,7 @@ export function isContentShieldReason(reason: string | null, includeKeyword = tr
  * so filtering evaluates once under the newly written rules.
  */
 export function createShieldPatchHandler(
-  binding: ContentShieldScopeBinding,
+  binding: Pick<ContentShieldScopeBinding, 'getState' | 'writeOwnState'>,
   isPaused: () => boolean,
   clearPaused: () => void,
 ): (patch: (current: ContentShieldState) => ContentShieldState) => void {
@@ -402,6 +413,7 @@ export function classifyContentShieldItem(
 export interface ContentShieldScopeBinding {
   readonly getState: () => ContentShieldState;
   readonly getKeywords: () => readonly string[];
+  readonly hasActive: () => boolean;
   readonly isMatchingPrimary: () => boolean;
   /** Writes a shield patch to this scope's own keys, detaching `matchPrimaryKey` if enabled. */
   readonly writeOwnState: (next: ContentShieldState) => Promise<void>;
@@ -476,6 +488,8 @@ export function bindContentShieldScope(
   return {
     getState: () => (matchPrimary ? primaryState : ownState),
     getKeywords: () => keywords,
+    hasActive: () =>
+      hasActiveContentShields(matchPrimary ? primaryState : ownState) || keywords.length > 0,
     isMatchingPrimary: () => matchPrimary,
     writeOwnState: async (next) => {
       const wasMatching = matchPrimary;

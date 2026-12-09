@@ -10,7 +10,7 @@ import type { ContentShieldOptionKeys } from './content-shields';
 import type { ScopeHideReason } from './page-tally';
 import type { QuickToggleSpec } from './quick-toggles';
 import { defineCapabilityFeature } from '../../capabilities';
-import { DEFAULT_CONTENT_SHIELD_STATE, hasActiveContentShields } from '../../core/content-signals';
+import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
 import { createLazyFields } from '../../core/filter-engine';
 import { parseKeywords, pauseMediaIn } from './apply-filter-outcome';
 import {
@@ -81,6 +81,8 @@ export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
   /** Optional site-specific condition hook (e.g. `age` conditions). */
   readonly testCondition?: (item: FeedItem) => FilterContext['testCondition'];
+  /** Optional route gate; when false, feed filtering, pre-paint conceal, and dock pause cleanly (e.g. when a reply scope owns the route). */
+  readonly isRouteActive?: (page: P) => boolean;
   /** Skip hiding focal permalink items (`item.permalink === true`, default `true`). */
   readonly skipPermalink?: boolean;
 }
@@ -128,6 +130,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
 
   const shieldsConfig = config.shields;
   const dockConfig = config.floatingDock;
+  const isRouteActive = config.isRouteActive;
   const itemNoun = config.itemNoun ?? 'post';
   const itemNounPlural = shieldsConfig?.nounPlural ?? `${itemNoun}s`;
   const shieldScopeId = shieldsConfig?.scopeId ?? 'posts';
@@ -258,6 +261,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
         hideMode: config.hideMode ?? 'none',
         pierceShadow,
         skipPermalink: config.skipPermalink ?? true,
+        ...(isRouteActive ? { isActive: () => isRouteActive(page) } : {}),
         ...(dockConfig && page.env?.onUrlChange ? { onRouteChange: page.env.onUrlChange } : {}),
         ...(shieldsConfig
           ? {
@@ -270,10 +274,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           : {}),
         ...(config.testCondition ? { testCondition: config.testCondition } : {}),
         hasBuiltInRules: () =>
-          toggles.hasActive() ||
-          ownKeywords.length > 0 ||
-          currentShieldKeywords().length > 0 ||
-          (shieldsConfig !== undefined && hasActiveContentShields(currentShieldState())),
+          toggles.hasActive() || ownKeywords.length > 0 || (shieldBinding?.hasActive() ?? false),
         shouldBuiltInHide: (item) => {
           const toggleReason = toggles.match(item);
           if (toggleReason !== null) {
@@ -368,8 +369,15 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
 
       // Listen on `page.env.onUrlChange` only when route-gated so disabling all
       // feed filters still lets `SiteFeed.#maybeStop()` and `PageWatcher` tear down completely.
-      if (dockHost && dockConfig?.shouldShowOnRoute && page.env?.onUrlChange) {
-        scope.add(page.env.onUrlChange(() => dockHost.scheduleFlush()));
+      if ((isRouteActive || (dockHost && dockConfig?.shouldShowOnRoute)) && page.env?.onUrlChange) {
+        scope.add(
+          page.env.onUrlChange(() => {
+            if (isRouteActive) {
+              controller.sync(false);
+            }
+            dockHost?.scheduleFlush();
+          }),
+        );
       }
 
       if (dockHost) {
