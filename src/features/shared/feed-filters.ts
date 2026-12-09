@@ -1,25 +1,20 @@
 import type { CapablePage, FeedItem } from '../../capabilities';
-import type { ContentShieldState } from '../../core/content-signals';
 import type { DomEnvironment } from '../../core/dom-env';
 import type { Feature } from '../../core/feature';
-import type { FilterFields } from '../../core/filter-engine';
+import type { FilterContext, FilterFields } from '../../core/filter-engine';
 import type { OptionSpec } from '../../core/options';
 import type { Scope } from '../../core/scope';
+import type { HideMode } from '../../core/surface';
 import type { ContentShieldOptionKeys } from './content-shields';
 import { defineCapabilityFeature } from '../../capabilities';
-import {
-  DEFAULT_CONTENT_SHIELD_STATE,
-  evaluateContentShields,
-  hasActiveContentShields,
-} from '../../core/content-signals';
+import { DEFAULT_CONTENT_SHIELD_STATE, hasActiveContentShields } from '../../core/content-signals';
 import { createLazyFields } from '../../core/filter-engine';
 import { parseKeywords, pauseMediaIn } from './apply-filter-outcome';
 import {
+  bindContentShieldScope,
   buildContentShieldOptionSpecs,
+  classifyContentShieldItem,
   createShieldScopeTally,
-  readContentShieldKeywords,
-  readContentShieldState,
-  watchContentShieldOptions,
 } from './content-shields';
 import { createItemFilterController } from './item-filters';
 
@@ -63,11 +58,19 @@ export interface SharedFeedFiltersConfig<P extends FeedFilterablePage> {
   readonly shields?: SharedFeedShieldsConfig;
   /** Optional hook notified whenever the sponsored-hiding toggle changes (e.g. MAIN-world Network Tap). */
   readonly onSponsoredChange?: (page: P, enabled: boolean, scope: Scope) => void;
+  /** Optional hiding strategy (`'collapse'` leaves a 1 px wrapper for virtualized lists). */
+  readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
+  /** Optional site-specific condition hook (e.g. `age` conditions). */
+  readonly testCondition?: (item: FeedItem) => FilterContext['testCondition'];
+  /** Skip hiding focal permalink items (`item.permalink === true`, default `true`). */
+  readonly skipPermalink?: boolean;
 }
 
 export interface FeedFilterablePage extends CapablePage {
   readonly doc: Document;
-  readonly env?: Pick<DomEnvironment, 'doc' | 'onShadowRoot'>;
+  readonly env?: Pick<DomEnvironment, 'doc' | 'onShadowRoot'> & {
+    readonly pierceShadow?: boolean;
+  };
 }
 
 function readItemLowerText(item: FeedItem): string {
@@ -176,80 +179,106 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
       const activeExtras = new Set<ExtraFeedToggle>(
         extraToggles.filter((extra) => options.get(extra.key) === true),
       );
-      let shieldState: ContentShieldState = shieldsConfig
-        ? readContentShieldState(options, shieldsConfig.keys)
-        : DEFAULT_CONTENT_SHIELD_STATE;
       let rawKeywords = shieldOwnsKeywords ? '' : String(options.get(keywordsKey) ?? '');
-      let keywords: readonly string[] =
-        shieldOwnsKeywords && shieldsConfig
-          ? readContentShieldKeywords(options, shieldsConfig.keys)
-          : parseKeywords(rawKeywords);
-      let shieldKeywords: readonly string[] =
-        hasDistinctShieldKeywords && shieldsConfig
-          ? readContentShieldKeywords(options, shieldsConfig.keys)
-          : [];
+      let ownKeywords: readonly string[] = shieldOwnsKeywords ? [] : parseKeywords(rawKeywords);
 
       const shieldTally = shieldsConfig
         ? createShieldScopeTally(data, scope, shieldScopeId)
         : undefined;
 
-      const { sync } = createItemFilterController<FeedItem, 'platform' | 'shield' | null>({
+      let syncController: (() => void) | undefined;
+      const shieldBinding = shieldsConfig
+        ? bindContentShieldScope(options, scope, {
+            keys: shieldsConfig.keys,
+            onChange: () => syncController?.(),
+          })
+        : undefined;
+
+      const currentShieldState = () => shieldBinding?.getState() ?? DEFAULT_CONTENT_SHIELD_STATE;
+      const currentShieldKeywords = (): readonly string[] =>
+        hasDistinctShieldKeywords && shieldBinding ? shieldBinding.getKeywords() : [];
+      const currentKeywords = (): readonly string[] =>
+        shieldOwnsKeywords && shieldBinding ? shieldBinding.getKeywords() : ownKeywords;
+
+      const pierceShadow = page.env?.pierceShadow ?? false;
+      const { sync } = createItemFilterController<
+        FeedItem,
+        'ad' | 'suggested' | 'extra' | 'shield' | 'keyword' | null
+      >({
         source: feed,
         data,
         scope,
         badge,
         itemNoun: config.itemNoun ?? 'post',
+        hideMode: config.hideMode ?? 'none',
+        pierceShadow,
+        skipPermalink: config.skipPermalink ?? true,
+        ...(config.testCondition ? { testCondition: config.testCondition } : {}),
         hasBuiltInRules: () =>
           hideSponsored ||
           hideSuggested ||
-          keywords.length > 0 ||
-          shieldKeywords.length > 0 ||
+          currentKeywords().length > 0 ||
+          currentShieldKeywords().length > 0 ||
           activeExtras.size > 0 ||
-          (shieldsConfig !== undefined && hasActiveContentShields(shieldState)),
+          (shieldsConfig !== undefined && hasActiveContentShields(currentShieldState())),
         shouldBuiltInHide: (item) => {
-          if (
-            (hideSponsored && item.isAd === true) ||
-            (hideSuggested && item.isSuggested === true)
-          ) {
-            return 'platform';
+          if (hideSponsored && item.isAd === true) {
+            return 'ad';
+          }
+          if (hideSuggested && item.isSuggested === true) {
+            return 'suggested';
           }
           for (const extra of activeExtras) {
             if (extra.matches(item)) {
-              return 'platform';
+              return 'extra';
             }
           }
-          if (
-            shieldsConfig &&
-            hasActiveContentShields(shieldState) &&
-            item.readSignals &&
-            evaluateContentShields(item.readSignals(), shieldState) !== null
-          ) {
-            return 'shield';
-          }
-          if (keywords.length > 0 || shieldKeywords.length > 0) {
-            const lower = readItemLowerText(item);
-            if (shieldKeywords.length > 0 && shieldKeywords.some((kw) => lower.includes(kw))) {
+          let lowerCache: string | undefined;
+          const readLower = (): string => {
+            lowerCache ??= readItemLowerText(item);
+            return lowerCache;
+          };
+          if (shieldsConfig) {
+            const shieldReason = classifyContentShieldItem(
+              currentShieldState(),
+              currentShieldKeywords(),
+              item.readSignals,
+              readLower,
+            );
+            if (shieldReason !== null) {
               return 'shield';
             }
-            if (keywords.length > 0 && keywords.some((kw) => lower.includes(kw))) {
-              return shieldOwnsKeywords ? 'shield' : 'platform';
+          }
+          const kws = currentKeywords();
+          if (kws.length > 0) {
+            const lower = readLower();
+            if (kws.some((kw) => lower.includes(kw))) {
+              return 'keyword';
             }
           }
           return null;
         },
         ...(shieldTally
-          ? shieldTally.controllerHooks((result) => result.builtInReason === 'shield')
+          ? shieldTally.controllerHooks(
+              (result) =>
+                result.builtInReason === 'shield' ||
+                (shieldOwnsKeywords && result.builtInReason === 'keyword'),
+            )
           : {}),
         fallbackFields,
-        onHide: pauseMediaIn,
-        classifyHidden: (item) => {
-          if (item.isAd === true) {
-            return 'ad';
+        onHide: (el) => pauseMediaIn(el, pierceShadow),
+        classifyHidden: (_item, result) => {
+          switch (result.builtInReason) {
+            case 'ad':
+              return 'ad';
+            case 'suggested':
+              return 'suggested';
+            case 'shield':
+            case 'extra':
+              return 'other';
+            default:
+              return 'custom';
           }
-          if (item.isSuggested === true) {
-            return 'suggested';
-          }
-          return 'custom';
         },
         conceal: {
           doc: page.doc,
@@ -261,6 +290,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           maxMs: 300,
         },
       });
+      syncController = sync;
 
       config.onSponsoredChange?.(page, hideSponsored, scope);
       sync();
@@ -297,28 +327,6 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
           sync();
         });
       }
-      if (shieldsConfig) {
-        scope.add(
-          watchContentShieldOptions(options, shieldsConfig.keys, {
-            onState: (next) => {
-              shieldState = next;
-              sync();
-            },
-            ...(shieldKeywordsKey
-              ? {
-                  onKeywords: (next: readonly string[]) => {
-                    if (shieldOwnsKeywords) {
-                      keywords = next;
-                    } else {
-                      shieldKeywords = next;
-                    }
-                    sync();
-                  },
-                }
-              : {}),
-          }),
-        );
-      }
       if (!shieldOwnsKeywords) {
         options.watch(keywordsKey, (val) => {
           const nextRaw = String(val ?? '');
@@ -326,7 +334,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
             return;
           }
           rawKeywords = nextRaw;
-          keywords = parseKeywords(rawKeywords);
+          ownKeywords = parseKeywords(rawKeywords);
           sync();
         });
       }

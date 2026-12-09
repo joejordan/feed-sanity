@@ -309,8 +309,9 @@ class SelectorSubscriber implements Subscriber {
       }
     }
     if (this.#tracked.size > 0 && batch.removesElements) {
+      const root = this.#root();
       for (const element of this.#tracked) {
-        if (!this.#inRoot(element)) {
+        if (!element.isConnected || element.getRootNode() !== root) {
           this.#leave(element);
         }
       }

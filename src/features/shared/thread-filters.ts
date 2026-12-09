@@ -76,27 +76,28 @@ export function createThreadFiltersFeature<P extends CapablePage>(
       let hideAds = options.get(adsKey) === true;
       let keywords = parseKeywords(String(options.get(keywordsKey) ?? ''));
 
-      const { sync } = createItemFilterController<ThreadRow>({
+      const { sync } = createItemFilterController<ThreadRow, 'ad' | 'keyword' | null>({
         source: threads,
         data,
         scope,
         badge,
         itemNoun: 'thread',
+        pierceShadow: false,
         hasBuiltInRules: () => hideAds || keywords.length > 0,
         shouldBuiltInHide: (row) => {
           if (hideAds && row.isAd === true) {
-            return true;
+            return 'ad';
           }
           if (keywords.length === 0) {
-            return false;
+            return null;
           }
           const text = row.readLowerText
             ? row.readLowerText()
             : (row.element.textContent ?? '').toLowerCase();
-          return keywords.some((word) => text.includes(word));
+          return keywords.some((word) => text.includes(word)) ? 'keyword' : null;
         },
         fallbackFields: fallbackRowFields,
-        classifyHidden: (row) => (row.isAd === true ? 'ad' : 'custom'),
+        classifyHidden: (_row, result) => (result.builtInReason === 'ad' ? 'ad' : 'custom'),
         persistAcrossUnmount: false,
       });
 

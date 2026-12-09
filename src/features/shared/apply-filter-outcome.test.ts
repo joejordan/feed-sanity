@@ -213,4 +213,81 @@ describe('cross-site filter-engine & applyFilterOutcome', () => {
     expect(item.querySelector(`[${OWN_ATTR}]`)).toBeNull();
     scope.dispose();
   });
+
+  it('honors showNotes + forceNote, initialRevealed + onToggleReveal, and safe text-replacement undo', () => {
+    const post = document.createElement('article');
+    const body = document.createElement('p');
+    body.textContent = 'bad word here';
+    post.append(body);
+    document.body.append(post);
+
+    const scope = new Scope();
+    // Default hide rule (note omitted -> showNote: true, forceNote: false): suppressed when showNotes is false.
+    const defaultNoteOutcome = runFilters(
+      [
+        newFilter({
+          name: 'Default note',
+          conditions: [{ ...newCondition(), values: ['bad'] }],
+          actions: [{ kind: 'hide' }],
+        }),
+      ],
+      { fields: { get: () => 'bad word here' }, element: post },
+    );
+    const suppressed = applyFilterOutcome(scope, post, defaultNoteOutcome, false, {
+      showNotes: false,
+      initialRevealed: true,
+    });
+    expect(suppressed?.hidden).toBe(true);
+    // When no note is mounted, `initialRevealed: true` must still hide the item rather than
+    // leaving it visible without a toggle while reporting `hidden: true`.
+    expect(post.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(document.body.querySelector(`[${OWN_ATTR}="filter-note"]`)).toBeNull();
+    suppressed?.dispose();
+
+    // Explicit `note: true` (`forceNote: true`) overrides `showNotes: false` and respects `initialRevealed`.
+    const forcedOutcome = runFilters(
+      [
+        newFilter({
+          name: 'Forced note',
+          conditions: [{ ...newCondition(), values: ['bad'] }],
+          actions: [{ kind: 'hide', note: true, noteText: 'Forced' }],
+        }),
+      ],
+      { fields: { get: () => 'bad word here' }, element: post },
+    );
+    const toggled: boolean[] = [];
+    const forced = applyFilterOutcome(scope, post, forcedOutcome, false, {
+      showNotes: false,
+      initialRevealed: true,
+      onToggleReveal: (revealed) => toggled.push(revealed),
+    });
+    expect(forced?.hidden).toBe(true);
+    expect(post.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    const noteBtn = document.body.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="filter-note"]`);
+    expect(noteBtn?.getAttribute('aria-expanded')).toBe('true');
+    noteBtn?.click();
+    expect(post.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(toggled).toEqual([false]);
+    forced?.dispose();
+
+    // Text replacement does not clobber host-SPA mutations on dispose.
+    const replaceOutcome = runFilters(
+      [
+        newFilter({
+          name: 'Redact',
+          conditions: [{ ...newCondition(), values: ['bad'] }],
+          actions: [{ kind: 'replace', find: 'bad', replaceWith: 'good' }],
+        }),
+      ],
+      { fields: { get: () => body.textContent ?? '' }, element: post },
+    );
+    const replaced = applyFilterOutcome(scope, post, replaceOutcome, false, {
+      pierceShadow: false,
+    });
+    expect(body.textContent).toBe('good word here');
+    body.firstChild!.nodeValue = 'fresh SPA text';
+    replaced?.dispose();
+    expect(body.textContent).toBe('fresh SPA text');
+    scope.dispose();
+  });
 });

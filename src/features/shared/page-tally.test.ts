@@ -73,4 +73,37 @@ describe('PageFilterTally', () => {
     expect(tracker.countFor(f1)).toBe(1);
     stop();
   });
+
+  it('tracks per-item hide reasons with element->ID migration and enforces FIFO maxIds cap', () => {
+    const tracker = new FilterHitTracker();
+    const tally = new PageFilterTally<'media' | 'short' | 'custom'>(tracker, 2);
+    const f1 = rule('a');
+
+    const el1 = document.createElement('div');
+    const el2 = document.createElement('div');
+    const el3 = document.createElement('div');
+
+    tally.setHidden(el1, null, true, 'media');
+    expect(tally.reasons.get(el1)).toBe('media');
+
+    // Migrates el1 -> 'id-1' without leaving stale element reason behind.
+    tally.setHidden(el1, 'id-1', true, 'short');
+    expect(tally.reasons.has(el1)).toBe(false);
+    expect(tally.reasons.get('id-1')).toBe('short');
+
+    tally.setHidden(el2, 'id-2', true, 'custom');
+    tally.setMatches(el1, 'id-1', [f1]);
+    tally.setMatches(el2, 'id-2', [f1]);
+    expect(tally.count).toBe(2);
+    expect(tracker.countFor(f1)).toBe(2);
+
+    // Adding a 3rd unique ID evicts oldest ('id-1') from hidden, reasons, and hit tokens.
+    tally.setHidden(el3, 'id-3', true, 'media');
+    tally.setMatches(el3, 'id-3', [f1]);
+    expect(tally.count).toBe(2);
+    expect(tally.reasons.has('id-1')).toBe(false);
+    expect(tally.reasons.get('id-2')).toBe('custom');
+    expect(tally.reasons.get('id-3')).toBe('media');
+    expect(tracker.countFor(f1)).toBe(2);
+  });
 });

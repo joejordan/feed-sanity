@@ -67,6 +67,17 @@ function readInstagramDomSignals(article: HTMLElement): {
 const INSTAGRAM_TEXT_PARTS: readonly string[] = ['text', 'body', 'author', 'hashtags'];
 const IG_INTERNAL_HOSTS: readonly string[] = ['instagram.com', 'instagr.am'];
 const OWN_SELECTOR = `[${OWN_ATTR}]`;
+const IG_EXPLICIT_CAPTION_SELECTOR = 'h1, [data-testid="post-caption"]';
+
+function findExplicitCaptions(article: HTMLElement): Element[] {
+  const captions: Element[] = [];
+  for (const el of article.querySelectorAll(IG_EXPLICIT_CAPTION_SELECTOR)) {
+    if (!el.closest(OWN_SELECTOR)) {
+      captions.push(el);
+    }
+  }
+  return captions;
+}
 const IG_FALLBACK_SKIP_SELECTOR = `header, footer, button, [role="button"], time, form, nav, [data-testid="post-comment-root"], ${SHORTCODE_SELECTOR}`;
 const IG_REDIRECT_HOST_RE = /l\.instagram\.com/i;
 const IG_CHROME_INTERNAL_PATH_RE =
@@ -105,12 +116,7 @@ export function readInstagramContentSignals(article: HTMLElement): ContentSignal
       break;
     }
   }
-  const explicitCaptions: Element[] = [];
-  for (const el of article.querySelectorAll('h1, [data-testid="post-caption"]')) {
-    if (!el.closest(OWN_SELECTOR)) {
-      explicitCaptions.push(el);
-    }
-  }
+  const explicitCaptions = findExplicitCaptions(article);
   const useFallback = explicitCaptions.length === 0;
   const body = extractBodySignals(useFallback ? [article] : explicitCaptions, {
     internalHosts: IG_INTERNAL_HOSTS,
@@ -145,6 +151,41 @@ export function readInstagramContentSignals(article: HTMLElement): ContentSignal
   });
 }
 
+function readExplicitCaptionText(article: HTMLElement): string {
+  const parts: string[] = [];
+  for (const el of findExplicitCaptions(article)) {
+    const text = (el.textContent ?? '').trim();
+    if (text) {
+      parts.push(text);
+    }
+  }
+  return parts.join('\n');
+}
+
+const SINGLE_POST_ROUTE = /^\/(?:p|reel)\/([A-Za-z0-9_-]{4,})(?:\/|$)/;
+
+function isFocalInstagramPost(article: HTMLElement): boolean {
+  const pathMatch = SINGLE_POST_ROUTE.exec(
+    article.ownerDocument.defaultView?.location.pathname ?? '',
+  );
+  if (!pathMatch) {
+    return false;
+  }
+  const routeCode = pathMatch[1];
+  // Compare against the DOM shortcode directly so MAIN-world PK enrichment
+  // (which replaces `item.id` with a numeric media PK) never breaks focal detection.
+  const domCode = extractShortcode(article);
+  if (domCode !== null) {
+    return domCode === routeCode;
+  }
+  // A single-post view or modal dialog `<article>` may omit a self-referential link;
+  // only treat it as focal when it lives inside the post dialog or is the primary `<main>` article.
+  return (
+    article.closest('[role="dialog"]') !== null ||
+    article.ownerDocument.querySelector('main article') === article
+  );
+}
+
 function readInstagramFields(
   article: HTMLElement,
   signals: { readonly isAd: boolean; readonly isSuggested: boolean },
@@ -152,7 +193,7 @@ function readInstagramFields(
   const fields = createLazyFields(
     {
       text: () => article.textContent ?? '',
-      body: () => fields.get('text'),
+      body: () => readExplicitCaptionText(article) || (fields.get('text') as string),
       author: () =>
         article.querySelector('header a[href^="/"]')?.textContent?.trim() ??
         article.querySelector('a[role="link"]')?.textContent?.trim() ??
@@ -200,6 +241,7 @@ export class InstagramFeed extends SiteFeed {
         readDomSignals: readInstagramDomSignals,
         readFields: readInstagramFields,
         readSignals: readInstagramContentSignals,
+        isPermalink: isFocalInstagramPost,
       },
       onBridgeActive,
     );

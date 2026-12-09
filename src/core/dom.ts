@@ -146,21 +146,63 @@ function isInsideSkipped(el: Element, boundary: ParentNode, skipAttr: string): b
   return false;
 }
 
+function collectInScope(
+  scope: ParentNode,
+  selector: string,
+  skipAttr: string | undefined,
+  out: Element[],
+): void {
+  for (const match of scope.querySelectorAll(selector)) {
+    if (!skipAttr || !isInsideSkipped(match, scope, skipAttr)) {
+      out.push(match);
+    }
+  }
+}
+
+function findFirstInScope(
+  scope: ParentNode,
+  selector: string,
+  skipAttr: string | undefined,
+): Element | null {
+  const first = scope.querySelector(selector);
+  if (!first) {
+    return null;
+  }
+  if (!skipAttr || !isInsideSkipped(first, scope, skipAttr)) {
+    return first;
+  }
+  for (const candidate of scope.querySelectorAll(selector)) {
+    if (!isInsideSkipped(candidate, scope, skipAttr)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 /**
- * Queries `selector` across `root` and any nested open `ShadowRoot`s while
- * skipping subtrees marked with `skipAttr` (such as `OWN_ATTR`).
+ * Queries `selector` across `root` and (when `pierceShadow` is true) any nested
+ * open `ShadowRoot`s while skipping subtrees marked with `skipAttr` (such as `OWN_ATTR`).
  */
-export function queryDeepAll(root: ParentNode, selector: string, skipAttr?: string): Element[] {
+export function queryDeepAll(
+  root: ParentNode,
+  selector: string,
+  skipAttr?: string,
+  pierceShadow = true,
+): Element[] {
   if (skipAttr && root instanceof Element && root.hasAttribute(skipAttr)) {
     return [];
   }
+  if (!pierceShadow) {
+    if (!skipAttr) {
+      return [...root.querySelectorAll(selector)];
+    }
+    const out: Element[] = [];
+    collectInScope(root, selector, skipAttr, out);
+    return out;
+  }
   const out: Element[] = [];
   const visitScope = (scope: ParentNode): void => {
-    for (const match of scope.querySelectorAll(selector)) {
-      if (!skipAttr || !isInsideSkipped(match, scope, skipAttr)) {
-        out.push(match);
-      }
-    }
+    collectInScope(scope, selector, skipAttr, out);
     walkElementSubtreeForShadows(scope, skipAttr, visitScope);
   };
   visitScope(root);
@@ -172,31 +214,32 @@ export function queryDeepAll(root: ParentNode, selector: string, skipAttr?: stri
 
 /**
  * Shallow-first (BFS) query for the first element matching `selector` inside
- * `root` or its nested open `ShadowRoot`s, skipping subtrees marked with `skipAttr`.
+ * `root` or (when `pierceShadow` is true) its nested open `ShadowRoot`s,
+ * skipping subtrees marked with `skipAttr`.
  */
 export function queryDeepFirst(
   root: ParentNode,
   selector: string,
   skipAttr?: string,
+  pierceShadow = true,
 ): Element | null {
   if (skipAttr && root instanceof Element && root.hasAttribute(skipAttr)) {
     return null;
   }
+  if (!pierceShadow) {
+    return findFirstInScope(root, selector, skipAttr);
+  }
   const queue: ParentNode[] =
     root instanceof Element && root.shadowRoot ? [root, root.shadowRoot] : [root];
+  const enqueue = (shadow: ShadowRoot): void => {
+    queue.push(shadow);
+  };
   for (const scope of queue) {
-    const first = scope.querySelector(selector);
-    if (first) {
-      if (!skipAttr || !isInsideSkipped(first, scope, skipAttr)) {
-        return first;
-      }
-      for (const candidate of scope.querySelectorAll(selector)) {
-        if (!isInsideSkipped(candidate, scope, skipAttr)) {
-          return candidate;
-        }
-      }
+    const found = findFirstInScope(scope, selector, skipAttr);
+    if (found) {
+      return found;
     }
-    walkElementSubtreeForShadows(scope, skipAttr, (shadow) => queue.push(shadow));
+    walkElementSubtreeForShadows(scope, skipAttr, enqueue);
   }
   return null;
 }

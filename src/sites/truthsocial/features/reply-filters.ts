@@ -9,12 +9,12 @@
 // Uses 1 px `collapse` hiding on Virtuoso `[data-index]` wrappers so
 // `react-virtuoso` never logs zero-size warnings, and stays 100% Trusted Types safe.
 
-import type { ContentHideReason, ContentShieldState } from '../../../core/content-signals';
+import type { ContentShieldState } from '../../../core/content-signals';
 import type { OptionSpec } from '../../../core/options';
+import type { ContentShieldHideReason } from '../../../features/shared/content-shields';
 import type { TruthSocialStatus } from '../statuses';
 import type { ReplyBarHideReason, ReplyFilterBarController } from './reply-filter-bar';
 import {
-  DEFAULT_CONTENT_SHIELD_STATE,
   getContentShieldTracker,
   hasActiveContentShields,
   sameContentShieldState,
@@ -24,11 +24,8 @@ import { testAgeCondition } from '../../../core/filter-engine';
 import { watchOptionScope } from '../../../core/options';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
+  bindContentShieldScope,
   buildContentShieldOptionSpecs,
-  readContentShieldKeywords,
-  readContentShieldState,
-  watchContentShieldOptions,
-  writeContentShieldState,
 } from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
 import {
@@ -76,12 +73,21 @@ export default defineTruthSocialFeature({
   setup({ page, options, data, scope, badge }) {
     const shieldTracker = getContentShieldTracker(data);
 
-    let matchPosts = false;
-    let postShieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
-    let ownShieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
-    let keywords: string[] = [];
     let showFilterBar = true;
     let revealAllActive = false;
+    let ready = false;
+    const syncIfReady = (): void => {
+      if (ready && !scope.disposed) {
+        syncAll();
+      }
+    };
+
+    const shieldBinding = bindContentShieldScope(options, scope, {
+      keys: TS_REPLY_SHIELD_KEYS,
+      matchPrimaryKey: TS_REPLIES_MATCH_POSTS_KEY,
+      primaryKeys: TS_POST_SHIELD_KEYS,
+      onChange: syncIfReady,
+    });
 
     const hiddenReasons = new Map<string | HTMLElement, ReplyBarHideReason>();
     let shieldHiddenCount = 0;
@@ -120,11 +126,8 @@ export default defineTruthSocialFeature({
     let bar: ReplyFilterBarController | null = null;
     let uiFlushQueued = false;
 
-    const effectiveShields = (): ContentShieldState =>
-      matchPosts ? postShieldState : ownShieldState;
-
     const hasHideRule = (): boolean =>
-      hasActiveContentShields(effectiveShields()) || keywords.length > 0;
+      hasActiveContentShields(shieldBinding.getState()) || shieldBinding.getKeywords().length > 0;
 
     const emitShieldCount = (): void => {
       if (!scope.disposed) {
@@ -146,44 +149,25 @@ export default defineTruthSocialFeature({
       shieldTracker.clearScope('replies');
     });
 
-    const classifyReplyHide = (status: TruthSocialStatus): ContentHideReason | 'keyword' | null =>
-      classifyStatusContentShield(status, effectiveShields(), keywords);
-
-    let ready = false;
-    let batching = false;
-    const syncIfReady = (): void => {
-      if (ready && !batching && !scope.disposed) {
-        syncAll();
-      }
-    };
+    const classifyReplyHide = (status: TruthSocialStatus): ContentShieldHideReason | null =>
+      classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords());
 
     /** Updates reply shields from the top bar or floating dock, detaching cleanly from `matchPosts` if needed. */
     const updateReplyShieldsFromBar = (
       patch: (current: ContentShieldState) => ContentShieldState,
     ): void => {
       const wasRevealed = revealAllActive;
-      const cur = effectiveShields();
+      const cur = shieldBinding.getState();
       const next = patch(cur);
       if (!wasRevealed && sameContentShieldState(cur, next)) {
         return;
       }
       revealAllActive = false;
-      batching = true;
-      try {
-        const writes: Promise<void>[] = [
-          writeContentShieldState(options, TS_REPLY_SHIELD_KEYS, next),
-        ];
-        if (matchPosts) {
-          writes.push(options.set(TS_REPLIES_MATCH_POSTS_KEY, false));
-        }
-        void Promise.all(writes);
-      } finally {
-        batching = false;
-      }
-      syncAll();
+      void shieldBinding.writeOwnState(next);
     };
 
     const flushBar = (): void => {
+      uiFlushQueued = false;
       if (scope.disposed) {
         return;
       }
@@ -213,8 +197,8 @@ export default defineTruthSocialFeature({
           hiddenReasons,
           hasHideRule: hasHideRule(),
           revealAllActive,
-          matchPosts,
-          shields: effectiveShields(),
+          matchPosts: shieldBinding.isMatchingPrimary(),
+          shields: shieldBinding.getState(),
         });
       }
     };
@@ -225,23 +209,22 @@ export default defineTruthSocialFeature({
       }
       uiFlushQueued = true;
       queueMicrotask(() => {
-        uiFlushQueued = false;
-        flushBar();
+        if (uiFlushQueued) {
+          flushBar();
+        }
       });
     };
 
     const replySource = filterStatusSource(page.statuses, (status) => status.isReply);
 
-    const { sync } = createItemFilterController<
-      TruthSocialStatus,
-      ContentHideReason | 'keyword' | null
-    >({
+    const { sync } = createItemFilterController<TruthSocialStatus, ContentShieldHideReason | null>({
       source: replySource,
       data,
       scope,
       badge,
       itemNoun: 'reply',
       hideMode: 'collapse',
+      pierceShadow: false,
       hasBuiltInRules: hasHideRule,
       isPaused: () => revealAllActive,
       shouldBuiltInHide: classifyReplyHide,
@@ -270,8 +253,9 @@ export default defineTruthSocialFeature({
         scheduleBarFlush();
       },
       fallbackFields: (status) => status.readFields(),
-      classifyHidden: () => 'custom',
-      onHide: pauseMediaIn,
+      classifyHidden: (_status, result) =>
+        result.customHidden || result.builtInReason === 'keyword' ? 'custom' : 'other',
+      onHide: (el) => pauseMediaIn(el, false),
       testCondition: (status) => (condition, ctx) =>
         condition.kind === 'age'
           ? testAgeCondition(condition, status.postedAt, ctx.now)
@@ -325,41 +309,6 @@ export default defineTruthSocialFeature({
       }),
     );
 
-    // Watch `TS_POST_SHIELD_KEYS` directly ONLY while `matchPosts` is enabled (no dependency
-    // on `ts_feed_filters`, zero wasted work when `matchPosts` is off).
-    watchOptionScope(options, scope, TS_REPLIES_MATCH_POSTS_KEY, (matchScope) => {
-      matchPosts = true;
-      postShieldState = readContentShieldState(options, TS_POST_SHIELD_KEYS);
-      matchScope.add(
-        watchContentShieldOptions(options, TS_POST_SHIELD_KEYS, {
-          onState: (next) => {
-            postShieldState = next;
-            syncIfReady();
-          },
-        }),
-      );
-      matchScope.add(() => {
-        matchPosts = false;
-        syncIfReady();
-      });
-      syncIfReady();
-    });
-
-    scope.add(
-      watchContentShieldOptions(options, TS_REPLY_SHIELD_KEYS, {
-        onState: (next) => {
-          ownShieldState = next;
-          if (!matchPosts) {
-            syncIfReady();
-          }
-        },
-        onKeywords: (next) => {
-          keywords = [...next];
-          syncIfReady();
-        },
-      }),
-    );
-
     options.watch('ts_replies_show_filter_bar', (val) => {
       showFilterBar = val === true;
       if (ready && !scope.disposed) {
@@ -367,8 +316,6 @@ export default defineTruthSocialFeature({
       }
     });
 
-    ownShieldState = readContentShieldState(options, TS_REPLY_SHIELD_KEYS);
-    keywords = readContentShieldKeywords(options, TS_REPLY_SHIELD_KEYS);
     ready = true;
     syncAll();
     emitShieldCount();

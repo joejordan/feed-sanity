@@ -94,10 +94,16 @@ export default defineHackerNewsFeature({
       scope,
       badge,
       itemNoun: 'story',
+      pierceShadow: false,
       hasBuiltInRules: () => hideJobs || hideAsk || hideShow || keywords.length > 0,
       shouldBuiltInHide,
       fallbackFields: (story) => story.readFields(),
-      classifyHidden: (story) => (story.isJob ? 'ad' : 'custom'),
+      classifyHidden: (story, result) => {
+        if (result.customHidden) {
+          return 'custom';
+        }
+        return hideJobs && story.isJob ? 'ad' : 'custom';
+      },
       testCondition: (story) =>
         story.postedAt
           ? (condition, ctx) =>

@@ -9,9 +9,9 @@ import type { HideMode } from '../../core/surface';
 import { queryDeepAll, walkDeepTextNodes } from '../../core/dom';
 import { hideElement, OWN_ATTR } from '../../core/surface';
 
-/** Pauses any playing `<video>` or `<audio>` descendants (piercing open shadow roots, skipping own UI). */
-export function pauseMediaIn(root: ParentNode): void {
-  for (const media of queryDeepAll(root, 'video, audio', OWN_ATTR)) {
+/** Pauses any playing `<video>` or `<audio>` descendants (skipping own UI). */
+export function pauseMediaIn(root: ParentNode, pierceShadow = true): void {
+  for (const media of queryDeepAll(root, 'video, audio', OWN_ATTR, pierceShadow)) {
     if (media instanceof HTMLMediaElement && !media.paused) {
       media.pause();
     }
@@ -26,10 +26,10 @@ export function parseKeywords(raw: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-/** The matches of `selector` inside `root`, through open shadow roots. A bad selector finds nothing. */
-function queryTargets(root: HTMLElement, selector: string): Element[] {
+/** The matches of `selector` inside `root` (optionally through open shadow roots). A bad selector finds nothing. */
+function queryTargets(root: HTMLElement, selector: string, pierceShadow: boolean): Element[] {
   try {
-    return queryDeepAll(root, selector, OWN_ATTR);
+    return queryDeepAll(root, selector, OWN_ATTR, pierceShadow);
   } catch {
     return [];
   }
@@ -118,23 +118,24 @@ const NOTE_BUTTON_CSS = [
 function createHideNote(
   element: HTMLElement,
   hiding: FilterHiding,
+  initialRevealed: boolean,
   onToggleReveal: (revealed: boolean) => void,
 ): HTMLButtonElement {
   const doc = element.ownerDocument ?? document;
   const note = doc.createElement('button');
   note.type = 'button';
   note.setAttribute(OWN_ATTR, 'filter-note');
-  note.setAttribute('aria-expanded', 'false');
+  note.setAttribute('aria-expanded', String(initialRevealed));
   const label = doc.createElement('span');
   label.textContent = hiding.label;
   label.style.cssText = NOTE_LABEL_CSS;
   const pill = doc.createElement('span');
-  pill.textContent = 'Show';
+  pill.textContent = initialRevealed ? 'Hide' : 'Show';
   pill.style.cssText = NOTE_PILL_CSS;
   note.append(label, pill);
   note.style.cssText = NOTE_BUTTON_CSS;
 
-  let revealed = false;
+  let revealed = initialRevealed;
   note.addEventListener('click', () => {
     revealed = !revealed;
     note.setAttribute('aria-expanded', String(revealed));
@@ -155,8 +156,9 @@ function applyTextReplacements(
   root: HTMLElement,
   replacements: FilterOutcome['replacements'],
   itemScope: Scope,
+  pierceShadow: boolean,
 ): void {
-  const originals: [node: Text, before: string][] = [];
+  const originals: [node: Text, before: string, after: string][] = [];
   walkDeepTextNodes(
     root,
     (textNode) => {
@@ -169,16 +171,20 @@ function applyTextReplacements(
         after = after.replace(find, replaceWith);
       }
       if (after !== before) {
-        originals.push([textNode, before]);
+        originals.push([textNode, before, after]);
         textNode.nodeValue = after;
       }
     },
-    { skipTags: SKIP_REPLACE_TAGS, skipAttr: OWN_ATTR },
+    { skipTags: SKIP_REPLACE_TAGS, skipAttr: OWN_ATTR, pierceShadow },
   );
   if (originals.length > 0) {
     itemScope.add(() => {
-      for (const [textNode, before] of originals.toReversed()) {
-        textNode.nodeValue = before;
+      for (let i = originals.length - 1; i >= 0; i--) {
+        const [textNode, before, after] = originals[i]!;
+        // Only restore if the host SPA did not overwrite the text node in place.
+        if (textNode.nodeValue === after) {
+          textNode.nodeValue = before;
+        }
       }
     });
   }
@@ -194,6 +200,14 @@ const BUILT_IN_HIDING: FilterHiding = Object.freeze({
 export interface ApplyFilterOutcomeOptions {
   readonly onHide?: (element: HTMLElement) => void;
   readonly hideMode?: Extract<HideMode, 'none' | 'collapse'>;
+  /** Whether selector/media/text queries pierce open `ShadowRoot`s (default `true`). */
+  readonly pierceShadow?: boolean;
+  /** Site-level default for showing hide notes when `hiding.forceNote` is false (default `true`). */
+  readonly showNotes?: boolean;
+  /** Starts the item in its revealed state while keeping the hide note mounted. */
+  readonly initialRevealed?: boolean;
+  /** Notified whenever the user clicks a hide note's Show/Hide toggle. */
+  readonly onToggleReveal?: (revealed: boolean) => void;
 }
 
 /**
@@ -205,12 +219,21 @@ export function applyFilterOutcome(
   parentScope: Scope,
   element: HTMLElement,
   outcome: FilterOutcome,
-  builtInHide: boolean,
+  builtInHide: boolean | FilterHiding,
   options: ApplyFilterOutcomeOptions = {},
 ): AppliedFilterState | null {
-  const { onHide, hideMode = 'none' } = options;
-  const hiding: FilterHiding | null =
-    outcome.hiding ?? (builtInHide && !outcome.kept ? BUILT_IN_HIDING : null);
+  const {
+    onHide,
+    hideMode = 'none',
+    pierceShadow = true,
+    showNotes = true,
+    initialRevealed = false,
+    onToggleReveal,
+  } = options;
+  let hiding: FilterHiding | null = outcome.hiding;
+  if (!hiding && !outcome.kept && builtInHide) {
+    hiding = builtInHide === true ? BUILT_IN_HIDING : builtInHide;
+  }
   const hasEffects =
     hiding !== null ||
     outcome.classes.length > 0 ||
@@ -223,18 +246,26 @@ export function applyFilterOutcome(
   const itemScope = parentScope.child();
 
   if (hiding) {
-    onHide?.(element);
-    const inItemNote = hideMode === 'collapse' && hiding.showNote;
+    const renderNote = hiding.forceNote || (showNotes && hiding.showNote);
+    const inItemNote = hideMode === 'collapse' && renderNote;
     const effectiveMode: HideMode = inItemNote ? 'children' : hideMode;
-    let releaseHide: (() => void) | undefined = hideElement(itemScope, element, effectiveMode);
-    if (hiding.showNote && (inItemNote || element.parentNode)) {
-      const note = createHideNote(element, hiding, (revealed) => {
+    const canRenderNote = renderNote && (inItemNote || element.parentNode !== null);
+    const startRevealed = initialRevealed && canRenderNote;
+    let releaseHide: (() => void) | undefined;
+    if (!startRevealed) {
+      onHide?.(element);
+      releaseHide = hideElement(itemScope, element, effectiveMode);
+    }
+    if (canRenderNote) {
+      const note = createHideNote(element, hiding, startRevealed, (revealed) => {
         if (revealed) {
           releaseHide?.();
           releaseHide = undefined;
         } else if (!releaseHide && !itemScope.disposed) {
+          onHide?.(element);
           releaseHide = hideElement(itemScope, element, effectiveMode);
         }
+        onToggleReveal?.(revealed);
       });
       if (inItemNote) {
         element.prepend(note);
@@ -259,12 +290,14 @@ export function applyFilterOutcome(
     }
   }
 
-  applyClassesAndStyles(itemScope, outcome, (selector) =>
-    selector ? queryTargets(element, selector) : [element],
-  );
+  if (outcome.classes.length > 0 || outcome.styles.length > 0) {
+    applyClassesAndStyles(itemScope, outcome, (selector) =>
+      selector ? queryTargets(element, selector, pierceShadow) : [element],
+    );
+  }
 
   if (outcome.replacements.length > 0) {
-    applyTextReplacements(element, outcome.replacements, itemScope);
+    applyTextReplacements(element, outcome.replacements, itemScope, pierceShadow);
   }
 
   return {

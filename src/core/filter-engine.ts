@@ -4,6 +4,7 @@
 // `FilterOutcome`: whether to hide or keep the item, plus the classes, inline
 // styles, text replacements and read state that matching filters asked for.
 
+import type { ContentSignals } from './content-signals';
 import type {
   Action,
   AgeCondition,
@@ -72,6 +73,62 @@ export function createLazyFields(
   };
 }
 
+/** Canonical `FilterFields` part names populated lazily by `withContentSignalFields`. */
+export const CONTENT_SIGNAL_FIELD_NAMES: ReadonlySet<string> = new Set([
+  'word_count',
+  'emoji_count',
+  'mention_count',
+  'hashtag_count',
+  'has_media',
+  'media_only',
+  'has_external_link',
+]);
+
+/**
+ * Wraps `fields` to expose standard `ContentSignals` parts (`word_count`,
+ * `emoji_count`, `mention_count`, `hashtag_count`, `has_media`, `media_only`,
+ * `has_external_link`) lazily to custom `Filter` rules when not already
+ * provided by the site's own field reader.
+ */
+export function withContentSignalFields(
+  fields: FilterFields,
+  readSignals: () => ContentSignals,
+): FilterFields {
+  let cachedSignals: ContentSignals | undefined;
+  const signals = (): ContentSignals => {
+    cachedSignals ??= readSignals();
+    return cachedSignals;
+  };
+  return {
+    ...(fields.textParts ? { textParts: fields.textParts } : {}),
+    ...(fields.set ? { set: fields.set } : {}),
+    get(name) {
+      const direct = fields.get(name);
+      if (direct !== null) {
+        return direct;
+      }
+      switch (name) {
+        case 'word_count':
+          return String(signals().wordCount);
+        case 'emoji_count':
+          return String(signals().emojiCount);
+        case 'mention_count':
+          return String(signals().mentionCount);
+        case 'hashtag_count':
+          return String(signals().hashtagCount);
+        case 'has_media':
+          return signals().hasMedia ? 'media' : null;
+        case 'media_only':
+          return signals().isMediaOnly ? 'media_only' : null;
+        case 'has_external_link':
+          return signals().hasExternalLink ? 'external_link' : null;
+        default:
+          return null;
+      }
+    },
+  };
+}
+
 export interface ConditionResult {
   readonly matched: boolean;
   /** The text that matched, for `{match}` in notes. */
@@ -80,8 +137,10 @@ export interface ConditionResult {
 
 export interface FilterContext {
   readonly fields: FilterFields;
-  /** Root for element conditions; searched through open shadow roots. */
+  /** Root for element conditions; searched through open shadow roots when `pierceShadow` is true. */
   readonly element?: Element;
+  /** Whether element conditions descend into open `ShadowRoot`s (default `true`). */
+  readonly pierceShadow?: boolean;
   /** Clock for weekday and age conditions (default: `new Date()`). */
   readonly now?: () => Date;
   /** What an item is called in default note text (`'post'`, `'thread'`, ...). */
@@ -480,7 +539,8 @@ function testElement(condition: ElementCondition, context: FilterContext): Condi
       context.element.ownerDocument.createElement('div').querySelectorAll(selector);
       selectorValidity.set(condition, true);
     }
-    found = queryDeepFirst(context.element, selector, OWN_ATTR) !== null;
+    found =
+      queryDeepFirst(context.element, selector, OWN_ATTR, context.pierceShadow ?? true) !== null;
   } catch (error) {
     selectorValidity.set(condition, false);
     context.report?.(`Filter selector does not parse: ${selector}`, error);

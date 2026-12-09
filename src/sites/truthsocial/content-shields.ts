@@ -1,11 +1,17 @@
 // Truth Social Content Shields option-key wiring shared by `feed-filters`,
 // `reply-filters`, `truthSocialSite.createPanels`, and standalone Settings.
 
-import type { ContentHideReason, ContentShieldState } from '../../core/content-signals';
-import type { ContentShieldsConfig } from '../../features/shared/content-shields';
+import type { ContentShieldState } from '../../core/content-signals';
+import type {
+  ContentShieldHideReason,
+  ContentShieldsConfig,
+} from '../../features/shared/content-shields';
 import type { TruthSocialStatus } from './statuses';
-import { evaluateContentShields, hasActiveContentShields } from '../../core/content-signals';
-import { contentShieldKeys } from '../../features/shared/content-shields';
+import { hasActiveContentShields } from '../../core/content-signals';
+import {
+  classifyContentShieldItem,
+  contentShieldKeys,
+} from '../../features/shared/content-shields';
 
 export const TS_POST_SHIELD_KEYS = contentShieldKeys('ts_posts', 'ts_keywords');
 export const TS_REPLY_SHIELD_KEYS = contentShieldKeys('ts_replies', 'ts_reply_keywords');
@@ -16,23 +22,11 @@ export function classifyStatusContentShield(
   status: TruthSocialStatus,
   state: ContentShieldState,
   keywords: readonly string[],
-): ContentHideReason | 'keyword' | null {
-  if (status.pending) {
+): ContentShieldHideReason | null {
+  if (status.pending || (!hasActiveContentShields(state) && keywords.length === 0)) {
     return null;
   }
-  if (hasActiveContentShields(state)) {
-    const shieldReason = evaluateContentShields(status.signals, state);
-    if (shieldReason !== null) {
-      return shieldReason;
-    }
-  }
-  if (keywords.length > 0) {
-    const lower = status.readLowerText();
-    if (keywords.some((word) => lower.includes(word))) {
-      return 'keyword';
-    }
-  }
-  return null;
+  return classifyContentShieldItem(state, keywords, () => status.signals, status.readLowerText);
 }
 
 export const TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG: ContentShieldsConfig = {

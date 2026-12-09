@@ -6,25 +6,19 @@
 //   tag-only posts, @mention spam thresholds, emojis, minimum written words,
 //   and muted words) + full custom Filter Rules
 
-import type { ContentShieldState } from '../../../core/content-signals';
 import type { OptionSpec } from '../../../core/options';
 import type { Scope } from '../../../core/scope';
 import type { TruthSocialStatus } from '../statuses';
-import {
-  DEFAULT_CONTENT_SHIELD_STATE,
-  hasActiveContentShields,
-} from '../../../core/content-signals';
+import { hasActiveContentShields } from '../../../core/content-signals';
 import { addStyle } from '../../../core/dom';
 import { testAgeCondition } from '../../../core/filter-engine';
 import { getNerdStatsRecorder } from '../../../core/nerd-stats';
 import { COLLAPSE_HIDE_DECLARATIONS } from '../../../core/surface';
 import { pauseMediaIn } from '../../../features/shared/apply-filter-outcome';
 import {
+  bindContentShieldScope,
   buildContentShieldOptionSpecs,
   createShieldScopeTally,
-  readContentShieldKeywords,
-  readContentShieldState,
-  watchContentShieldOptions,
 } from '../../../features/shared/content-shields';
 import { createItemFilterController } from '../../../features/shared/item-filters';
 import { classifyStatusContentShield, TS_POST_SHIELD_KEYS } from '../content-shields';
@@ -109,8 +103,22 @@ export default defineTruthSocialFeature({
       hideQuotes: false,
       hideGroupPosts: false,
     };
-    let shieldState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
-    let keywords: readonly string[] = [];
+    let ready = false;
+    let syncController: (() => void) | undefined;
+    const syncIfReady = (updateAds = false): void => {
+      if (!ready || scope.disposed) {
+        return;
+      }
+      if (updateAds) {
+        syncAdSlots();
+      }
+      syncController?.();
+    };
+
+    const shieldBinding = bindContentShieldScope(options, scope, {
+      keys: TS_POST_SHIELD_KEYS,
+      onChange: () => syncIfReady(),
+    });
 
     let statusBadgeCount = 0;
     // Track Virtuoso GPT ad rows cumulatively by `data-index` on the current page
@@ -202,27 +210,34 @@ export default defineTruthSocialFeature({
       }
     };
 
-    const matchesPlatformShield = (status: TruthSocialStatus): boolean => {
+    const shouldBuiltInHide = (
+      status: TruthSocialStatus,
+    ): 'ad' | 'platform' | 'shield' | 'keyword' | null => {
       if (flags.hideAds && status.isAd && truthSocialPageType() !== 'boosts') {
-        return true;
+        return 'ad';
       }
-      if (flags.hideReTruths && status.isReTruth) {
-        return true;
-      }
-      if (flags.hideQuotes && status.isQuoted) {
-        return true;
-      }
-      return flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group';
-    };
-
-    const shouldBuiltInHide = (status: TruthSocialStatus): 'platform' | 'shield' | null => {
-      if (matchesPlatformShield(status)) {
+      if (
+        (flags.hideReTruths && status.isReTruth) ||
+        (flags.hideQuotes && status.isQuoted) ||
+        (flags.hideGroupPosts && status.isGroup && truthSocialPageType() !== 'group')
+      ) {
         return 'platform';
       }
-      return classifyStatusContentShield(status, shieldState, keywords) === null ? null : 'shield';
+      const shieldReason = classifyStatusContentShield(
+        status,
+        shieldBinding.getState(),
+        shieldBinding.getKeywords(),
+      );
+      if (shieldReason === null) {
+        return null;
+      }
+      return shieldReason === 'keyword' ? 'keyword' : 'shield';
     };
 
-    const { sync } = createItemFilterController<TruthSocialStatus, 'platform' | 'shield' | null>({
+    const { sync } = createItemFilterController<
+      TruthSocialStatus,
+      'ad' | 'platform' | 'shield' | 'keyword' | null
+    >({
       source: filterStatusSource(page.statuses, (status) => !status.isReply),
       data,
       scope,
@@ -232,34 +247,36 @@ export default defineTruthSocialFeature({
       },
       itemNoun: 'post',
       hideMode: 'collapse',
+      pierceShadow: false,
       hasBuiltInRules: () =>
         flags.hideAds ||
         flags.hideReTruths ||
         flags.hideQuotes ||
         flags.hideGroupPosts ||
-        hasActiveContentShields(shieldState) ||
-        keywords.length > 0,
+        hasActiveContentShields(shieldBinding.getState()) ||
+        shieldBinding.getKeywords().length > 0,
       shouldBuiltInHide,
-      ...shieldTally.controllerHooks((result) => result.builtInReason === 'shield'),
+      ...shieldTally.controllerHooks(
+        (result) => result.builtInReason === 'shield' || result.builtInReason === 'keyword',
+      ),
       fallbackFields: (status) => status.readFields(),
-      classifyHidden: (status) => (status.isAd ? 'ad' : 'custom'),
-      onHide: pauseMediaIn,
+      classifyHidden: (_status, result) => {
+        if (result.customHidden || result.builtInReason === 'keyword') {
+          return 'custom';
+        }
+        if (result.builtInReason === 'ad') {
+          return 'ad';
+        }
+        return 'other';
+      },
+      onHide: (el) => pauseMediaIn(el, false),
       testCondition: (status) => (condition, ctx) =>
         condition.kind === 'age'
           ? testAgeCondition(condition, status.postedAt, ctx.now)
           : undefined,
     });
 
-    let ready = false;
-    const syncIfReady = (updateAds = false): void => {
-      if (!ready || scope.disposed) {
-        return;
-      }
-      if (updateAds) {
-        syncAdSlots();
-      }
-      sync();
-    };
+    syncController = sync;
 
     const watchPlatformFlag = (
       optionKey: 'ts_hide_ads' | 'ts_hide_retruths' | 'ts_hide_quotes' | 'ts_hide_group_posts',
@@ -277,21 +294,6 @@ export default defineTruthSocialFeature({
     watchPlatformFlag('ts_hide_quotes', 'hideQuotes');
     watchPlatformFlag('ts_hide_group_posts', 'hideGroupPosts');
 
-    scope.add(
-      watchContentShieldOptions(options, TS_POST_SHIELD_KEYS, {
-        onState: (next) => {
-          shieldState = next;
-          syncIfReady();
-        },
-        onKeywords: (next) => {
-          keywords = next;
-          syncIfReady();
-        },
-      }),
-    );
-
-    shieldState = readContentShieldState(options, TS_POST_SHIELD_KEYS);
-    keywords = readContentShieldKeywords(options, TS_POST_SHIELD_KEYS);
     ready = true;
     syncAdSlots();
     sync();

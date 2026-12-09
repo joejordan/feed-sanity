@@ -132,33 +132,66 @@ export function readXContentSignals(article: HTMLElement): ContentSignals {
   });
 }
 
+function allOutsideQuote(
+  article: HTMLElement,
+  selector: string,
+  quoteRoot: Element | null,
+): Element[] {
+  const matches = [...article.querySelectorAll(selector)];
+  return quoteRoot ? matches.filter((el) => !quoteRoot.contains(el)) : matches;
+}
+
+function isFocalTweet(article: HTMLElement, id: string | null): boolean {
+  const pathMatch = STATUS_LINK.exec(article.ownerDocument.defaultView?.location.pathname ?? '');
+  if (!pathMatch) {
+    return false;
+  }
+  const routeId = pathMatch[1];
+  if (id !== null) {
+    return id === routeId;
+  }
+  return article.querySelector(`a[href*="/status/${routeId}"]`) !== null;
+}
+
 function readXFields(
   article: HTMLElement,
   signals: { readonly isAd: boolean; readonly isSuggested: boolean },
 ): FilterFields {
+  let cachedQuoteRoot: Element | null | undefined;
+  const getQuoteRoot = (): Element | null => {
+    if (cachedQuoteRoot === undefined) {
+      cachedQuoteRoot = findQuotedTweetRoot(article);
+    }
+    return cachedQuoteRoot;
+  };
   const fields = createLazyFields(
     {
       text: () => article.textContent ?? '',
       body: () => {
-        const direct = article.querySelector('[data-testid="tweetText"]')?.textContent;
+        const direct = firstOutsideQuote(
+          article,
+          '[data-testid="tweetText"]',
+          getQuoteRoot(),
+        )?.textContent;
         return direct || (fields.get('text') as string);
       },
-      author: () => article.querySelector('[data-testid="User-Name"]')?.textContent ?? '',
+      author: () =>
+        firstOutsideQuote(article, '[data-testid="User-Name"]', getQuoteRoot())?.textContent ?? '',
       hashtags: () =>
         listPart(
-          [...article.querySelectorAll('a[href^="/hashtag/"]')].map((a) =>
+          allOutsideQuote(article, 'a[href^="/hashtag/"]', getQuoteRoot()).map((a) =>
             (a.textContent ?? '').trim().replace(/^#/, ''),
           ),
         ),
       link_urls: () =>
         listPart(
-          [...article.querySelectorAll('a[href]')]
+          allOutsideQuote(article, 'a[href]', getQuoteRoot())
             .map((a) => a.getAttribute('href') ?? '')
             .filter((href) => href.startsWith('http')),
         ),
       image_text: () =>
         listPart(
-          [...article.querySelectorAll('img[alt]')]
+          allOutsideQuote(article, 'img[alt]', getQuoteRoot())
             .map((img) => img.getAttribute('alt')?.trim() ?? '')
             .filter((alt) => alt !== 'Image'),
         ),
@@ -202,6 +235,7 @@ export class XFeed extends SiteFeed {
         },
         readFields: readXFields,
         readSignals: readXContentSignals,
+        isPermalink: isFocalTweet,
       },
       onBridgeActive,
     );

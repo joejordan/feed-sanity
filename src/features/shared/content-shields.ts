@@ -2,7 +2,9 @@
 // site-agnostic Content Shields (media, links, tag-only, @mentions, emojis, min words).
 
 import type {
+  ContentHideReason,
   ContentShieldState,
+  ContentSignals,
   EmojiFilterMode,
   LinkFilterMode,
   MediaFilterMode,
@@ -13,11 +15,15 @@ import type { FilterableItem, ItemEvaluationResult } from './item-filters';
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
   DEFAULT_MENTION_SPAM_MAX,
+  evaluateContentShields,
   getContentShieldTracker,
+  hasActiveContentShields,
   normalizeContentShieldState,
 } from '../../core/content-signals';
 import { DEFAULT_EMOJI_SPAM_MAX } from '../../core/emoji';
+import { watchOptionScope } from '../../core/options';
 import { parseKeywords } from './apply-filter-outcome';
+import { DEFAULT_MAX_TALLY_IDS, trimFifo } from './page-tally';
 
 export interface ContentShieldOptionKeys {
   readonly mediaMode: string;
@@ -117,9 +123,11 @@ export function createShieldScopeTally(
   data: object,
   scope: Scope,
   scopeId = 'posts',
+  maxIds = DEFAULT_MAX_TALLY_IDS,
 ): ShieldScopeTally {
   const tracker = getContentShieldTracker(data);
   const hidden = new Set<string | HTMLElement>();
+  const cap = Math.max(1, maxIds);
 
   const flush = (): void => {
     if (!scope.disposed) {
@@ -140,6 +148,7 @@ export function createShieldScopeTally(
     }
     if (isHidden) {
       hidden.add(key);
+      trimFifo(hidden, cap);
     } else {
       hidden.delete(key);
     }
@@ -328,6 +337,133 @@ export async function writeContentShieldState(
     }
   }
   await Promise.all(writes);
+}
+
+export type ContentShieldHideReason = ContentHideReason | 'keyword';
+
+/**
+ * Evaluates Content Shields and muted keywords lazily: reads `readSignals()`
+ * only when at least one shield is active, and `readLowerText()` only when
+ * muted keywords are configured.
+ */
+export function classifyContentShieldItem(
+  state: ContentShieldState,
+  keywords: readonly string[],
+  readSignals: (() => ContentSignals) | undefined,
+  readLowerText: () => string,
+): ContentShieldHideReason | null {
+  if (readSignals && hasActiveContentShields(state)) {
+    const shieldReason = evaluateContentShields(readSignals(), state);
+    if (shieldReason !== null) {
+      return shieldReason;
+    }
+  }
+  if (keywords.length > 0) {
+    const lower = readLowerText();
+    if (keywords.some((word) => lower.includes(word))) {
+      return 'keyword';
+    }
+  }
+  return null;
+}
+
+export interface ContentShieldScopeBinding {
+  readonly getState: () => ContentShieldState;
+  readonly getKeywords: () => readonly string[];
+  readonly isMatchingPrimary: () => boolean;
+  /** Writes a shield patch to this scope's own keys, detaching `matchPrimaryKey` if enabled. */
+  readonly writeOwnState: (next: ContentShieldState) => Promise<void>;
+}
+
+/**
+ * Binds a Content Shield scope's option watchers—including optional
+ * `matchPrimaryKey` inheritance that subscribes to `primaryKeys` ONLY while
+ * inheritance is enabled (zero wasted work when turned off).
+ */
+export function bindContentShieldScope(
+  options: Pick<Options, 'get' | 'set' | 'watch'>,
+  scope: Scope,
+  config: {
+    readonly keys: ContentShieldOptionKeys;
+    readonly matchPrimaryKey?: string;
+    readonly primaryKeys?: ContentShieldOptionKeys;
+    readonly onChange: () => void;
+  },
+): ContentShieldScopeBinding {
+  let matchPrimary = false;
+  let primaryState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
+  let ownState: ContentShieldState = readContentShieldState(options, config.keys);
+  let keywords: readonly string[] = readContentShieldKeywords(options, config.keys);
+  let batching = false;
+  let ready = false;
+
+  const notifyIfReady = (): void => {
+    if (ready && !batching && !scope.disposed) {
+      config.onChange();
+    }
+  };
+
+  if (config.matchPrimaryKey && config.primaryKeys) {
+    const primaryKeys = config.primaryKeys;
+    watchOptionScope(options, scope, config.matchPrimaryKey, (matchScope) => {
+      matchPrimary = true;
+      primaryState = readContentShieldState(options, primaryKeys);
+      matchScope.add(
+        watchContentShieldOptions(options, primaryKeys, {
+          onState: (next) => {
+            primaryState = next;
+            notifyIfReady();
+          },
+        }),
+      );
+      matchScope.add(() => {
+        matchPrimary = false;
+        notifyIfReady();
+      });
+      notifyIfReady();
+    });
+  }
+
+  scope.add(
+    watchContentShieldOptions(options, config.keys, {
+      onState: (next) => {
+        ownState = next;
+        if (!matchPrimary) {
+          notifyIfReady();
+        }
+      },
+      onKeywords: (next) => {
+        keywords = next;
+        notifyIfReady();
+      },
+    }),
+  );
+
+  ready = true;
+
+  return {
+    getState: () => (matchPrimary ? primaryState : ownState),
+    getKeywords: () => keywords,
+    isMatchingPrimary: () => matchPrimary,
+    writeOwnState: async (next) => {
+      const wasMatching = matchPrimary;
+      ownState = next;
+      matchPrimary = false;
+      let pending: Promise<unknown>;
+      batching = true;
+      try {
+        const writes: Promise<void>[] = [writeContentShieldState(options, config.keys, next)];
+        if (wasMatching && config.matchPrimaryKey) {
+          writes.push(options.set(config.matchPrimaryKey, false));
+        }
+        pending = Promise.all(writes);
+      } finally {
+        batching = false;
+      }
+      notifyIfReady();
+      await pending;
+    },
+  };
 }
 
 /** Lists all option keys belonging to `keys` (for subscriptions / watchers). */

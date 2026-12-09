@@ -44,6 +44,8 @@ export interface SiteFeedConfig {
   readonly readFields?: (element: HTMLElement, signals: SiteFeedItemSignals) => FilterFields;
   /** Optional lazy Content Signals extractor for cross-site Content Shields. */
   readonly readSignals?: (element: HTMLElement, signals: SiteFeedItemSignals) => ContentSignals;
+  /** Optional predicate identifying the focal item on a single-item permalink route. */
+  readonly isPermalink?: (element: HTMLElement, id: string | null) => boolean;
 }
 
 function sameShallowRecord(
@@ -72,6 +74,7 @@ export class SiteFeed implements FeedCapability {
   readonly #log: ReturnType<typeof createLogger>;
 
   readonly #tracked = new Map<HTMLElement, SiteFeedItem>();
+  readonly #lowerTextCache = new WeakMap<HTMLElement, string>();
   readonly #identifying = new Map<HTMLElement, AbortController>();
   readonly #trackListeners: Listeners<[SiteFeedItem]>;
   readonly #untrackListeners: Listeners<[SiteFeedItem]>;
@@ -225,6 +228,25 @@ export class SiteFeed implements FeedCapability {
       },
     });
     this.#stopUrl = this.#env.onUrlChange(() => {
+      if (this.#config.isPermalink) {
+        for (const [element, item] of this.#tracked) {
+          if (!element.isConnected) {
+            continue;
+          }
+          const nextPermalink = this.#computePermalink(
+            element,
+            item.id,
+            item.isAd,
+            item.isSuggested,
+          );
+          if (nextPermalink !== item.permalink) {
+            this.#lowerTextCache.delete(element);
+            const updated: SiteFeedItem = { ...item, permalink: nextPermalink };
+            this.#tracked.set(element, updated);
+            this.#updateListeners.emit(updated);
+          }
+        }
+      }
       // Reset previous-route tallies BEFORE refreshing so newly revealed destination
       // items enter fresh as persistent (non-ephemeral) entries without double-eval.
       this.#resetListeners.emit();
@@ -279,36 +301,53 @@ export class SiteFeed implements FeedCapability {
       : undefined;
   }
 
+  #computePermalink(
+    element: HTMLElement,
+    id: string | null,
+    isAd: boolean,
+    isSuggested: boolean,
+  ): boolean {
+    if (isAd || isSuggested || !this.#config.isPermalink) {
+      return false;
+    }
+    return this.#config.isPermalink(element, id) === true;
+  }
+
+  #readLowerText(element: HTMLElement): string {
+    const cached = this.#lowerTextCache.get(element);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const extracted = this.#config.readText?.(element);
+    if (extracted) {
+      const lower = extracted.toLowerCase();
+      this.#lowerTextCache.set(element, lower);
+      return lower;
+    }
+    const lower = (element.textContent ?? '').toLowerCase();
+    if (!this.#config.readText && lower.length > 0) {
+      this.#lowerTextCache.set(element, lower);
+    }
+    return lower;
+  }
+
   #enter(element: HTMLElement): void {
     if (this.#tracked.has(element)) {
       return;
     }
+    this.#lowerTextCache.delete(element);
     const dom = this.#config.readDomSignals(element);
-    let cachedLower: string | undefined;
-    const readLowerText = (): string => {
-      if (cachedLower !== undefined) {
-        return cachedLower;
-      }
-      if (this.#config.readText) {
-        const extracted = this.#config.readText(element);
-        if (extracted !== null) {
-          cachedLower = extracted.toLowerCase();
-          return cachedLower;
-        }
-        return (element.textContent ?? '').toLowerCase();
-      }
-      cachedLower = (element.textContent ?? '').toLowerCase();
-      return cachedLower;
-    };
+    const readLowerText = (): string => this.#readLowerText(element);
     const readFields = this.#makeReadFields(element, dom.isAd, dom.isSuggested);
     const readSignals = this.#makeReadSignals(element, dom.isAd, dom.isSuggested);
     const willEnrich = this.#bridge.status().state !== 'unavailable';
     const pending = willEnrich && !dom.isAd && !dom.isSuggested;
+    const permalink = this.#computePermalink(element, dom.id, dom.isAd, dom.isSuggested);
     const item: SiteFeedItem = {
       element,
       content: element,
       id: dom.id,
-      permalink: false,
+      permalink,
       isAd: dom.isAd,
       isSuggested: dom.isSuggested,
       pending,
@@ -345,11 +384,14 @@ export class SiteFeed implements FeedCapability {
     const nextSuggested = item.isSuggested || answerSuggested || dom?.isSuggested === true;
     const nextPending = settlePending || nextAd || nextSuggested ? false : item.pending;
     const nextMeta = answerObj ?? item.meta;
+    const nextPermalink = this.#computePermalink(element, nextId, nextAd, nextSuggested);
+    this.#lowerTextCache.delete(element);
     if (
       nextPending === item.pending &&
       nextId === item.id &&
       nextAd === item.isAd &&
       nextSuggested === item.isSuggested &&
+      nextPermalink === item.permalink &&
       sameShallowRecord(nextMeta, item.meta)
     ) {
       return item;
@@ -359,6 +401,7 @@ export class SiteFeed implements FeedCapability {
     const updated: SiteFeedItem = {
       ...item,
       id: nextId,
+      permalink: nextPermalink,
       isAd: nextAd,
       isSuggested: nextSuggested,
       pending: nextPending,
@@ -407,6 +450,7 @@ export class SiteFeed implements FeedCapability {
       return;
     }
     this.#tracked.delete(element);
+    this.#lowerTextCache.delete(element);
     const controller = this.#identifying.get(element);
     if (controller) {
       controller.abort();

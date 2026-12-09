@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FilterContext, FilterFields, FilterFieldValue } from './filter-engine';
 import type { Action, Condition, Filter, TextCondition } from './filter-types';
+import { classifyContentSignals } from './content-signals';
 import {
   compileTextCondition,
   createLazyFields,
@@ -12,6 +13,7 @@ import {
   runFilters,
   testAgeCondition,
   testCondition,
+  withContentSignalFields,
 } from './filter-engine';
 import { newCondition, newFilter } from './filter-types';
 
@@ -466,5 +468,58 @@ describe('helpers', () => {
       testAgeCondition({ kind: 'age', olderThan: true, amount: 1, unit: 'days' }, null, now)
         .matched,
     ).toBe(false);
+  });
+
+  it('exposes ContentSignals lazily via withContentSignalFields without overriding explicit site fields', () => {
+    const readSignals = vi.fn(() =>
+      classifyContentSignals({
+        writtenText: 'hello world',
+        hasImage: true,
+        hasVideo: false,
+        isQuoted: false,
+        hasLinkCard: false,
+        externalLinkCount: 1,
+        internalLinkCount: 0,
+        mentionCount: 2,
+        hashtagCount: 3,
+      }),
+    );
+    const wrapped = withContentSignalFields(
+      fieldsOf({ text: 'hello', word_count: '99' }),
+      readSignals,
+    );
+    // Reading explicit fields does not invoke `readSignals`.
+    expect(wrapped.get('text')).toBe('hello');
+    expect(wrapped.get('word_count')).toBe('99');
+    expect(readSignals).not.toHaveBeenCalled();
+
+    // Reading derived signal parts memoizes a single `readSignals()` call.
+    expect(wrapped.get('mention_count')).toBe('2');
+    expect(wrapped.get('hashtag_count')).toBe('3');
+    expect(wrapped.get('has_media')).toBe('media');
+    expect(wrapped.get('has_external_link')).toBe('external_link');
+    expect(wrapped.get('media_only')).toBeNull();
+    expect(readSignals).toHaveBeenCalledTimes(1);
+  });
+
+  it('respects FilterContext.pierceShadow = false for element conditions', () => {
+    const host = document.createElement('div');
+    const inner = document.createElement('div');
+    const shadow = inner.attachShadow({ mode: 'open' });
+    const badge = document.createElement('span');
+    badge.className = 'shadow-badge';
+    shadow.append(badge);
+    host.append(inner);
+
+    const rule = newFilter({
+      conditions: [{ kind: 'element', selector: '.shadow-badge' }],
+      actions: [{ kind: 'hide' }],
+    });
+    expect(
+      runFilters([rule], { fields: fieldsOf({}), element: host, pierceShadow: true }).hiding,
+    ).not.toBeNull();
+    expect(
+      runFilters([rule], { fields: fieldsOf({}), element: host, pierceShadow: false }).hiding,
+    ).toBeNull();
   });
 });

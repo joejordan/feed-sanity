@@ -31,6 +31,7 @@ export interface DomEnvironment {
   readonly doc: Document;
   readonly scope: Scope;
   readonly watcher: PageWatcher;
+  readonly pierceShadow: boolean;
   readonly shadowRoots: ReadonlySet<ShadowRoot>;
   /** Injects a scoped `<style>` into `doc` (or a specific `ShadowRoot`), removed on `scope` dispose. */
   addStyle: (scope: Scope, id: string, css: string, root?: Document | ShadowRoot) => () => void;
@@ -571,6 +572,7 @@ export function createDomEnvironment({
     doc,
     scope: envScope,
     watcher,
+    pierceShadow,
     shadowRoots,
     addStyle: (scope, id, css, root = doc) => scope.add(addStyle(id, css, root)),
     markElement,
