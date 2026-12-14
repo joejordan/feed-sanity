@@ -319,10 +319,15 @@ span.bg-primary-500 {
 /* Keep textarea/select specificity at (0,0,1) so compileBaseChromeCss's
  * [role="combobox"] textarea / searchContainers transparent-inner rules win. */
 ${TEXT_INPUT_SELECTOR},
-textarea:not(:where([${OWN_ATTR}], .bg-transparent)),
+textarea:not(:where([${OWN_ATTR}], .bg-transparent, .border-0)),
 select:not(:where([${OWN_ATTR}])) {
   background-color: ${p.surfaceAlt} !important;
   border-color: ${p.border} !important;
+  color: ${p.text} !important;
+}
+/* Borderless composers (Home/reply) are natively seamless with their canvas or card. */
+textarea.border-0:not(:where([${OWN_ATTR}])) {
+  background-color: transparent !important;
   color: ${p.text} !important;
 }
 

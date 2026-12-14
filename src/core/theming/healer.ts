@@ -11,7 +11,7 @@
 
 import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
-import type { OklchColor, RgbaColor } from './color';
+import type { HealedBoxShadowOptions, OklchColor, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { closestAcrossShadows, parentAcrossShadows } from '../dom';
 import {
@@ -40,7 +40,7 @@ import {
   mixHex,
   parseBrandColorsOklch,
   parseCssColor,
-  remapBrandBoxShadow,
+  remapHealedBoxShadow,
   rgbaContrastRatio,
   rgbToOklch,
   samePalette,
@@ -1060,6 +1060,17 @@ interface PlannedHeal {
   readonly clear?: boolean;
 }
 
+const MAX_SHADOW_REMAP_CACHE = 256;
+const RING_FOCUS_EVENTS = ['focusin', 'focusout'] as const;
+
+function pruneDisconnected(set: Set<Element>): void {
+  for (const el of set) {
+    if (!el.isConnected) {
+      set.delete(el);
+    }
+  }
+}
+
 /**
  * Creates a reversible, viewport-budgeted real-time self-healer bound to `env`.
  */
@@ -1074,11 +1085,17 @@ export function createThemeHealer(
   // interactive controls (toggle switches, tabs, meters) heal cleanly across
   // ON -> OFF -> ON round-trip transitions without leaking detached nodes.
   const brandWatchedElements = new Set<Element>();
+  // Ring-healed targets also listen for focusin/focusout because CSS `:focus`
+  // rules (e.g. `focus:shadow-none`) change `box-shadow` without mutating attributes.
+  const ringWatchedElements = new Set<Element>();
+  const focusWatchedRoots = new Set<Document | ShadowRoot>();
   let watchedBrandNodes = new WeakSet<Element>();
   const watchedControlToTargets = new Map<Element, Set<Element>>();
   const brandRecheckQueue = new Set<Element>();
   const pendingQueue = new Set<Element>();
   const dynamicRings = new Map<string, string>();
+  const shadowRemapCache = new Map<string, string | null>();
+  let shadowRemapOptions: HealedBoxShadowOptions | null = null;
   const mediaList = options.mediaPreserveSelectors ?? [];
   // Only root/document-scoped media selectors (`html[...]`, `:root`) can flip
   // exclusion status on SPA route changes without DOM mutations.
@@ -1230,9 +1247,33 @@ export function createThemeHealer(
     }
   };
 
+  function handleRingFocusChange(event: Event): void {
+    const target = event.target;
+    if (target instanceof Element && ringWatchedElements.has(target)) {
+      scheduleBrandRecheck(target);
+    }
+  }
+
+  const unwatchFocusRoot = (root: Document | ShadowRoot): void => {
+    for (const evt of RING_FOCUS_EVENTS) {
+      root.removeEventListener(evt, handleRingFocusChange);
+    }
+    focusWatchedRoots.delete(root);
+  };
+
+  const unwatchAllFocusRoots = (): void => {
+    for (const root of focusWatchedRoots) {
+      for (const evt of RING_FOCUS_EVENTS) {
+        root.removeEventListener(evt, handleRingFocusChange);
+      }
+    }
+    focusWatchedRoots.clear();
+  };
+
   const resetBrandObserver = (): void => {
     brandAttrObserver?.disconnect();
     brandAttrObserver = undefined;
+    unwatchAllFocusRoots();
     watchedBrandNodes = new WeakSet<Element>();
     watchedControlToTargets.clear();
     brandRecheckQueue.clear();
@@ -1246,32 +1287,46 @@ export function createThemeHealer(
     if (
       healedElements.size < MAX_HEALED_BEFORE_PRUNE &&
       brandWatchedElements.size < MAX_HEALED_BEFORE_PRUNE &&
-      watchedControlToTargets.size < MAX_HEALED_BEFORE_PRUNE
+      ringWatchedElements.size < MAX_HEALED_BEFORE_PRUNE &&
+      watchedControlToTargets.size < MAX_HEALED_BEFORE_PRUNE &&
+      focusWatchedRoots.size === 0
     ) {
       return;
     }
-    for (const el of healedElements) {
-      if (!el.isConnected) {
-        healedElements.delete(el);
-      }
-    }
-    for (const el of brandWatchedElements) {
-      if (!el.isConnected) {
-        brandWatchedElements.delete(el);
-      }
-    }
-    for (const [control, targets] of watchedControlToTargets) {
-      if (!control.isConnected) {
-        watchedControlToTargets.delete(control);
-        continue;
-      }
-      for (const target of targets) {
-        if (!target.isConnected || !brandWatchedElements.has(target)) {
-          targets.delete(target);
+    if (
+      healedElements.size >= MAX_HEALED_BEFORE_PRUNE ||
+      brandWatchedElements.size >= MAX_HEALED_BEFORE_PRUNE ||
+      ringWatchedElements.size >= MAX_HEALED_BEFORE_PRUNE ||
+      watchedControlToTargets.size >= MAX_HEALED_BEFORE_PRUNE
+    ) {
+      pruneDisconnected(healedElements);
+      pruneDisconnected(brandWatchedElements);
+      pruneDisconnected(ringWatchedElements);
+      for (const [control, targets] of watchedControlToTargets) {
+        if (!control.isConnected) {
+          watchedControlToTargets.delete(control);
+          continue;
+        }
+        for (const target of targets) {
+          if (!target.isConnected || !brandWatchedElements.has(target)) {
+            targets.delete(target);
+          }
+        }
+        if (targets.size === 0) {
+          watchedControlToTargets.delete(control);
         }
       }
-      if (targets.size === 0) {
-        watchedControlToTargets.delete(control);
+    }
+    if (ringWatchedElements.size === 0) {
+      unwatchAllFocusRoots();
+    } else {
+      for (const root of focusWatchedRoots) {
+        if (
+          root.nodeType === Node.DOCUMENT_FRAGMENT_NODE &&
+          !(root as ShadowRoot).host?.isConnected
+        ) {
+          unwatchFocusRoot(root);
+        }
       }
     }
   };
@@ -1282,7 +1337,10 @@ export function createThemeHealer(
     }
     healedElements.clear();
     brandWatchedElements.clear();
+    ringWatchedElements.clear();
     dynamicRings.clear();
+    shadowRemapCache.clear();
+    shadowRemapOptions = null;
     pendingQueue.clear();
     resetBrandObserver();
   };
@@ -1692,17 +1750,18 @@ export function createThemeHealer(
     }
 
     const borderRole = resolveBorderRole(style, palette.colorScheme);
-    const ringShadow =
-      brandOklch.length > 0 && hasBoxShadow(style)
-        ? (remapBrandBoxShadow(
-            style.boxShadow,
-            brandOklch,
-            palette,
-            bgRoleRgba.accent,
-            bgRoleRgba['accent-soft'],
-            activeHostScheme,
-          ) ?? undefined)
-        : undefined;
+    const rawBoxShadow = style.boxShadow;
+    let ringShadow: string | undefined;
+    if (rawBoxShadow && rawBoxShadow !== 'none' && shadowRemapOptions) {
+      let remapped = shadowRemapCache.get(rawBoxShadow);
+      if (remapped === undefined) {
+        remapped = remapHealedBoxShadow(rawBoxShadow, shadowRemapOptions)?.css ?? null;
+        if (shadowRemapCache.size < MAX_SHADOW_REMAP_CACHE) {
+          shadowRemapCache.set(rawBoxShadow, remapped);
+        }
+      }
+      ringShadow = remapped ?? undefined;
+    }
 
     if (!bgRole && !fgRole && !borderRole && !ringShadow && !markOverlay) {
       return null;
@@ -1735,6 +1794,7 @@ export function createThemeHealer(
       healedElements.delete(target);
       if (!target.isConnected) {
         brandWatchedElements.delete(target);
+        ringWatchedElements.delete(target);
         continue;
       }
       const hadBgHeal = target.hasAttribute(HEAL_BG_ATTR);
@@ -1754,6 +1814,9 @@ export function createThemeHealer(
           }
         }
       }
+    }
+    if (ringWatchedElements.size === 0 && focusWatchedRoots.size > 0) {
+      unwatchAllFocusRoots();
     }
     if (toPlan.size === 0 && descendantRechecks.size === 0) {
       return;
@@ -1843,6 +1906,25 @@ export function createThemeHealer(
     linkBrandAnchor(target.closest(BRAND_CONTROL_SELECTOR), target);
   };
 
+  const watchRingElement = (target: Element): void => {
+    ringWatchedElements.add(target);
+    if (!target.isConnected) {
+      return;
+    }
+    const root = target.getRootNode();
+    if (root.nodeType !== Node.DOCUMENT_NODE && root.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) {
+      return;
+    }
+    const typedRoot = root as Document | ShadowRoot;
+    if (focusWatchedRoots.has(typedRoot)) {
+      return;
+    }
+    focusWatchedRoots.add(typedRoot);
+    for (const evt of RING_FOCUS_EVENTS) {
+      typedRoot.addEventListener(evt, handleRingFocusChange);
+    }
+  };
+
   const internRingToken = (
     shadow: string,
   ): { readonly token: string; readonly added: boolean } | null => {
@@ -1884,6 +1966,7 @@ export function createThemeHealer(
       }
       let touched = false;
       let isBrandHeal = false;
+      let isRingHeal = false;
       if (plan.bgRole && plan.el.getAttribute(HEAL_BG_ATTR) !== plan.bgRole) {
         plan.el.setAttribute(HEAL_BG_ATTR, plan.bgRole);
         touched = true;
@@ -1919,6 +2002,7 @@ export function createThemeHealer(
             plan.el.setAttribute(HEAL_RING_ATTR, interned.token);
             touched = true;
             isBrandHeal = true;
+            isRingHeal = true;
           }
         }
       }
@@ -1930,6 +2014,9 @@ export function createThemeHealer(
         healedElements.add(plan.el);
         if (isBrandHeal) {
           watchBrandElement(plan.el);
+        }
+        if (isRingHeal) {
+          watchRingElement(plan.el);
         }
         applied++;
       }
@@ -2142,7 +2229,12 @@ export function createThemeHealer(
               if (isMediaPreserved(el)) {
                 clearElementHeal(el);
                 healedElements.delete(el);
+                brandWatchedElements.delete(el);
+                ringWatchedElements.delete(el);
               }
+            }
+            if (ringWatchedElements.size === 0 && focusWatchedRoots.size > 0) {
+              unwatchAllFocusRoots();
             }
             // Coalesce rapid route transitions (e.g. Story/Reel advances) and skip already-healed
             // nodes while still healing subtrees mounted before `pushState` or un-excluded on exit.
@@ -2344,6 +2436,15 @@ export function createThemeHealer(
         accent: parseCssColor(palette.accent) ?? bgRoleRgba.accent,
         'accent-soft': parseCssColor(softBrandAccent(palette)) ?? bgRoleRgba['accent-soft'],
         inverted: paletteTextRgba,
+      };
+      shadowRemapOptions = {
+        hostScheme: activeHostScheme,
+        brandOklch,
+        palette,
+        accentRgba: bgRoleRgba.accent,
+        softAccentRgba: bgRoleRgba['accent-soft'],
+        paletteBgRgba,
+        neutralMaxChroma,
       };
       syncHealerStyle();
       enqueueDocumentPrioritized();

@@ -1288,4 +1288,72 @@ describe('core/theming/healer', () => {
     scope.dispose();
     env.dispose();
   });
+
+  it('heals Tailwind-style neutral cutout box-shadows and re-evaluates them cleanly across focusin/focusout', async () => {
+    const composer = document.createElement('textarea');
+    const unfocusedShadow =
+      'rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(255, 255, 255) 0px 0px 0px 4px';
+    composer.style.boxShadow = unfocusedShadow;
+    document.body.append(composer);
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const mocha = findThemePreset('catppuccin-mocha')!.palette;
+    const healer = createThemeHealer(env, scope);
+
+    // 1. Light host + dark theme: 4px white cutout ring remaps to theme canvas even with no brandColors.
+    healer.setPalette(mocha, 'light');
+    healer.healNow();
+    expect(composer.getAttribute(HEAL_RING_ATTR)).toBe('r0');
+    expect(document.querySelector(`#${HEALER_STYLE_ID}`)?.textContent).toContain(
+      `[${HEAL_RING_ATTR}="r0"] { box-shadow: rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, ${mocha.background} 0px 0px 0px 4px !important; }`,
+    );
+
+    // 2. Focus removes host shadow (`focus:shadow-none`): `focusin` strips HEAL_RING_ATTR so
+    //    host/Studio focus styles are never clobbered; `focusout` restores it on blur.
+    composer.style.boxShadow = 'none';
+    composer.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(composer.hasAttribute(HEAL_RING_ATTR)).toBe(false);
+    });
+
+    composer.style.boxShadow = unfocusedShadow;
+    composer.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(composer.getAttribute(HEAL_RING_ATTR)).toBe('r0');
+    });
+
+    // 3. Same-polarity tinted light theme (Warm Paper on light host) also remaps pure white 4px cutout ring.
+    healer.setPalette(warmPaper, 'light');
+    healer.healNow();
+    expect(composer.getAttribute(HEAL_RING_ATTR)).toBe('r0');
+    expect(document.querySelector(`#${HEALER_STYLE_ID}`)?.textContent).toContain(
+      `${warmPaper.background} 0px 0px 0px 4px !important;`,
+    );
+
+    // 4. Dark host + light theme: dark canvas cutout ring heals to canvas and stays idempotent on re-heal.
+    const darkCutout = document.createElement('div');
+    darkCutout.style.boxShadow = 'rgb(0, 0, 0) 0px 0px 0px 4px';
+    document.body.append(darkCutout);
+    healer.setPalette(warmPaper, 'dark');
+    healer.healNow();
+    expect(darkCutout.getAttribute(HEAL_RING_ATTR)).toBe('r0');
+    expect(document.querySelector(`#${HEALER_STYLE_ID}`)?.textContent).toContain(
+      `[${HEAL_RING_ATTR}="r0"] { box-shadow: ${warmPaper.background} 0px 0px 0px 4px !important; }`,
+    );
+    healer.healNow();
+    expect(darkCutout.getAttribute(HEAL_RING_ATTR)).toBe('r0');
+
+    // 5. Same-polarity dark host + dark theme preserves intentional white highlight rings.
+    const whiteRing = document.createElement('button');
+    whiteRing.style.boxShadow = 'rgb(255, 255, 255) 0px 0px 0px 2px';
+    document.body.append(whiteRing);
+    healer.setPalette(mocha, 'dark');
+    healer.healNow();
+    expect(whiteRing.hasAttribute(HEAL_RING_ATTR)).toBe(false);
+
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
 });

@@ -796,54 +796,175 @@ function splitTopLevelCommas(raw: string): string[] {
   return parts;
 }
 
+const CANVAS_BG_CUTOFF_DARK = 0.2;
+const CANVAS_BG_CUTOFF_LIGHT = 0.015;
+
+interface ShadowLayerGeometry {
+  readonly x: number;
+  readonly y: number;
+  readonly blur: number;
+  readonly spread: number;
+}
+
+function parseShadowLayerGeometry(layerWithoutColor: string): ShadowLayerGeometry | null {
+  const tokens = layerWithoutColor.trim().split(/\s+/);
+  let x = 0;
+  let y = 0;
+  let blur = 0;
+  let spread = 0;
+  let count = 0;
+  for (const tok of tokens) {
+    if (!tok || tok.toLowerCase() === 'inset') {
+      continue;
+    }
+    if (!SHADOW_LENGTH_RE.test(tok)) {
+      return null;
+    }
+    const val = Number.parseFloat(tok);
+    if (count === 0) {
+      x = val;
+    } else if (count === 1) {
+      y = val;
+    } else if (count === 2) {
+      blur = val;
+    } else if (count === 3) {
+      spread = val;
+    }
+    count++;
+  }
+  return count >= 2 ? { x, y, blur, spread } : null;
+}
+
+function isCenteredCutoutRing(geom: ShadowLayerGeometry): boolean {
+  return (
+    geom.blur === 0 &&
+    geom.x === 0 &&
+    geom.y === 0 &&
+    Math.abs(geom.spread) >= 3 &&
+    Math.abs(geom.spread) <= 8
+  );
+}
+
+function resolveSoftAccentRgba(
+  palette: ThemePalette,
+  accentRgba?: RgbaColor,
+  softAccentRgba?: RgbaColor,
+): RgbaColor | undefined {
+  return (
+    softAccentRgba ??
+    (accentRgba ? (parseCssColor(softBrandAccent(palette)) ?? accentRgba) : undefined)
+  );
+}
+
+function remapDarkPopoverGlow(
+  color: RgbaColor,
+  oklch: OklchColor,
+  geom: ShadowLayerGeometry,
+  hostScheme: ThemeColorScheme,
+  palette: ThemePalette,
+): string | null {
+  // Opposite-polarity blurred white popover glow (e.g. dark-mode X `rgba(255, 255, 255, 0.2) 0 0 15px`
+  // under a light theme) remaps to soft dark elevation ink so popovers stay crisp in light mode.
+  if (
+    hostScheme === 'dark' &&
+    palette.colorScheme === 'light' &&
+    oklch.L > 0.75 &&
+    geom.blur >= 4
+  ) {
+    return hexWithAlpha('#000000', Math.min(0.24, Math.max(0.08, color.a * 0.7)));
+  }
+  return null;
+}
+
 function classifyNeutralShadowLayer(
   layerWithoutColor: string,
   color: RgbaColor,
   oklch: OklchColor,
   hostScheme: ThemeColorScheme,
   palette: ThemePalette,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
 ): string | null {
-  const tokens = layerWithoutColor.trim().split(/\s+/).filter(Boolean);
-  const lengths: number[] = [];
-  for (const tok of tokens) {
-    if (tok.toLowerCase() === 'inset') {
-      continue;
-    }
-    if (!SHADOW_LENGTH_RE.test(tok)) {
-      return null;
-    }
-    lengths.push(Number.parseFloat(tok));
-  }
-  if (lengths.length < 2) {
+  const geom = parseShadowLayerGeometry(layerWithoutColor);
+  if (!geom) {
     return null;
   }
-  const x = lengths[0] ?? 0;
-  const y = lengths[1] ?? 0;
-  const blur = lengths[2] ?? 0;
-  const spread = lengths[3] ?? 0;
+  const { x, y, blur, spread } = geom;
 
   // Zero-blur 1–2px hairline shadow borders (e.g. `rgb(47, 51, 54) 0px 0px 0px 1px inset`,
-  // `rgb(47, 51, 54) 0px -1px 0px`) remap via `mapHostNeutralToPalette(..., 'border')` so pure
-  // canvas cutout rings stay matched to `palette.background` while divider hairlines map to `palette.border`.
-  if (blur === 0 && Math.abs(x) <= 2 && Math.abs(y) <= 2 && Math.abs(spread) <= 2) {
-    if (x === 0 && y === 0 && spread === 0) {
-      return null;
+  // `rgb(47, 51, 54) 0px -1px 0px`) and centered solid cutout/focus rings up to 8px
+  // (e.g. Tailwind `shadow-[0_0_0_4px_var(--color-white)]`, `ring-4`, avatar cutout rings)
+  // remap so canvas cutouts stay matched to `palette.background` and dividers map to `palette.border`.
+  const isHairline = blur === 0 && Math.abs(x) <= 2 && Math.abs(y) <= 2 && Math.abs(spread) <= 2;
+  const isCutout = isCenteredCutoutRing(geom);
+  if ((isHairline || isCutout) && (x !== 0 || y !== 0 || spread !== 0)) {
+    if (isCutout && isCanvasTierNeutral(color, oklch, hostScheme, maxChroma)) {
+      return palette.background;
     }
     return mapHostNeutralToPalette(color, hostScheme, 'border', palette, oklch);
   }
 
-  // Opposite-polarity blurred white popover glow (e.g. dark-mode X `rgba(255, 255, 255, 0.2) 0 0 15px`
-  // under a light theme) remaps to soft dark elevation ink so popovers stay crisp in light mode.
-  if (hostScheme === 'dark' && palette.colorScheme === 'light' && oklch.L > 0.75 && blur >= 4) {
-    return hexWithAlpha('#000000', Math.min(0.24, Math.max(0.08, color.a * 0.7)));
+  return remapDarkPopoverGlow(color, oklch, geom, hostScheme, palette);
+}
+
+type ShadowTokenRemapper = (
+  parsed: RgbaColor,
+  oklch: OklchColor,
+  getStrippedLayer: () => string,
+) => { readonly value: string; readonly isBrand?: boolean } | null;
+
+function rewriteBoxShadowLayers(
+  rawShadow: string,
+  remapToken: ShadowTokenRemapper,
+): RemappedBoxShadow | null {
+  if (!isSafeBoxShadowValue(rawShadow)) {
+    return null;
   }
-  return null;
+  const layers = rawShadow.includes(',') ? splitTopLevelCommas(rawShadow) : [rawShadow];
+  let changed = false;
+  let hasBrand = false;
+  let outLayers: string[] | undefined;
+
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i] ?? '';
+    let layerChanged = false;
+    const rewritten = layer.replace(SHADOW_COLOR_TOKEN_RE, (token, offset: number) => {
+      const parsed = parseCssColor(token);
+      if (!parsed || parsed.a <= 0.005) {
+        return token;
+      }
+      const oklch = rgbToOklch(parsed);
+      const mapped = remapToken(parsed, oklch, () =>
+        `${layer.slice(0, offset)} ${layer.slice(offset + token.length)}`.trim(),
+      );
+      if (!mapped) {
+        return token;
+      }
+      layerChanged = true;
+      if (mapped.isBrand) {
+        hasBrand = true;
+      }
+      return mapped.value;
+    });
+    if (layerChanged) {
+      if (!outLayers) {
+        outLayers = layers.slice(0, i);
+      }
+      changed = true;
+      outLayers.push(rewritten);
+    } else if (outLayers) {
+      outLayers.push(layer);
+    }
+  }
+  if (!changed || !outLayers) {
+    return null;
+  }
+  return { css: outLayers.length === 1 ? (outLayers[0] ?? '') : outLayers.join(', '), hasBrand };
 }
 
 /**
- * Rewrites brand-accent tokens AND neutral 1–2px hairline / opposite-polarity
- * popover glow shadows in a validated `box-shadow` value while preserving all
- * geometry and standard neutral drop shadows.
+ * Rewrites brand-accent tokens AND neutral hairline/ring/popover-glow shadows
+ * in a validated `box-shadow` value while preserving all geometry and standard
+ * neutral drop shadows.
  */
 export function remapBoxShadow(
   rawShadow: string,
@@ -852,51 +973,127 @@ export function remapBoxShadow(
   palette: ThemePalette,
   maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
 ): RemappedBoxShadow | null {
-  if (!isSafeBoxShadowValue(rawShadow)) {
-    return null;
-  }
-  const layers = splitTopLevelCommas(rawShadow);
-  let changed = false;
-  let hasBrand = false;
-  const outLayers: string[] = [];
-
-  for (const layer of layers) {
-    let layerChanged = false;
-    let stripped: string | undefined;
-    const rewritten = layer.replace(SHADOW_COLOR_TOKEN_RE, (token) => {
-      const parsed = parseCssColor(token);
-      if (!parsed || parsed.a <= 0.005) {
-        return token;
-      }
-      const oklch = rgbToOklch(parsed);
-      const brandMatch = classifyBrandMatch(parsed, brandOklch, oklch, hostScheme);
-      if (brandMatch) {
-        layerChanged = true;
-        hasBrand = true;
-        return mapBrandColorToPalette(parsed, brandMatch, palette);
-      }
-      if (isNeutralColor(parsed, maxChroma, oklch)) {
-        stripped ??= layer.replace(SHADOW_COLOR_TOKEN_RE, '').trim();
-        const neutralMapped = classifyNeutralShadowLayer(
-          stripped,
-          parsed,
-          oklch,
-          hostScheme,
-          palette,
-        );
-        if (neutralMapped) {
-          layerChanged = true;
-          return neutralMapped;
-        }
-      }
-      return token;
-    });
-    if (layerChanged) {
-      changed = true;
+  return rewriteBoxShadowLayers(rawShadow, (parsed, oklch, getStrippedLayer) => {
+    const brandMatch = classifyBrandMatch(parsed, brandOklch, oklch, hostScheme);
+    if (brandMatch) {
+      return { value: mapBrandColorToPalette(parsed, brandMatch, palette), isBrand: true };
     }
-    outLayers.push(rewritten);
+    if (!isNeutralColor(parsed, maxChroma, oklch)) {
+      return null;
+    }
+    const neutralMapped = classifyNeutralShadowLayer(
+      getStrippedLayer(),
+      parsed,
+      oklch,
+      hostScheme,
+      palette,
+      maxChroma,
+    );
+    return neutralMapped ? { value: neutralMapped } : null;
+  });
+}
+
+export interface HealedBoxShadowOptions {
+  readonly hostScheme?: ThemeColorScheme | undefined;
+  readonly brandOklch: readonly OklchColor[];
+  readonly palette: ThemePalette;
+  readonly accentRgba?: RgbaColor | undefined;
+  readonly softAccentRgba?: RgbaColor | undefined;
+  readonly paletteBgRgba?: RgbaColor | undefined;
+  readonly neutralMaxChroma?: number | undefined;
+}
+
+function classifyHealedNeutralShadowLayer(
+  parsed: RgbaColor,
+  oklch: OklchColor,
+  getStrippedLayer: () => string,
+  hostScheme: ThemeColorScheme | undefined,
+  samePolarityHost: boolean,
+  palette: ThemePalette,
+  paletteBgRgba: RgbaColor | undefined,
+  maxChroma: number,
+): string | null {
+  if (samePolarityHost && hostScheme) {
+    // Under a same-polarity tinted theme (e.g. Warm Paper on a light host), remap pure
+    // host-canvas cutout rings (`0 0 0 4px #fff` / `#000`) to `palette.background` while
+    // preserving intentional high-contrast rings (`#fff` on dark host) and subtle hairlines.
+    const t = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
+    if (
+      parsed.a < 0.99 ||
+      t > CANVAS_BG_CUTOFF_LIGHT ||
+      (paletteBgRgba && sameRgbaApprox(parsed, paletteBgRgba, 6))
+    ) {
+      return null;
+    }
+    const geom = parseShadowLayerGeometry(getStrippedLayer());
+    return geom && isCenteredCutoutRing(geom) ? palette.background : null;
   }
-  return changed ? { css: outLayers.join(', '), hasBrand } : null;
+
+  const effectiveHostScheme = hostScheme ?? colorSchemeOf(parsed, oklch);
+  if (isOppositePolarityNeutral(parsed, palette.colorScheme, oklch, maxChroma)) {
+    return classifyNeutralShadowLayer(
+      getStrippedLayer(),
+      parsed,
+      oklch,
+      effectiveHostScheme,
+      palette,
+      maxChroma,
+    );
+  }
+  if (effectiveHostScheme === 'dark' && palette.colorScheme === 'light' && oklch.L > 0.75) {
+    // Only blurred dark-host white popover glows (`blur >= 4`) cross this path;
+    // never route already-themed light hairlines, cutouts, or zero-blur specular
+    // highlights back through `classifyNeutralShadowLayer`.
+    const geom = parseShadowLayerGeometry(getStrippedLayer());
+    return geom ? remapDarkPopoverGlow(parsed, oklch, geom, effectiveHostScheme, palette) : null;
+  }
+  return null;
+}
+
+/**
+ * Runtime (`ThemeHealer`) box-shadow remapper for live computed `box-shadow` values.
+ * Remaps unmapped brand-accent shadow rings (skipping colors already close to the active
+ * palette accent) as well as opposite-polarity neutral rings/hairlines/popover glows and
+ * same-polarity pure canvas cutout rings (`#fff` / `#000` under a tinted theme) — e.g.
+ * Tailwind v4 `shadow-[0_0_0_4px_var(--color-white)]` whose `var(--tw-shadow)` wrapper
+ * bypasses static stylesheet scanning.
+ */
+export function remapHealedBoxShadow(
+  rawShadow: string,
+  options: HealedBoxShadowOptions,
+): RemappedBoxShadow | null {
+  const { hostScheme, brandOklch, palette, accentRgba, softAccentRgba, paletteBgRgba } = options;
+  const maxChroma = options.neutralMaxChroma ?? DEFAULT_NEUTRAL_MAX_CHROMA;
+  const resolvedSoftRgba = resolveSoftAccentRgba(palette, accentRgba, softAccentRgba);
+  const samePolarityHost = hostScheme !== undefined && hostScheme === palette.colorScheme;
+
+  return rewriteBoxShadowLayers(rawShadow, (parsed, oklch, getStrippedLayer) => {
+    const brandMatch = matchUnmappedBrand(
+      parsed,
+      brandOklch,
+      accentRgba,
+      resolvedSoftRgba,
+      oklch,
+      hostScheme,
+    );
+    if (brandMatch) {
+      return { value: mapBrandColorToPalette(parsed, brandMatch, palette), isBrand: true };
+    }
+    if (!isNeutralColor(parsed, maxChroma, oklch)) {
+      return null;
+    }
+    const neutralMapped = classifyHealedNeutralShadowLayer(
+      parsed,
+      oklch,
+      getStrippedLayer,
+      hostScheme,
+      samePolarityHost,
+      palette,
+      paletteBgRgba,
+      maxChroma,
+    );
+    return neutralMapped ? { value: neutralMapped } : null;
+  });
 }
 
 /**
@@ -915,9 +1112,7 @@ export function remapBrandBoxShadow(
   if (brandOklch.length === 0 || !isSafeBoxShadowValue(rawShadow)) {
     return null;
   }
-  const resolvedSoftRgba =
-    softAccentRgba ??
-    (accentRgba ? (parseCssColor(softBrandAccent(palette)) ?? accentRgba) : undefined);
+  const resolvedSoftRgba = resolveSoftAccentRgba(palette, accentRgba, softAccentRgba);
   let changed = false;
   const remapped = rawShadow.replace(SHADOW_COLOR_TOKEN_RE, (token) => {
     const parsed = parseCssColor(token);
@@ -940,9 +1135,6 @@ export function remapBrandBoxShadow(
   });
   return changed ? remapped : null;
 }
-
-const CANVAS_BG_CUTOFF_DARK = 0.2;
-const CANVAS_BG_CUTOFF_LIGHT = 0.015;
 
 /** True when an opaque neutral matches the host's base page-canvas tier. */
 export function isCanvasTierNeutral(
@@ -1002,7 +1194,7 @@ export function mapHostNeutralToPalette(
     // Pure canvas-matched borders (`#000` on dark hosts, `#fff` on light hosts,
     // used for avatar cutouts and hidden button borders) stay matched to canvas
     // rather than lighting up as visible divider strokes.
-    baseHex = t <= 0.015 ? palette.background : palette.border;
+    baseHex = t <= CANVAS_BG_CUTOFF_LIGHT ? palette.background : palette.border;
   } else if (t >= 0.72) {
     baseHex = palette.text;
   } else if (t >= 0.36) {

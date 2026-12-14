@@ -15,6 +15,7 @@ import {
   parseCssColor,
   remapBoxShadow,
   remapBrandBoxShadow,
+  remapHealedBoxShadow,
   rgbaContrastRatio,
   rgbToOklch,
   softBrandAccent,
@@ -314,17 +315,139 @@ describe('core/theming/color', () => {
       'soft',
     );
 
-    // remapBoxShadow handles hairline border shadows & dark-to-light white popover glows while preserving drop shadows.
+    // remapBoxShadow handles hairline border shadows, 3–8px canvas cutout rings, & dark-to-light white popover glows while preserving drop shadows.
     expect(
       remapBoxShadow('rgb(47, 51, 54) 0px 0px 0px 1px inset', 'dark', xBlue, warmPaper),
     ).toEqual({
       css: `${warmPaper.border} 0px 0px 0px 1px inset`,
       hasBrand: false,
     });
+    expect(remapBoxShadow('rgb(255, 255, 255) 0px 0px 0px 4px', 'light', [], mocha)).toEqual({
+      css: `${mocha.background} 0px 0px 0px 4px`,
+      hasBrand: false,
+    });
+    expect(remapBoxShadow('rgb(8, 5, 27) 0px 0px 0px 4px', 'dark', [], warmPaper, 0.065)).toEqual({
+      css: `${warmPaper.background} 0px 0px 0px 4px`,
+      hasBrand: false,
+    });
     expect(
       remapBoxShadow('rgba(255, 255, 255, 0.2) 0px 0px 15px', 'dark', xBlue, warmPaper)?.css,
     ).toContain('rgb(0 0 0 /');
     expect(remapBoxShadow('rgba(0, 0, 0, 0.35) 0px 4px 12px', 'dark', xBlue, warmPaper)).toBeNull();
+
+    // remapHealedBoxShadow catches Tailwind v4 multi-layer canvas cutout rings on cross-polarity & tinted same-polarity themes,
+    // is idempotent once remapped, and preserves intentional same-polarity high-contrast rings.
+    const twCutoutShadow =
+      'rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(255, 255, 255) 0px 0px 0px 4px';
+    const mochaBgRgba = parseCssColor(mocha.background)!;
+    const warmPaperBgRgba = parseCssColor(warmPaper.background)!;
+    const healedDark = remapHealedBoxShadow(twCutoutShadow, {
+      hostScheme: 'light',
+      brandOklch: [],
+      palette: mocha,
+      paletteBgRgba: mochaBgRgba,
+    });
+    expect(healedDark).toEqual({
+      css: `rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, ${mocha.background} 0px 0px 0px 4px`,
+      hasBrand: false,
+    });
+    expect(
+      remapHealedBoxShadow(healedDark!.css, {
+        hostScheme: 'light',
+        brandOklch: [],
+        palette: mocha,
+        paletteBgRgba: mochaBgRgba,
+      }),
+    ).toBeNull();
+    expect(
+      remapHealedBoxShadow(twCutoutShadow, {
+        hostScheme: 'light',
+        brandOklch: [],
+        palette: warmPaper,
+        paletteBgRgba: warmPaperBgRgba,
+      })?.css,
+    ).toContain(`${warmPaper.background} 0px 0px 0px 4px`);
+    expect(
+      remapHealedBoxShadow('rgb(255, 255, 255) 0px 0px 0px 4px', {
+        hostScheme: 'light',
+        brandOklch: [],
+        palette: { ...warmPaper, background: '#ffffff' },
+        paletteBgRgba: { r: 255, g: 255, b: 255, a: 1 },
+      }),
+    ).toBeNull();
+    // Intentional white ring on dark host under dark theme stays untouched.
+    expect(
+      remapHealedBoxShadow('rgb(255, 255, 255) 0px 0px 0px 2px', {
+        hostScheme: 'dark',
+        brandOklch: [],
+        palette: mocha,
+        paletteBgRgba: mochaBgRgba,
+      }),
+    ).toBeNull();
+
+    // Dark host -> light theme (`warmPaper`): cutout rings, hairlines, and blurred white popover
+    // glows remap cleanly and stay idempotent on re-heal without clobbering light specular edges.
+    const healedDarkCutout = remapHealedBoxShadow('rgb(8, 5, 27) 0px 0px 0px 4px', {
+      hostScheme: 'dark',
+      brandOklch: [],
+      palette: warmPaper,
+      paletteBgRgba: warmPaperBgRgba,
+      neutralMaxChroma: 0.065,
+    });
+    expect(healedDarkCutout).toEqual({
+      css: `${warmPaper.background} 0px 0px 0px 4px`,
+      hasBrand: false,
+    });
+    expect(
+      remapHealedBoxShadow(healedDarkCutout!.css, {
+        hostScheme: 'dark',
+        brandOklch: [],
+        palette: warmPaper,
+        paletteBgRgba: warmPaperBgRgba,
+        neutralMaxChroma: 0.065,
+      }),
+    ).toBeNull();
+    const healedDarkHairline = remapHealedBoxShadow('rgb(47, 51, 54) 0px 0px 0px 1px inset', {
+      hostScheme: 'dark',
+      brandOklch: [],
+      palette: warmPaper,
+      paletteBgRgba: warmPaperBgRgba,
+    });
+    expect(healedDarkHairline).toEqual({
+      css: `${warmPaper.border} 0px 0px 0px 1px inset`,
+      hasBrand: false,
+    });
+    expect(
+      remapHealedBoxShadow(healedDarkHairline!.css, {
+        hostScheme: 'dark',
+        brandOklch: [],
+        palette: warmPaper,
+        paletteBgRgba: warmPaperBgRgba,
+      }),
+    ).toBeNull();
+    expect(
+      remapHealedBoxShadow('inset 0px 2px 0px rgb(255 255 255 / 50%)', {
+        hostScheme: 'dark',
+        brandOklch: [],
+        palette: warmPaper,
+        paletteBgRgba: warmPaperBgRgba,
+      }),
+    ).toBeNull();
+    const healedPopoverGlow = remapHealedBoxShadow('rgba(255, 255, 255, 0.2) 0px 0px 15px', {
+      hostScheme: 'dark',
+      brandOklch: [],
+      palette: warmPaper,
+      paletteBgRgba: warmPaperBgRgba,
+    });
+    expect(healedPopoverGlow?.css).toContain('rgb(0 0 0 /');
+    expect(
+      remapHealedBoxShadow(healedPopoverGlow!.css, {
+        hostScheme: 'dark',
+        brandOklch: [],
+        palette: warmPaper,
+        paletteBgRgba: warmPaperBgRgba,
+      }),
+    ).toBeNull();
 
     // Host-scheme detection recognizes `dim` classes and site-declared root selectors like `shreddit-app`.
     document.body.innerHTML = '<shreddit-app class="theme-dim"></shreddit-app>';
