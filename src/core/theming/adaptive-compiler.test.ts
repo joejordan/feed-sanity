@@ -11,6 +11,7 @@ import { hexWithAlpha } from './color';
 import { findThemePreset } from './presets';
 
 const warmPaper = findThemePreset('warm-paper')!.palette;
+const mocha = findThemePreset('catppuccin-mocha')!.palette;
 
 describe('core/theming/adaptive-compiler', () => {
   afterEach(() => {
@@ -790,5 +791,143 @@ describe('core/theming/adaptive-compiler', () => {
     } finally {
       Object.defineProperty(globalThis, 'CSS', { value: origCss, configurable: true });
     }
+  });
+
+  it('compiles Tailwind v4 --tw-shadow cutout/brand utilities via --tw-shadow-color and remaps --tw-ring-offset-color + @property defaults', () => {
+    const coreStyle = document.createElement('style');
+    coreStyle.textContent = `
+      :root, :host {
+        --color-white: #fff;
+        --color-gray-900: #08051b;
+      }
+    `;
+    const utilStyle = document.createElement('style');
+    utilStyle.textContent = `
+      .shadow-\\[0_0_0_4px_var\\(--color-white\\)\\] {
+        --tw-shadow: 0 0 0 4px var(--tw-shadow-color, var(--color-white));
+        box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+      }
+      .shadow-\\[0_0_8px_4px_rgba\\(84\\,72\\,238\\,0\\.08\\)\\] {
+        --tw-shadow: 0 0 8px 4px var(--tw-shadow-color, #5448ee14);
+      }
+      .shadow-mixed-cutout {
+        --tw-shadow: 0 0 0 4px var(--tw-shadow-color, var(--color-white)), 0 0 0 6px var(--color-white);
+      }
+      .shadow-transparent-layer {
+        --tw-shadow: 0 4px 6px var(--tw-shadow-color, #0000), 0 0 0 4px var(--tw-shadow-color, var(--color-white));
+      }
+      .shadow-md {
+        --tw-shadow: 0 4px 6px -1px var(--tw-shadow-color, #0000001a), 0 2px 4px -2px var(--tw-shadow-color, #0000001a);
+      }
+      .focus\\:shadow-none:focus {
+        --tw-shadow: 0 0 #0000;
+      }
+      .focus\\:ring-offset-2:focus {
+        --tw-ring-offset-width: 2px;
+        --tw-ring-offset-shadow: var(--tw-ring-inset, ) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);
+      }
+      .ring-offset-0\\! {
+        --tw-ring-offset-width: 0px !important;
+        --tw-ring-offset-shadow: var(--tw-ring-inset, ) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color) !important;
+      }
+      [type="checkbox"]:focus {
+        --tw-ring-offset-width: 2px;
+        --tw-ring-offset-color: #fff;
+        --tw-ring-offset-shadow: var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);
+      }
+      .dark\\:ring-offset-primary-900:is(.dark *) {
+        --tw-ring-offset-color: #14102f;
+      }
+    `;
+    document.head.append(coreStyle, utilStyle);
+
+    // 1. Light host -> dark theme (`mocha`): compiles `--tw-shadow-color` (leaving `--tw-shadow`
+    //    untouched so `focus:shadow-none` works natively with zero blur flash), falls back to
+    //    `--tw-shadow` for mixed/transparent multi-layer shadows, remaps brand glows into
+    //    `@layer fs-brand`, leaves drop shadows untouched, emits zero-specificity unlayered
+    //    `:where(.focus:ring-offset-2:focus)` (no `!important`) so explicit color/var/chromatic
+    //    ring-offset utilities always win, and remaps explicit `--tw-ring-offset-color: #fff`.
+    const lightToDark = compileAdaptiveRootCss(document, mocha, {
+      hostScheme: 'light',
+      brandColors: ['#5448ee'],
+      neutralMaxChroma: 0.065,
+    });
+    expect(lightToDark).toContain('.shadow-\\[0_0_0_4px_var\\(--color-white\\)\\]');
+    expect(lightToDark).toContain(
+      `--tw-shadow-color: var(--fs-cutout-bg, ${mocha.background}) !important;`,
+    );
+    expect(lightToDark).toContain('.shadow-mixed-cutout');
+    expect(lightToDark).toContain(
+      `--tw-shadow: 0 0 0 4px ${mocha.background}, 0 0 0 6px ${mocha.background} !important;`,
+    );
+    expect(lightToDark).toContain('.shadow-transparent-layer');
+    expect(lightToDark).toContain(
+      `--tw-shadow: 0 4px 6px #0000, 0 0 0 4px ${mocha.background} !important;`,
+    );
+    expect(lightToDark).not.toContain('.shadow-md');
+    expect(lightToDark).not.toContain('.focus\\:shadow-none');
+    expect(lightToDark).toContain('.shadow-\\[0_0_8px_4px_rgba\\(84\\,72\\,238\\,0\\.08\\)\\]');
+    expect(lightToDark).toContain('@layer fs-brand');
+    expect(lightToDark).toContain(':where(.focus\\:ring-offset-2:focus)');
+    expect(lightToDark).toContain(
+      `--tw-ring-offset-color: var(--fs-cutout-bg, ${mocha.background});`,
+    );
+    expect(lightToDark).toContain('[type="checkbox"]:focus');
+    expect(lightToDark).toContain(
+      `--tw-ring-offset-color: var(--fs-cutout-bg, ${mocha.background}) !important;`,
+    );
+    expect(lightToDark).not.toContain('.ring-offset-0\\!');
+
+    // 2. Dark host -> light theme (`warmPaper`): hardcoded `@tailwindcss/forms` `#fff` ring-offset
+    //    still remaps on dark hosts, inactive `.shadow-[0_0_0_4px_var(--color-white)]` stays
+    //    untouched on dark hosts, and explicit `.dark:ring-offset-primary-900` stays `!important`
+    //    inside `@layer fs-adaptive` (outranking unlayered `:where(.focus:ring-offset-2:focus)`).
+    const darkToLight = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'dark',
+      neutralMaxChroma: 0.065,
+    });
+    expect(darkToLight).not.toContain('.shadow-\\[0_0_0_4px_var\\(--color-white\\)\\]');
+    expect(darkToLight).toContain('[type="checkbox"]:focus');
+    expect(darkToLight).toContain(
+      `--tw-ring-offset-color: var(--fs-cutout-bg, ${warmPaper.background}) !important;`,
+    );
+    expect(darkToLight).toContain('.dark\\:ring-offset-primary-900');
+    expect(darkToLight).toContain(':where(.focus\\:ring-offset-2:focus)');
+
+    // 3. Site Default + Studio Backdrop (`palette === null`): never rewrites `--tw-ring-offset-color`
+    //    to transparent `--fs-reveal-canvas`.
+    const backdropOnly = compileAdaptiveRootCss(document, null, {
+      hostScheme: 'light',
+      backdropActive: true,
+    });
+    expect(backdropOnly).not.toContain('--tw-ring-offset-color');
+
+    // 3. Synthetic `@property --tw-ring-offset-color { initial-value: #fff; }` re-registers
+    //    top-level `@property` for light documents and omits it for Shadow DOM roots.
+    const propRule = {
+      type: 0,
+      name: '--tw-ring-offset-color',
+      initialValue: '#fff',
+      cssText:
+        '@property --tw-ring-offset-color { syntax: "*"; inherits: false; initial-value: #fff; }',
+    };
+    const fakeDoc = {
+      nodeType: Node.DOCUMENT_NODE,
+      defaultView: globalThis,
+      styleSheets: [{ ownerNode: null, disabled: false, cssRules: [propRule] }],
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    const propCss = compileAdaptiveRootCss(fakeDoc, mocha, { hostScheme: 'light' });
+    expect(propCss).toContain(
+      `@property --tw-ring-offset-color { syntax: "*"; inherits: false; initial-value: ${mocha.background}; }`,
+    );
+
+    const fakeShadow = {
+      nodeType: Node.DOCUMENT_FRAGMENT_NODE,
+      ownerDocument: document,
+      styleSheets: [{ ownerNode: null, disabled: false, cssRules: [propRule] }],
+      querySelectorAll: () => [],
+    } as unknown as ShadowRoot;
+    expect(compileAdaptiveRootCss(fakeShadow, mocha, { hostScheme: 'light' })).toBe('');
   });
 });

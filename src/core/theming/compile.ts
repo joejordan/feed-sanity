@@ -11,6 +11,7 @@ import {
   compileBackdropRevealCss,
   compileShadowBackdropRevealCss,
   compileSurfaceFinishCss,
+  resolvePopups,
 } from '../theme-effects/surfaces';
 import { compileLayoutCss, compileMaterialCss, expandSemanticCss } from '../theme-engine/materials';
 import { splitSelectorList } from './adaptive-compiler';
@@ -245,9 +246,14 @@ function compileBaseChromeCss(
   target: 'host' | 'shadow',
 ): string {
   const selectionRule = `::selection {\n  background-color: ${hexWithAlpha(palette.accent, 0.28)} !important;\n}`;
+  const popups = resolvePopups(mapping.surfaces);
+  const cutoutSurfaceSelectors =
+    target === 'shadow' ? popups : [...popups, ...(mapping.surfaces?.softSurfaces ?? [])];
+  const cutoutSurfaceRule = `${cutoutSurfaceSelectors.join(',\n')} {\n  --fs-cutout-bg: ${palette.surface};\n}`;
   if (target === 'shadow') {
     return [
       `:host {\n  color: ${palette.text};\n  scrollbar-color: ${palette.border} ${palette.background};\n}`,
+      cutoutSurfaceRule,
       `:where(${TEXT_INPUT_SELECTOR}, textarea, select, [contenteditable="true"]) {\n  background-color: ${palette.surfaceAlt} !important;\n  border-color: ${palette.border} !important;\n  color: ${palette.text} !important;\n}`,
       `:where([role="separator"], hr) {\n  border-color: ${palette.border} !important;\n  background-color: ${palette.border} !important;\n}`,
       selectionRule,
@@ -255,7 +261,9 @@ function compileBaseChromeCss(
   }
 
   const parts: string[] = [
+    `:root {\n  --fs-cutout-bg: ${palette.background};\n}`,
     `html, body {\n  background-color: ${palette.background} !important;\n  color: ${palette.text} !important;\n  scrollbar-color: ${palette.border} ${palette.background} !important;\n}`,
+    cutoutSurfaceRule,
     selectionRule,
     `${LOADER_SCOPE} {\n  color: ${palette.accent} !important;\n}`,
     `${LOADER_SCOPE} circle:first-of-type:not(:only-of-type):not([stroke="none"]) {\n  stroke: ${hexWithAlpha(palette.textMuted, 0.25)} !important;\n}`,

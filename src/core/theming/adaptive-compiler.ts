@@ -19,6 +19,7 @@ import type { OklchColor, PaintPropertyKind, RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { OWN_ATTR } from '../surface';
 import {
+  CANVAS_BG_CUTOFF_LIGHT,
   classifyBrandMatch,
   DEFAULT_NEUTRAL_MAX_CHROMA,
   hexToHslTriplet,
@@ -87,6 +88,10 @@ const SAFE_FILTER_VALUE =
 const ICON_OR_MONO_FONT_RE =
   /\b(?:icon|icons|symbol|symbols|fontawesome|icomoon|octicon|glyph|mono|monospace|courier|consolas|menlo|fira\s*code|jetbrains)\b/i;
 
+const TW_RING_OFFSET_COLOR_PROP = '--tw-ring-offset-color';
+type TwShadowProp = '--tw-shadow' | '--tw-inset-shadow';
+type TwShadowColorVar = '--tw-shadow-color' | '--tw-inset-shadow-color';
+
 const PAINT_PROPERTIES: ReadonlyArray<{
   readonly prop: string;
   readonly kind: PaintPropertyKind;
@@ -107,7 +112,22 @@ const PAINT_PROPERTIES: ReadonlyArray<{
   { prop: '--tw-gradient-via', kind: 'background' },
   { prop: '--tw-gradient-to', kind: 'background' },
   { prop: '--tw-ring-color', kind: 'border' },
+  { prop: '--tw-inset-ring-color', kind: 'border' },
+  { prop: TW_RING_OFFSET_COLOR_PROP, kind: 'background' },
 ];
+
+const TW_SHADOW_COLOR_VAR_FOR_PROP: Readonly<Record<TwShadowProp, TwShadowColorVar>> = {
+  '--tw-shadow': '--tw-shadow-color',
+  '--tw-inset-shadow': '--tw-inset-shadow-color',
+};
+const TW_SHADOW_RESET_RE = /^(?:none|initial|revert|unset|0\s+0(?:\s+#0{3,8}|\s+transparent)?)$/i;
+const TW_RING_OFFSET_ZERO_OR_KEYWORD_RE = /^(?:0(?:\.0+)?[a-z%]*|none|initial|revert|unset)$/i;
+const SIMPLE_VAR_REF_RE = /^var\(\s*(--[A-Za-z0-9_-]+)\s*\)$/;
+const PROPERTY_TW_RING_OFFSET_RE = /^@property\s+--tw-ring-offset-color\b/i;
+const PROPERTY_INITIAL_VALUE_RE = /initial-value\s*:\s*([^;}]+)/i;
+const LEGACY_PSEUDO_ELEMENT_STANDALONE_RE = /^:(?:before|after|first-line|first-letter)$/i;
+
+const cutoutBgVar = (bg: string): string => `var(--fs-cutout-bg, ${bg})`;
 
 const GRADIENT_STOP_PROPS = new Set([
   '--tw-gradient-from',
@@ -231,11 +251,19 @@ interface ParsedRootFilterVar {
   readonly scheme?: ThemeColorScheme;
 }
 
+interface TwShadowDecl {
+  readonly prop: TwShadowProp;
+  readonly colorVar: TwShadowColorVar;
+  readonly raw: string;
+}
+
 interface ParsedStyleEntry {
   readonly groupableRaw: readonly string[];
   readonly isolated: readonly string[];
   readonly paint: readonly ParsedPaintDecl[];
   readonly boxShadow?: string;
+  readonly twShadows?: readonly TwShadowDecl[];
+  readonly needsRingOffsetColor?: boolean;
   readonly hasNonIconFont: boolean;
 }
 
@@ -257,6 +285,7 @@ interface RawSheetExtraction {
   readonly rootFilterVars: readonly ParsedRootFilterVar[];
   readonly varRoleCounts: ReadonlyMap<string, VarRoleCounts>;
   readonly entries: readonly ParsedStyleEntry[];
+  readonly hasNeutralTwRingOffsetProperty: boolean;
 }
 
 /** Per-stylesheet parsed extraction cache so lazy-loading one `<style>` never re-parses existing sheets. */
@@ -606,6 +635,7 @@ function shouldSkipSelector(selector: string, extraRootSelectors: ReadonlySet<st
   return (
     trimmed === '*' ||
     trimmed.startsWith('::') ||
+    LEGACY_PSEUDO_ELEMENT_STANDALONE_RE.test(trimmed) ||
     PURE_ROOT_SELECTOR.test(trimmed) ||
     matchesExtraRootSelector(trimmed, extraRootSelectors) ||
     MEDIA_SELECTOR_HINT.test(trimmed)
@@ -708,21 +738,191 @@ function mapPaintProperty(
     return { css: `${prop}: ${mapped} !important;`, isBrand: true };
   }
   if (isNeutralColor(color, neutralMaxChroma, oklch)) {
-    let mapped = mapHostNeutralToPalette(color, hostScheme, kind, palette, oklch);
-    // When a Studio backdrop is active, bind opaque canvas-tier backgrounds to
-    // `--fs-reveal-canvas` so outer shell wrappers turn transparent automatically
-    // while reading columns, cards, and popups re-bind `--fs-reveal-canvas` cleanly.
     if (
+      prop === TW_RING_OFFSET_COLOR_PROP &&
+      color.a >= 0.99 &&
+      (oklch.L >= 1 - CANVAS_BG_CUTOFF_LIGHT || oklch.L <= CANVAS_BG_CUTOFF_LIGHT)
+    ) {
+      // Pure `#fff`/`#000` default ring-offset colors (e.g. `@tailwindcss/forms`
+      // `[type="checkbox"]:focus { --tw-ring-offset-color: #fff; }`) act as canvas
+      // cutout gaps regardless of host polarity.
+      return { css: `${prop}: ${cutoutBgVar(palette.background)} !important;`, isBrand: false };
+    }
+    let mapped = mapHostNeutralToPalette(color, hostScheme, kind, palette, oklch);
+    if (prop === TW_RING_OFFSET_COLOR_PROP && color.a >= 0.99 && mapped === palette.background) {
+      mapped = cutoutBgVar(palette.background);
+    } else if (
       backdropActive &&
       kind === 'background' &&
       color.a >= 0.99 &&
       mapped === palette.background
     ) {
+      // When a Studio backdrop is active, bind opaque canvas-tier backgrounds to
+      // `--fs-reveal-canvas` so outer shell wrappers turn transparent automatically
+      // while reading columns, cards, and popups re-bind `--fs-reveal-canvas` cleanly.
       mapped = `var(--fs-reveal-canvas, ${palette.background})`;
     }
     return mapped ? { css: `${prop}: ${mapped} !important;`, isBrand: false } : null;
   }
   return null;
+}
+
+const LITERAL_SHADOW_COLOR_HINT_RE = /#[0-9a-f]{3,8}\b|(?:rgba?|hsla?|okl(?:ch|ab))\(/i;
+
+/**
+ * Unwraps Tailwind v4 `var(--tw-shadow-color, <fallback>)` / `var(--tw-inset-shadow-color, <fallback>)`
+ * wrappers (including nested root color refs like `var(--color-white)` or `var(--color-gray-900)`)
+ * using balanced parenthesis scanning so `remapBoxShadow` can statically classify the resolved shadow.
+ */
+function unwrapTwShadowColorVars(
+  raw: string,
+  colorVar: TwShadowColorVar,
+  resolveRootColor: (varName: string) => string | null,
+): {
+  readonly resolved: string;
+  readonly colorVarSlots: number;
+  readonly allFromColorVar: boolean;
+} | null {
+  if (!raw.includes('var(')) {
+    return { resolved: raw, colorVarSlots: 0, allFromColorVar: false };
+  }
+  let out = '';
+  let colorVarSlots = 0;
+  let allFromColorVar = true;
+  let i = 0;
+
+  while (i < raw.length) {
+    const varIdx = raw.indexOf('var(', i);
+    if (varIdx === -1) {
+      const tail = raw.slice(i);
+      if (LITERAL_SHADOW_COLOR_HINT_RE.test(tail)) {
+        allFromColorVar = false;
+      }
+      out += tail;
+      break;
+    }
+    const prefix = raw.slice(i, varIdx);
+    if (LITERAL_SHADOW_COLOR_HINT_RE.test(prefix)) {
+      allFromColorVar = false;
+    }
+    out += prefix;
+    let depth = 1;
+    let j = varIdx + 4;
+    let commaIdx = -1;
+    while (j < raw.length && depth > 0) {
+      const ch = raw[j];
+      if (ch === '(') {
+        depth++;
+      } else if (ch === ')') {
+        depth--;
+      } else if (ch === ',' && depth === 1 && commaIdx === -1) {
+        commaIdx = j;
+      }
+      j++;
+    }
+    if (depth !== 0) {
+      return null;
+    }
+    if (commaIdx === -1) {
+      const resolved = resolveRootColor(raw.slice(varIdx + 4, j - 1).trim());
+      if (!resolved) {
+        return null;
+      }
+      allFromColorVar = false;
+      out += resolved;
+    } else {
+      const targetVar = raw.slice(varIdx + 4, commaIdx).trim();
+      const fallback = raw.slice(commaIdx + 1, j - 1).trim();
+      if (targetVar !== colorVar || !fallback) {
+        return null;
+      }
+      let resolvedFallback = fallback;
+      if (fallback.includes('var(')) {
+        const nestedRef = SIMPLE_VAR_REF_RE.exec(fallback);
+        const resolved = nestedRef?.[1] ? resolveRootColor(nestedRef[1]) : null;
+        if (!resolved) {
+          return null;
+        }
+        resolvedFallback = resolved;
+      }
+      const parsedFallback = parseCssColor(resolvedFallback);
+      if (!parsedFallback || parsedFallback.a <= 0.005) {
+        // Transparent or keyword fallbacks (`#0000`, `transparent`, `currentColor`) must not
+        // be turned opaque via `--tw-shadow-color`.
+        allFromColorVar = false;
+      } else {
+        colorVarSlots++;
+      }
+      out += resolvedFallback;
+    }
+    i = j;
+  }
+
+  return { resolved: out, colorVarSlots, allFromColorVar };
+}
+
+function compileTwShadowDecl(
+  twShadow: TwShadowDecl,
+  resolveRootColor: (varName: string) => string | null,
+  ctx: CompilePaletteContext,
+): MappedPaintDecl | null {
+  const unwrapped = unwrapTwShadowColorVars(twShadow.raw, twShadow.colorVar, resolveRootColor);
+  if (!unwrapped) {
+    return null;
+  }
+  const remapped = remapBoxShadow(
+    unwrapped.resolved,
+    ctx.hostScheme,
+    ctx.brandOklch,
+    ctx.palette,
+    ctx.neutralMaxChroma,
+  );
+  if (!remapped) {
+    return null;
+  }
+  // Prefer overriding `--tw-shadow-color` (leaving `--tw-shadow` intact) when every visible
+  // layer comes strictly from `var(--tw-shadow-color, <visible>)` and maps to one uniform color,
+  // so focus utilities like `focus:shadow-none` (`--tw-shadow: 0 0 #0000`) work natively with zero flash.
+  if (
+    unwrapped.allFromColorVar &&
+    unwrapped.colorVarSlots > 0 &&
+    remapped.uniformColor &&
+    remapped.mappedCount === unwrapped.colorVarSlots
+  ) {
+    const colorVal =
+      remapped.uniformColor === ctx.palette.background
+        ? cutoutBgVar(ctx.palette.background)
+        : remapped.uniformColor;
+    return { css: `${twShadow.colorVar}: ${colorVal} !important;`, isBrand: remapped.hasBrand };
+  }
+  return { css: `${twShadow.prop}: ${remapped.css} !important;`, isBrand: remapped.hasBrand };
+}
+
+function isNeutralTwRingOffsetPropertyRule(rule: CSSRule): boolean {
+  // Per CSSOM, CSSPropertyRule has `type === 0`; checking type first avoids serializing
+  // `@font-face`, `@import`, `@keyframes`, and other legacy at-rules via `rule.cssText`.
+  if (rule.type !== 0) {
+    return false;
+  }
+  const propRule = rule as { readonly name?: string; readonly initialValue?: string };
+  let initialVal: string | undefined;
+  if (propRule.name === undefined) {
+    const cssText = rule.cssText;
+    if (typeof cssText !== 'string' || !PROPERTY_TW_RING_OFFSET_RE.test(cssText)) {
+      return false;
+    }
+    initialVal = PROPERTY_INITIAL_VALUE_RE.exec(cssText)?.[1];
+  } else {
+    if (propRule.name !== TW_RING_OFFSET_COLOR_PROP) {
+      return false;
+    }
+    initialVal = propRule.initialValue;
+  }
+  if (!initialVal) {
+    return false;
+  }
+  const parsed = parseCssColor(initialVal.trim());
+  return Boolean(parsed && parsed.a > 0.005 && isNeutralColor(parsed));
 }
 
 const BORDER_GEOMETRY_FOR_COLOR: Readonly<Record<string, readonly [string, string]>> = {
@@ -761,11 +961,17 @@ function extractParsedPaintAndFont(
 ): {
   readonly paint: ParsedPaintDecl[];
   readonly boxShadow?: string;
+  readonly twShadows?: readonly TwShadowDecl[];
+  readonly needsRingOffsetColor: boolean;
   readonly hasNonIconFont: boolean;
 } {
   const paint: ParsedPaintDecl[] = [];
+  let twShadows: TwShadowDecl[] | undefined;
   let rawFont = '';
   let rawShadow = '';
+  let rawRingOffsetShadow = '';
+  let rawRingOffsetWidth = '';
+  let hasExplicitRingOffsetColor = false;
   let firstVar: string | undefined;
   let firstRole: PaintPropertyKind | undefined;
   let seenVars: Set<string> | undefined;
@@ -821,6 +1027,9 @@ function extractParsedPaintAndFont(
       }
       return;
     }
+    if (prop === TW_RING_OFFSET_COLOR_PROP && raw.trim()) {
+      hasExplicitRingOffsetColor = true;
+    }
     if (raw.includes('var(')) {
       recordVarRefs(raw, kind);
       return;
@@ -840,7 +1049,19 @@ function extractParsedPaintAndFont(
     paint.push({ prop, kind, color, oklch: rgbToOklch(color) });
   };
 
-  if (style.length > 0 && style.length <= 4) {
+  const pushTwShadow = (prop: TwShadowProp, raw: string): void => {
+    if (!raw) {
+      return;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || TW_SHADOW_RESET_RE.test(trimmed)) {
+      return;
+    }
+    twShadows ??= [];
+    twShadows.push({ prop, colorVar: TW_SHADOW_COLOR_VAR_FOR_PROP[prop], raw: trimmed });
+  };
+
+  if (style.length > 0 && style.length <= 12) {
     for (let i = 0; i < style.length; i++) {
       const prop = style.item(i);
       if (prop === 'font-family') {
@@ -850,6 +1071,20 @@ function extractParsedPaintAndFont(
       if (prop === 'box-shadow') {
         rawShadow = style.getPropertyValue(prop).trim();
         continue;
+      }
+      if (prop.startsWith('--tw-')) {
+        if (prop === '--tw-shadow' || prop === '--tw-inset-shadow') {
+          pushTwShadow(prop, style.getPropertyValue(prop));
+          continue;
+        }
+        if (prop === '--tw-ring-offset-shadow') {
+          rawRingOffsetShadow = style.getPropertyValue(prop).trim();
+          continue;
+        }
+        if (prop === '--tw-ring-offset-width') {
+          rawRingOffsetWidth = style.getPropertyValue(prop).trim();
+          continue;
+        }
       }
       const kind = PAINT_PROPERTY_MAP.get(prop);
       if (kind) {
@@ -876,11 +1111,30 @@ function extractParsedPaintAndFont(
     }
     rawFont = style.getPropertyValue('font-family').trim();
     rawShadow = style.getPropertyValue('box-shadow').trim();
+    pushTwShadow('--tw-shadow', style.getPropertyValue('--tw-shadow'));
+    pushTwShadow('--tw-inset-shadow', style.getPropertyValue('--tw-inset-shadow'));
+    if (!hasExplicitRingOffsetColor) {
+      rawRingOffsetShadow = style.getPropertyValue('--tw-ring-offset-shadow').trim();
+      if (rawRingOffsetShadow.includes(TW_RING_OFFSET_COLOR_PROP)) {
+        rawRingOffsetWidth = style.getPropertyValue('--tw-ring-offset-width').trim();
+      }
+    }
   }
   const boxShadow = rawShadow && isSafeBoxShadowValue(rawShadow) ? rawShadow : undefined;
+  const needsRingOffsetColor =
+    !hasExplicitRingOffsetColor &&
+    rawRingOffsetShadow.includes(TW_RING_OFFSET_COLOR_PROP) &&
+    rawRingOffsetWidth.length > 0 &&
+    !TW_RING_OFFSET_ZERO_OR_KEYWORD_RE.test(rawRingOffsetWidth);
   const hasNonIconFont =
     rawFont.length > 0 && !ICON_OR_MONO_FONT_RE.test(rawFont) && !/\bicon\b/i.test(selector);
-  return { paint, ...(boxShadow ? { boxShadow } : {}), hasNonIconFont };
+  return {
+    paint,
+    ...(boxShadow ? { boxShadow } : {}),
+    ...(twShadows ? { twShadows } : {}),
+    needsRingOffsetColor,
+    hasNonIconFont,
+  };
 }
 
 function normalizeExtraRootSelectors(rootSelectors: readonly string[] | undefined): {
@@ -1038,6 +1292,7 @@ function extractSheet(
   const varRoleCounts = new Map<string, VarRoleCounts>();
   const entries: ParsedStyleEntry[] = [];
   const mediaCondMap = new Map<string, boolean>();
+  let hasNeutralTwRingOffsetProperty = false;
   let inspectedCount = 0;
 
   const walk = (list: CSSRuleList, mediaScheme?: ThemeColorScheme): void => {
@@ -1104,12 +1359,15 @@ function extractSheet(
         if (rootMatch.isRoot && !selector.includes(',')) {
           continue;
         }
-        const { paint, boxShadow, hasNonIconFont } = extractParsedPaintAndFont(
-          style,
-          selector,
-          varRoleCounts,
-        );
-        if (paint.length > 0 || boxShadow || hasNonIconFont) {
+        const { paint, boxShadow, twShadows, needsRingOffsetColor, hasNonIconFont } =
+          extractParsedPaintAndFont(style, selector, varRoleCounts);
+        if (
+          paint.length > 0 ||
+          boxShadow ||
+          (twShadows && twShadows.length > 0) ||
+          needsRingOffsetColor ||
+          hasNonIconFont
+        ) {
           const { groupableRaw, isolated } = partitionSelectors(selector, extraRootSelectors);
           if (groupableRaw.length > 0 || isolated.length > 0) {
             entries.push({
@@ -1117,11 +1375,16 @@ function extractSheet(
               isolated,
               paint,
               ...(boxShadow ? { boxShadow } : {}),
+              ...(twShadows ? { twShadows } : {}),
+              ...(needsRingOffsetColor ? { needsRingOffsetColor: true } : {}),
               hasNonIconFont,
             });
           }
         }
       } else if ('cssRules' in rule) {
+        if (rule.type === 7) {
+          continue;
+        }
         let nextMediaScheme = mediaScheme;
         if (rule.type === 4) {
           const mediaRule = rule as CSSMediaRule;
@@ -1145,6 +1408,8 @@ function extractSheet(
         } catch {
           // Ignore inaccessible nested rule lists.
         }
+      } else if (!hasNeutralTwRingOffsetProperty && isNeutralTwRingOffsetPropertyRule(rule)) {
+        hasNeutralTwRingOffsetProperty = true;
       }
     }
   };
@@ -1161,6 +1426,7 @@ function extractSheet(
     rootFilterVars,
     varRoleCounts,
     entries,
+    hasNeutralTwRingOffsetProperty,
   };
   sheetCache.set(sheet, extracted);
   return extracted;
@@ -1284,11 +1550,15 @@ export function compileAdaptiveRootCss(
   const excludeClause = `:not(:where(${excludeItems.join(', ')}))`;
 
   const discoveredVars = new Map<string, string>();
+  const ringOffsetDefaultDecls = new Map<string, Set<string>>();
+  const ringOffsetDefaultIsolated = new Set<string>();
   const declToSelectors = new Map<string, Set<string>>();
   const isolatedRules = new Set<string>();
   const brandDeclToSelectors = new Map<string, Set<string>>();
   const brandIsolatedRules = new Set<string>();
   const fontSelectors = new Set<string>();
+  const deferredTwShadowEntries: ParsedStyleEntry[] = [];
+  let hasNeutralTwRingOffsetProperty = false;
 
   const matchesMedia = (cond: string): boolean => {
     if (!cond) {
@@ -1350,17 +1620,26 @@ export function compileAdaptiveRootCss(
     }
   };
 
+  const pushMappedBuckets = (
+    entry: ParsedStyleEntry,
+    neutralDecls: readonly string[] | undefined,
+    brandDecls: readonly string[] | undefined,
+  ): void => {
+    if (neutralDecls && neutralDecls.length > 0) {
+      pushBucketedEntry(entry, neutralDecls, declToSelectors, isolatedRules);
+    }
+    if (brandDecls && brandDecls.length > 0) {
+      pushBucketedEntry(entry, brandDecls, brandDeclToSelectors, brandIsolatedRules);
+    }
+  };
+
   const recordPaintEntry = (entry: ParsedStyleEntry, ctx: CompilePaletteContext): void => {
     const neutralDecls: string[] = [];
     const brandDecls: string[] = [];
     for (const paintDecl of entry.paint) {
       const mapped = mapPaintProperty(paintDecl, ctx);
       if (mapped) {
-        if (mapped.isBrand) {
-          brandDecls.push(mapped.css);
-        } else {
-          neutralDecls.push(mapped.css);
-        }
+        (mapped.isBrand ? brandDecls : neutralDecls).push(mapped.css);
       }
     }
     if (entry.boxShadow) {
@@ -1373,15 +1652,10 @@ export function compileAdaptiveRootCss(
       );
       if (remappedShadow) {
         const decl = `box-shadow: ${remappedShadow.css} !important;`;
-        if (remappedShadow.hasBrand) {
-          brandDecls.push(decl);
-        } else {
-          neutralDecls.push(decl);
-        }
+        (remappedShadow.hasBrand ? brandDecls : neutralDecls).push(decl);
       }
     }
-    pushBucketedEntry(entry, neutralDecls, declToSelectors, isolatedRules);
-    pushBucketedEntry(entry, brandDecls, brandDeclToSelectors, brandIsolatedRules);
+    pushMappedBuckets(entry, neutralDecls, brandDecls);
   };
 
   // Site Default + Studio Backdrop mode (`palette === null && backdropActive`):
@@ -1392,6 +1666,7 @@ export function compileAdaptiveRootCss(
     for (const paintDecl of entry.paint) {
       if (
         paintDecl.kind === 'background' &&
+        paintDecl.prop !== TW_RING_OFFSET_COLOR_PROP &&
         isCanvasTierNeutral(paintDecl.color, paintDecl.oklch, options.hostScheme, neutralMaxChroma)
       ) {
         const orig = `rgb(${paintDecl.color.r}, ${paintDecl.color.g}, ${paintDecl.color.b})`;
@@ -1409,6 +1684,10 @@ export function compileAdaptiveRootCss(
     palette || backdropActive ? new Map<string, SchemeBucket<ParsedRootVar>>() : undefined;
   const roleCountMaps: Array<ReadonlyMap<string, VarRoleCounts>> = [];
   const filterByScheme = flipPolarity ? new Map<string, SchemeBucket<string>>() : undefined;
+
+  const ringOffsetDefaultDecl = compileCtx
+    ? [`${TW_RING_OFFSET_COLOR_PROP}: ${cutoutBgVar(compileCtx.palette.background)};`]
+    : undefined;
 
   for (const sheet of collectStyleSheets(root, skipIds)) {
     let rules: CSSRuleList | null = null;
@@ -1445,10 +1724,26 @@ export function compileAdaptiveRootCss(
         setSchemeSlot(filterByScheme, filterVar.name, filterVar.scheme, filterVar.value);
       }
     }
+    if (extracted.hasNeutralTwRingOffsetProperty) {
+      hasNeutralTwRingOffsetProperty = true;
+    }
     for (const entry of extracted.entries) {
-      if (compileCtx && (entry.paint.length > 0 || entry.boxShadow)) {
-        recordPaintEntry(entry, compileCtx);
-      } else if (!compileCtx && backdropActive && entry.paint.length > 0) {
+      if (compileCtx) {
+        if (entry.paint.length > 0 || entry.boxShadow) {
+          recordPaintEntry(entry, compileCtx);
+        }
+        if (entry.twShadows && entry.twShadows.length > 0) {
+          deferredTwShadowEntries.push(entry);
+        }
+        if (entry.needsRingOffsetColor && ringOffsetDefaultDecl) {
+          pushBucketedEntry(
+            entry,
+            ringOffsetDefaultDecl,
+            ringOffsetDefaultDecls,
+            ringOffsetDefaultIsolated,
+          );
+        }
+      } else if (backdropActive && entry.paint.length > 0) {
         recordBackdropRevealEntry(entry);
       }
       if (fontFamily && entry.hasNonIconFont) {
@@ -1456,6 +1751,34 @@ export function compileAdaptiveRootCss(
           fontSelectors.add(sel);
         }
       }
+    }
+  }
+  if (compileCtx && deferredTwShadowEntries.length > 0) {
+    const resolveRootColor = (varName: string): string | null => {
+      const bucket = varSchemeColors?.get(varName);
+      const active = bucket ? (bucket[options.hostScheme] ?? bucket.neutral) : undefined;
+      if (!active) {
+        return null;
+      }
+      const { r, g, b, a } = active.color;
+      return a < 0.99 ? `rgba(${r}, ${g}, ${b}, ${a})` : `rgb(${r}, ${g}, ${b})`;
+    };
+    for (const entry of deferredTwShadowEntries) {
+      let neutralDecls: string[] | undefined;
+      let brandDecls: string[] | undefined;
+      for (const twShadow of entry.twShadows ?? []) {
+        const mapped = compileTwShadowDecl(twShadow, resolveRootColor, compileCtx);
+        if (mapped) {
+          if (mapped.isBrand) {
+            brandDecls ??= [];
+            brandDecls.push(mapped.css);
+          } else {
+            neutralDecls ??= [];
+            neutralDecls.push(mapped.css);
+          }
+        }
+      }
+      pushMappedBuckets(entry, neutralDecls, brandDecls);
     }
   }
   if (onCssomSnapshot && snapshotSignature) {
@@ -1557,15 +1880,42 @@ export function compileAdaptiveRootCss(
   }
   const brandChunks: string[] = [];
   flushRuleBuckets(brandChunks, brandDeclToSelectors, brandIsolatedRules);
-  if (chunks.length === 0 && brandChunks.length === 0) {
+  // Emit ring-offset defaults unlayered at zero specificity (`:where(...)`, no `!important`)
+  // so they beat Tailwind's `@property` initial-value, `@layer properties`, and `*, ::before, ::after`
+  // resets while yielding cleanly to explicit `ring-offset-*` color utilities, `var(...)` tokens,
+  // chromatic colors, inline styles, and `@layer fs-adaptive` `!important` remaps.
+  const unlayeredRingOffsetChunks: string[] = [];
+  for (const [block, selectors] of ringOffsetDefaultDecls) {
+    const wrapped = [...selectors].map((sel) => `:where(${sel})${excludeClause}`).join(', ');
+    unlayeredRingOffsetChunks.push(`${wrapped} { ${block} }`);
+  }
+  for (const rule of ringOffsetDefaultIsolated) {
+    unlayeredRingOffsetChunks.push(rule);
+  }
+  const twRingOffsetPropertyRule =
+    !isShadow && compileCtx && hasNeutralTwRingOffsetProperty
+      ? `@property --tw-ring-offset-color { syntax: "*"; inherits: false; initial-value: ${compileCtx.palette.background}; }`
+      : '';
+  if (
+    chunks.length === 0 &&
+    brandChunks.length === 0 &&
+    unlayeredRingOffsetChunks.length === 0 &&
+    !twRingOffsetPropertyRule
+  ) {
     return '';
   }
   const layers: string[] = [];
+  if (twRingOffsetPropertyRule) {
+    layers.push(twRingOffsetPropertyRule);
+  }
   if (chunks.length > 0) {
     layers.push(wrapThemeLayer('fs-adaptive', chunks.join('\n')));
   }
   if (brandChunks.length > 0) {
     layers.push(wrapThemeLayer('fs-brand', brandChunks.join('\n')));
+  }
+  if (unlayeredRingOffsetChunks.length > 0) {
+    layers.push(unlayeredRingOffsetChunks.join('\n'));
   }
   return withThemeLayerOrder(layers);
 }

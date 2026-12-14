@@ -478,6 +478,19 @@ export function createThemeController(
     darkReaderLockMetas.set(doc, meta);
   };
 
+  const hasHostStylesheetAfter = (el: Element): boolean => {
+    for (let sib = el.nextElementSibling; sib; sib = sib.nextElementSibling) {
+      if ((sib.localName === 'style' || sib.localName === 'link') && !isIgnoredStyleElement(sib)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const needsDocumentOrderTail = (styleId: string, cssText: string): boolean =>
+    styleId === ADAPTIVE_STYLE_ID &&
+    (cssText.includes('@property ') || cssText.includes('--tw-ring-offset-color:'));
+
   const syncNamedRoot = (
     root: Document | ShadowRoot,
     styleId: string,
@@ -517,12 +530,19 @@ export function createThemeController(
         changed = true;
       }
       // Promote an early `document_start` style appended to `<html>` into `<head>`
-      // once parsed so it sits after host stylesheets in CSS cascade order.
+      // once parsed, and keep adaptive `@property` / unlayered ring-offset defaults after
+      // any late-loaded host stylesheets so document-order rules win.
       if (isDoc) {
         const head = (root as Document).head;
-        if (head && existing.parentElement !== head) {
+        const promotePastHost =
+          needsDocumentOrderTail(styleId, cssText) && hasHostStylesheetAfter(existing);
+        if (head && (existing.parentElement !== head || promotePastHost)) {
           if (beforeStyle && beforeStyle.parentElement === head) {
-            beforeStyle.before(existing);
+            if (promotePastHost && hasHostStylesheetAfter(beforeStyle)) {
+              head.append(existing, beforeStyle);
+            } else {
+              beforeStyle.before(existing);
+            }
           } else {
             head.append(existing);
           }
@@ -541,7 +561,15 @@ export function createThemeController(
       return;
     }
     if (beforeStyle && beforeStyle.parentNode === target) {
-      beforeStyle.before(style);
+      if (
+        isDoc &&
+        needsDocumentOrderTail(styleId, cssText) &&
+        hasHostStylesheetAfter(beforeStyle)
+      ) {
+        target.append(style, beforeStyle);
+      } else {
+        beforeStyle.before(style);
+      }
     } else {
       target.append(style);
     }

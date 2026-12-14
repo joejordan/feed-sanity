@@ -770,6 +770,10 @@ export function hasChromaticShadowColor(rawShadow: string): boolean {
 export interface RemappedBoxShadow {
   readonly css: string;
   readonly hasBrand: boolean;
+  /** Set when every visible color token across all shadow layers mapped to the exact same color value. */
+  readonly uniformColor?: string;
+  /** Number of visible color tokens rewritten across all shadow layers. */
+  readonly mappedCount?: number;
 }
 
 const SHADOW_LENGTH_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/i;
@@ -797,7 +801,7 @@ function splitTopLevelCommas(raw: string): string[] {
 }
 
 const CANVAS_BG_CUTOFF_DARK = 0.2;
-const CANVAS_BG_CUTOFF_LIGHT = 0.015;
+export const CANVAS_BG_CUTOFF_LIGHT = 0.015;
 
 interface ShadowLayerGeometry {
   readonly x: number;
@@ -891,15 +895,16 @@ function classifyNeutralShadowLayer(
   const { x, y, blur, spread } = geom;
 
   // Zero-blur 1–2px hairline shadow borders (e.g. `rgb(47, 51, 54) 0px 0px 0px 1px inset`,
-  // `rgb(47, 51, 54) 0px -1px 0px`) and centered solid cutout/focus rings up to 8px
-  // (e.g. Tailwind `shadow-[0_0_0_4px_var(--color-white)]`, `ring-4`, avatar cutout rings)
-  // remap so canvas cutouts stay matched to `palette.background` and dividers map to `palette.border`.
+  // `rgb(47, 51, 54) 0px -1px 0px`) map via `mapHostNeutralToPalette(..., 'border')`, while
+  // centered 3–8px cutout rings (e.g. `shadow-[0_0_0_4px_var(--color-white)]`) only remap
+  // canvas-tier host cutouts so inactive opposite-mode rules and intentional high-contrast
+  // rings (`0 0 0 4px #fff` on dark hosts) are never downgraded to `palette.border`.
   const isHairline = blur === 0 && Math.abs(x) <= 2 && Math.abs(y) <= 2 && Math.abs(spread) <= 2;
   const isCutout = isCenteredCutoutRing(geom);
-  if ((isHairline || isCutout) && (x !== 0 || y !== 0 || spread !== 0)) {
-    if (isCutout && isCanvasTierNeutral(color, oklch, hostScheme, maxChroma)) {
-      return palette.background;
-    }
+  if (isCutout) {
+    return isCanvasTierNeutral(color, oklch, hostScheme, maxChroma) ? palette.background : null;
+  }
+  if (isHairline && (x !== 0 || y !== 0 || spread !== 0)) {
     return mapHostNeutralToPalette(color, hostScheme, 'border', palette, oklch);
   }
 
@@ -922,6 +927,8 @@ function rewriteBoxShadowLayers(
   const layers = rawShadow.includes(',') ? splitTopLevelCommas(rawShadow) : [rawShadow];
   let changed = false;
   let hasBrand = false;
+  let mappedCount = 0;
+  let uniformColor: string | null | undefined;
   let outLayers: string[] | undefined;
 
   for (let i = 0; i < layers.length; i++) {
@@ -937,11 +944,18 @@ function rewriteBoxShadowLayers(
         `${layer.slice(0, offset)} ${layer.slice(offset + token.length)}`.trim(),
       );
       if (!mapped) {
+        uniformColor = null;
         return token;
       }
       layerChanged = true;
+      mappedCount++;
       if (mapped.isBrand) {
         hasBrand = true;
+      }
+      if (uniformColor === undefined) {
+        uniformColor = mapped.value;
+      } else if (uniformColor !== mapped.value) {
+        uniformColor = null;
       }
       return mapped.value;
     });
@@ -958,7 +972,12 @@ function rewriteBoxShadowLayers(
   if (!changed || !outLayers) {
     return null;
   }
-  return { css: outLayers.length === 1 ? (outLayers[0] ?? '') : outLayers.join(', '), hasBrand };
+  return {
+    css: outLayers.length === 1 ? (outLayers[0] ?? '') : outLayers.join(', '),
+    hasBrand,
+    ...(uniformColor ? { uniformColor } : {}),
+    mappedCount,
+  };
 }
 
 /**
@@ -1000,6 +1019,7 @@ export interface HealedBoxShadowOptions {
   readonly accentRgba?: RgbaColor | undefined;
   readonly softAccentRgba?: RgbaColor | undefined;
   readonly paletteBgRgba?: RgbaColor | undefined;
+  readonly paletteSurfaceRgba?: RgbaColor | undefined;
   readonly neutralMaxChroma?: number | undefined;
 }
 
@@ -1007,21 +1027,22 @@ function classifyHealedNeutralShadowLayer(
   parsed: RgbaColor,
   oklch: OklchColor,
   getStrippedLayer: () => string,
-  hostScheme: ThemeColorScheme | undefined,
+  options: HealedBoxShadowOptions,
   samePolarityHost: boolean,
-  palette: ThemePalette,
-  paletteBgRgba: RgbaColor | undefined,
   maxChroma: number,
 ): string | null {
+  const { hostScheme, palette, paletteBgRgba, paletteSurfaceRgba } = options;
   if (samePolarityHost && hostScheme) {
     // Under a same-polarity tinted theme (e.g. Warm Paper on a light host), remap pure
     // host-canvas cutout rings (`0 0 0 4px #fff` / `#000`) to `palette.background` while
-    // preserving intentional high-contrast rings (`#fff` on dark host) and subtle hairlines.
+    // preserving intentional high-contrast rings (`#fff` on dark host), subtle hairlines,
+    // and cutouts already matching `palette.background` or `palette.surface`.
     const t = hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
     if (
       parsed.a < 0.99 ||
       t > CANVAS_BG_CUTOFF_LIGHT ||
-      (paletteBgRgba && sameRgbaApprox(parsed, paletteBgRgba, 6))
+      (paletteBgRgba && sameRgbaApprox(parsed, paletteBgRgba, 6)) ||
+      (paletteSurfaceRgba && sameRgbaApprox(parsed, paletteSurfaceRgba, 6))
     ) {
       return null;
     }
@@ -1054,15 +1075,14 @@ function classifyHealedNeutralShadowLayer(
  * Runtime (`ThemeHealer`) box-shadow remapper for live computed `box-shadow` values.
  * Remaps unmapped brand-accent shadow rings (skipping colors already close to the active
  * palette accent) as well as opposite-polarity neutral rings/hairlines/popover glows and
- * same-polarity pure canvas cutout rings (`#fff` / `#000` under a tinted theme) — e.g.
- * Tailwind v4 `shadow-[0_0_0_4px_var(--color-white)]` whose `var(--tw-shadow)` wrapper
- * bypasses static stylesheet scanning.
+ * same-polarity pure canvas cutout rings (`#fff` / `#000` under a tinted theme) when
+ * cross-origin stylesheets, inline styles, or dynamic wrappers bypass Layer 1 compilation.
  */
 export function remapHealedBoxShadow(
   rawShadow: string,
   options: HealedBoxShadowOptions,
 ): RemappedBoxShadow | null {
-  const { hostScheme, brandOklch, palette, accentRgba, softAccentRgba, paletteBgRgba } = options;
+  const { hostScheme, brandOklch, palette, accentRgba, softAccentRgba } = options;
   const maxChroma = options.neutralMaxChroma ?? DEFAULT_NEUTRAL_MAX_CHROMA;
   const resolvedSoftRgba = resolveSoftAccentRgba(palette, accentRgba, softAccentRgba);
   const samePolarityHost = hostScheme !== undefined && hostScheme === palette.colorScheme;
@@ -1086,10 +1106,8 @@ export function remapHealedBoxShadow(
       parsed,
       oklch,
       getStrippedLayer,
-      hostScheme,
+      options,
       samePolarityHost,
-      palette,
-      paletteBgRgba,
       maxChroma,
     );
     return neutralMapped ? { value: neutralMapped } : null;

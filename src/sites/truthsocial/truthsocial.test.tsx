@@ -977,6 +977,8 @@ describe('truthSocialSite adapter', () => {
       'textarea:not(:where([data-feed-sanity], .bg-transparent, .border-0))',
     );
     expect(lightCss).toContain('textarea.border-0:not(:where([data-feed-sanity]))');
+    expect(lightCss).toContain(`--fs-cutout-bg: ${lightResolved.palette!.background};`);
+    expect(lightCss).toContain(`--fs-cutout-bg: ${lightResolved.palette!.surface};`);
     expect(lightCss).toContain('form > div.rounded-2xl:has(textarea) textarea');
     expect(lightCss).toContain('button[title="Close"]');
     expect(lightCss).toContain('box-shadow: inset 0 0 0 1px');

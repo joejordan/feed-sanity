@@ -2444,6 +2444,7 @@ export function createThemeHealer(
         accentRgba: bgRoleRgba.accent,
         softAccentRgba: bgRoleRgba['accent-soft'],
         paletteBgRgba,
+        paletteSurfaceRgba: bgRoleRgba.surface,
         neutralMaxChroma,
       };
       syncHealerStyle();

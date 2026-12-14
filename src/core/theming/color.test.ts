@@ -321,15 +321,23 @@ describe('core/theming/color', () => {
     ).toEqual({
       css: `${warmPaper.border} 0px 0px 0px 1px inset`,
       hasBrand: false,
+      uniformColor: warmPaper.border,
+      mappedCount: 1,
     });
     expect(remapBoxShadow('rgb(255, 255, 255) 0px 0px 0px 4px', 'light', [], mocha)).toEqual({
       css: `${mocha.background} 0px 0px 0px 4px`,
       hasBrand: false,
+      uniformColor: mocha.background,
+      mappedCount: 1,
     });
     expect(remapBoxShadow('rgb(8, 5, 27) 0px 0px 0px 4px', 'dark', [], warmPaper, 0.065)).toEqual({
       css: `${warmPaper.background} 0px 0px 0px 4px`,
       hasBrand: false,
+      uniformColor: warmPaper.background,
+      mappedCount: 1,
     });
+    // Non-canvas-tier 4px rings (e.g. `#fff` on a dark host) stay untouched rather than turning into `palette.border`.
+    expect(remapBoxShadow('rgb(255, 255, 255) 0px 0px 0px 4px', 'dark', [], mocha)).toBeNull();
     expect(
       remapBoxShadow('rgba(255, 255, 255, 0.2) 0px 0px 15px', 'dark', xBlue, warmPaper)?.css,
     ).toContain('rgb(0 0 0 /');
@@ -350,6 +358,8 @@ describe('core/theming/color', () => {
     expect(healedDark).toEqual({
       css: `rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, ${mocha.background} 0px 0px 0px 4px`,
       hasBrand: false,
+      uniformColor: mocha.background,
+      mappedCount: 1,
     });
     expect(
       remapHealedBoxShadow(healedDark!.css, {
@@ -375,6 +385,16 @@ describe('core/theming/color', () => {
         paletteBgRgba: { r: 255, g: 255, b: 255, a: 1 },
       }),
     ).toBeNull();
+    // Same-polarity pure white cutout already matching a white surface card (`paletteSurfaceRgba`) stays untouched.
+    expect(
+      remapHealedBoxShadow('rgb(255, 255, 255) 0px 0px 0px 4px', {
+        hostScheme: 'light',
+        brandOklch: [],
+        palette: { ...warmPaper, surface: '#ffffff' },
+        paletteBgRgba: warmPaperBgRgba,
+        paletteSurfaceRgba: { r: 255, g: 255, b: 255, a: 1 },
+      }),
+    ).toBeNull();
     // Intentional white ring on dark host under dark theme stays untouched.
     expect(
       remapHealedBoxShadow('rgb(255, 255, 255) 0px 0px 0px 2px', {
@@ -397,6 +417,8 @@ describe('core/theming/color', () => {
     expect(healedDarkCutout).toEqual({
       css: `${warmPaper.background} 0px 0px 0px 4px`,
       hasBrand: false,
+      uniformColor: warmPaper.background,
+      mappedCount: 1,
     });
     expect(
       remapHealedBoxShadow(healedDarkCutout!.css, {
@@ -416,6 +438,8 @@ describe('core/theming/color', () => {
     expect(healedDarkHairline).toEqual({
       css: `${warmPaper.border} 0px 0px 0px 1px inset`,
       hasBrand: false,
+      uniformColor: warmPaper.border,
+      mappedCount: 1,
     });
     expect(
       remapHealedBoxShadow(healedDarkHairline!.css, {
