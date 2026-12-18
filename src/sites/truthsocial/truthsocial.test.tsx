@@ -22,7 +22,12 @@ import tsReplyFilters from './features/reply-filters';
 import tsThreadAids from './features/thread-aids';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from './filter-schema';
 import { truthSocialFeatures, truthSocialSite } from './index';
-import { TS_DROPDOWN_MENU_SELECTOR, TS_INTERSTITIAL_AD_SELECTOR } from './selectors';
+import {
+  TS_DROPDOWN_MENU_SELECTOR,
+  TS_INTERSTITIAL_AD_SELECTOR,
+  TS_NON_STATUS_AD_MARKERS,
+  TS_VIRTUOSO_LIST_SELECTOR,
+} from './selectors';
 import { buildTruthSocialStatus, filterStatusSource } from './statuses';
 import { truthSocialThemeMapping } from './theme-mapping';
 import { readTruthSocialVideoSources } from './videos';
@@ -2440,8 +2445,28 @@ describe('truthSocialSite adapter', () => {
       expect(homeGroupTabPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
     });
 
-    // 4. Streaming 30+ consecutive hidden posts with 0 surviving visible posts trips the runaway guard
-    //    and auto-pauses filtering (surfacing `Paused · Guard` on the floating dock) to prevent 429s.
+    // 4. Mount a top-banner GPT ad + boosted status alongside the feed, then stream 30+
+    //    consecutive hidden organic posts with 0 surviving visible posts to trip the runaway guard
+    //    (surfacing `Paused · Guard` on the floating dock) to prevent 429s.
+    const topBanner = document.createElement('div');
+    topBanner.dataset.testid = 'top-banner-ad';
+    const topBannerGpt = document.createElement('div');
+    topBannerGpt.dataset.testid = 'gpt-slot';
+    topBanner.append(topBannerGpt);
+    main.prepend(topBanner);
+
+    const boostedAd = buildStatusItem({
+      index: 9,
+      id: '95999',
+      author: 'sponsor_brand',
+      bodyHtml: 'Paid promoted message',
+      isBoosted: true,
+    });
+    list.append(boostedAd);
+    await vi.waitFor(() => {
+      expect(boostedAd.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+    });
+
     for (let i = 0; i < 32; i++) {
       list.append(
         buildStatusItem({
@@ -2459,7 +2484,39 @@ describe('truthSocialSite adapter', () => {
       expect(dock!.textContent).toContain('Paused');
       expect(dock!.textContent).toContain('Guard');
     });
-    // Revealed immediately so Virtuoso regains full list height and stops firing `endReached`.
+    // Organic posts reveal immediately so Virtuoso regains full list height and stops `endReached`,
+    // while both CSS ad slots (`#feed_sanity_ts_hide_ads`) and boosted ads stay blocked.
     expect(groupPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    const adHideStyle = document.querySelector('#feed_sanity_ts_hide_ads');
+    expect(adHideStyle).not.toBeNull();
+    const adHideCss = adHideStyle?.textContent ?? '';
+    for (const marker of TS_NON_STATUS_AD_MARKERS) {
+      expect(adHideCss).toContain(`${marker}:not(${TS_VIRTUOSO_LIST_SELECTOR} *)`);
+    }
+    expect(adHideCss).toContain('[data-testid="top-banner-ad"]');
+    expect(adHideCss).not.toContain(`:is(${TS_NON_STATUS_AD_MARKERS.join(', ')})`);
+    expect(boostedAd.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+
+    // 5. Resuming from the dock restores organic filtering, and a manual "Show all" pause
+    //    tears down `#feed_sanity_ts_hide_ads` and reveals boosted ads cleanly.
+    const dockTrigger = document.querySelector<HTMLButtonElement>(
+      `[${OWN_ATTR}="ts-feed-dock-trigger"]`,
+    )!;
+    dockTrigger.click();
+    const popReveal = document.querySelector<HTMLButtonElement>(
+      `[${OWN_ATTR}="ts-feed-pop-reveal"]`,
+    )!;
+    popReveal.click();
+    await vi.waitFor(() => {
+      expect(groupPost.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+      expect(boostedAd.getAttribute(HIDDEN_ATTR)).toBe('collapse');
+      expect(document.querySelector('#feed_sanity_ts_hide_ads')).not.toBeNull();
+    });
+    popReveal.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('#feed_sanity_ts_hide_ads')).toBeNull();
+      expect(boostedAd.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(groupPost.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    });
   });
 });

@@ -36,8 +36,10 @@ import {
   TS_AD_SLOT,
   TS_INTERSTITIAL_AD_SELECTOR,
   TS_MESSAGES_TRIGGER_SELECTOR,
+  TS_NON_STATUS_AD_MARKERS,
   TS_TOP_BANNER_AD_SELECTOR,
   TS_VIRTUOSO_ITEM_SELECTOR,
+  TS_VIRTUOSO_LIST_SELECTOR,
 } from '../selectors';
 import { filterStatusSource } from '../statuses';
 
@@ -64,26 +66,34 @@ function shouldHideGroupPostsOnCurrentFeed(doc: Document): boolean {
 }
 // Collapse Virtuoso ad wrappers to 1 px instead of `display: none` so
 // `react-virtuoso` never logs "Zero-sized element, this should not happen".
+// Keep each non-Virtuoso marker selector top-level (no `:is(...)`) for O(1) CSS bucketing.
+const NON_VIRTUOSO_AD_SELECTORS = [
+  TS_TOP_BANNER_AD_SELECTOR,
+  TS_INTERSTITIAL_AD_SELECTOR,
+  ...TS_NON_STATUS_AD_MARKERS.map((sel) => `${sel}:not(${TS_VIRTUOSO_LIST_SELECTOR} *)`),
+];
 const AD_HIDE_CSS = [
   `${TS_AD_ITEM_SELECTOR} { ${COLLAPSE_HIDE_DECLARATIONS} }`,
-  `${TS_TOP_BANNER_AD_SELECTOR}, ${TS_INTERSTITIAL_AD_SELECTOR} { display: none !important; }`,
+  `${NON_VIRTUOSO_AD_SELECTORS.join(',\n')} { display: none !important; }`,
 ].join('\n');
 
+const TS_AD_TOGGLE = {
+  id: 'ads',
+  optionKey: 'ts_hide_ads',
+  group: 'Platform quick shields',
+  title: 'Hide ads, sponsored posts & interstitials',
+  dockLabel: 'Hide ads & promoted posts',
+  description:
+    'Collapse ad slots, Sponsored Truth boosts, and logged-out ad popups cleanly without breaking timeline scrolling.',
+  keywords: ['ad', 'ads', 'sponsored', 'boost', 'boosted', 'promoted', 'gpt', 'interstitial'],
+  default: true,
+  reason: 'ad',
+  statsCategory: 'ad',
+  matches: (status: TruthSocialStatus) => status.isAd && truthSocialPageType() !== 'boosts',
+} satisfies QuickToggleSpec<TruthSocialStatus>;
+
 const TS_FEED_TOGGLES: readonly QuickToggleSpec<TruthSocialStatus>[] = [
-  {
-    id: 'ads',
-    optionKey: 'ts_hide_ads',
-    group: 'Platform quick shields',
-    title: 'Hide ads, sponsored posts & interstitials',
-    dockLabel: 'Hide ads & promoted posts',
-    description:
-      'Collapse ad slots, Sponsored Truth boosts, and logged-out ad popups cleanly without breaking timeline scrolling.',
-    keywords: ['ad', 'ads', 'sponsored', 'boost', 'boosted', 'promoted', 'gpt', 'interstitial'],
-    default: true,
-    reason: 'ad',
-    statsCategory: 'ad',
-    matches: (status) => status.isAd && truthSocialPageType() !== 'boosts',
-  },
+  TS_AD_TOGGLE,
   {
     id: 'retruths',
     optionKey: 'ts_hide_retruths',
@@ -176,7 +186,10 @@ export default defineTruthSocialFeature({
     };
 
     const syncAdSlots = (): void => {
-      const wantAdSlots = toggles.isEnabled('ts_hide_ads') && !controller.isPaused();
+      // Keep non-status ad slots (top banner, GPT rows, interstitials) hidden
+      // during automatic `runawayGuard` pauses; only manual "Show all" reveals them.
+      const wantAdSlots =
+        toggles.isEnabled('ts_hide_ads') && (!controller.isPaused() || controller.isGuardTripped());
       if (wantAdSlots && !adSlotScope && !scope.disposed) {
         adSlotScope = scope.child();
         adSlotScope.add(addStyle(AD_HIDE_STYLE_ID, AD_HIDE_CSS, page.doc));
@@ -304,9 +317,15 @@ export default defineTruthSocialFeature({
         isShieldReason: (reason) => isContentShieldReason(reason, true),
       },
       hasBuiltInRules: () => toggles.hasActive() || shieldBinding.hasActive(),
-      shouldBuiltInHide: (status) =>
-        toggles.match(status) ??
-        classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords()),
+      shouldBuiltInHide: (status, adsOnly) => {
+        if (adsOnly) {
+          return toggles.isEnabled('ts_hide_ads') && TS_AD_TOGGLE.matches(status) ? 'ad' : null;
+        }
+        return (
+          toggles.match(status) ??
+          classifyStatusContentShield(status, shieldBinding.getState(), shieldBinding.getKeywords())
+        );
+      },
       fallbackFields: (status) => status.readFields(),
       classifyHidden: (_status, result) => {
         if (result.customHidden || result.builtInReason === 'keyword') {

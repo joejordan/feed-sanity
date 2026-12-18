@@ -3,7 +3,13 @@ import type { FilterableItem } from './item-filters';
 import { getContentShieldTracker } from '../../core/content-signals';
 import { createDomEnvironment } from '../../core/dom-env';
 import { createLazyFields } from '../../core/filter-engine';
-import { CUSTOM_FILTERS_KEY, newCondition, newFilter } from '../../core/filter-types';
+import {
+  CUSTOM_FILTERS_KEY,
+  newAction,
+  newCondition,
+  newFilter,
+  savedFilters,
+} from '../../core/filter-types';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { Scope } from '../../core/scope';
@@ -888,6 +894,228 @@ describe('Phase 1 shared filtering primitives', () => {
       scope.dispose();
       data.dispose();
       document.body.replaceChildren();
+    }
+  });
+
+  it('runawayGuard preserves ad blocking while auto-pausing organic filters and never trips on ads', async () => {
+    interface MixedItem {
+      readonly element: HTMLElement;
+      readonly id: string;
+      readonly reason: 'ad' | 'media-only' | null;
+      readonly text: string;
+    }
+    const base = createFakeItemSource<MixedItem>();
+    const scope = new Scope();
+    const store = inMemoryStore({
+      [`v2/test/${CUSTOM_FILTERS_KEY}`]: [
+        newFilter({
+          name: 'Hide promo text',
+          conditions: [{ ...newCondition('text'), values: ['spam-custom'] }],
+          actions: [newAction('hide')],
+        }),
+      ],
+    });
+    const data = new SavedData(store, 'v2/test');
+    const badges: number[] = [];
+    const seenAdsOnly: Array<{ id: string; adsOnly: boolean | undefined }> = [];
+
+    const controller = createItemFilterController<MixedItem, 'ad' | 'media-only' | null>({
+      source: base.source,
+      data,
+      scope,
+      badge: (n) => badges.push(n),
+      itemNoun: 'post',
+      hasBuiltInRules: () => true,
+      shouldBuiltInHide: (item, adsOnly) => {
+        seenAdsOnly.push({ id: item.id, adsOnly });
+        return item.reason;
+      },
+      fallbackFields: (item) => createLazyFields({ text: () => item.text }),
+      shieldScope: {
+        scopeId: 'posts',
+        isShieldReason: (reason) => reason === 'media-only',
+      },
+      runawayGuard: {
+        maxBurstHidden: 4,
+        minVisibleItems: 2,
+        windowMs: 8000,
+        doc: document,
+      },
+    });
+    controller.sync();
+    await savedFilters(data).ready;
+
+    const makeItem = (
+      id: string,
+      reason: 'ad' | 'media-only' | null,
+      text = 'hello',
+    ): MixedItem => {
+      const el = document.createElement('article');
+      document.body.append(el);
+      return { element: el, id, reason, text };
+    };
+
+    try {
+      // 1. Streaming > maxBurstHidden ads alone never trips the runaway guard.
+      const existingAd = makeItem('ad-0', 'ad');
+      base.emitAdd(existingAd);
+      for (let i = 1; i <= 5; i++) {
+        base.emitAdd(makeItem(`ad-${i}`, 'ad'));
+      }
+      expect(controller.isPaused()).toBe(false);
+      expect(controller.isGuardTripped()).toBe(false);
+      expect(existingAd.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(seenAdsOnly.every((entry) => entry.adsOnly === false)).toBe(true);
+
+      // 2. Streaming 4 consecutive non-ad hidden items (3 shields + 1 custom rule) trips the guard.
+      const shieldItems = [
+        makeItem('org-1', 'media-only'),
+        makeItem('org-2', 'media-only'),
+        makeItem('org-3', 'media-only'),
+      ];
+      for (const item of shieldItems) {
+        base.emitAdd(item);
+      }
+      seenAdsOnly.length = 0;
+      const customItem = makeItem('org-4', null, 'spam-custom post');
+      base.emitAdd(customItem);
+
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(true);
+      // Guard trip re-evaluated mounted items with `adsOnly === true`.
+      expect(seenAdsOnly.some((entry) => entry.id === 'ad-0' && entry.adsOnly === true)).toBe(true);
+      // Organic & custom-filtered items immediately un-hide to restore feed height.
+      for (const item of shieldItems) {
+        expect(item.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      }
+      expect(customItem.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      // Existing ads stay hidden while guard-paused!
+      expect(existingAd.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(controller.ledger.shieldCount).toBe(0);
+      expect(controller.ledger.totalCount).toBe(6);
+      expect(badges.at(-1)).toBe(6);
+
+      // 3. Newly arriving ads stay hidden during guard-pause while new organic matches stay visible.
+      seenAdsOnly.length = 0;
+      const lateAd = makeItem('ad-late', 'ad');
+      const lateShield = makeItem('org-late-shield', 'media-only');
+      const lateCustom = makeItem('org-late-custom', null, 'spam-custom late');
+      base.emitAdd(lateAd);
+      base.emitAdd(lateShield);
+      base.emitAdd(lateCustom);
+      expect(lateAd.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(lateShield.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(lateCustom.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(seenAdsOnly.every((entry) => entry.adsOnly === true)).toBe(true);
+
+      // 4. Resuming restores organic + custom filtering; manual pause reveals ads too.
+      seenAdsOnly.length = 0;
+      controller.setPaused(false);
+      expect(controller.isGuardTripped()).toBe(false);
+      expect(seenAdsOnly.every((entry) => entry.adsOnly === false)).toBe(true);
+      expect(lateShield.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(lateCustom.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+      expect(lateAd.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+
+      controller.setPaused(true);
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(false);
+      expect(lateAd.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(badges.at(-1)).toBe(0);
+    } finally {
+      scope.dispose();
+      data.dispose();
+    }
+  });
+
+  it('runawayGuard disposes activeScope and conceal when only custom rules exist, then remounts on resume', async () => {
+    interface CustomItem {
+      readonly element: HTMLElement;
+      readonly id: string;
+      readonly text: string;
+    }
+    const base = createFakeItemSource<CustomItem>();
+    const scope = new Scope();
+    const store = inMemoryStore({
+      [`v2/custom-only/${CUSTOM_FILTERS_KEY}`]: [
+        newFilter({
+          name: 'Hide spam',
+          conditions: [{ ...newCondition('text'), values: ['burst-spam'] }],
+          actions: [newAction('hide')],
+        }),
+      ],
+    });
+    const data = new SavedData(store, 'v2/custom-only');
+    const badges: number[] = [];
+
+    const controller = createItemFilterController<CustomItem, null>({
+      source: base.source,
+      data,
+      scope,
+      badge: (n) => badges.push(n),
+      itemNoun: 'post',
+      hasBuiltInRules: () => false,
+      shouldBuiltInHide: () => null,
+      fallbackFields: (item) => createLazyFields({ text: () => item.text }),
+      conceal: {
+        doc: document,
+        activeAttr: 'data-fs-custom-filtering',
+        checkedAttr: 'data-fs-custom-checked',
+        styleId: 'fs_custom_conceal_style',
+        itemSelector: 'article',
+      },
+      runawayGuard: {
+        maxBurstHidden: 3,
+        minVisibleItems: 2,
+        windowMs: 8000,
+        doc: document,
+      },
+    });
+    controller.sync();
+    await savedFilters(data).ready;
+
+    const makeItem = (id: string): CustomItem => {
+      const el = document.createElement('article');
+      document.body.append(el);
+      return { element: el, id, text: 'burst-spam' };
+    };
+
+    try {
+      expect(document.documentElement.hasAttribute('data-fs-custom-filtering')).toBe(true);
+      expect(document.querySelector('#fs_custom_conceal_style')).not.toBeNull();
+
+      const items = [makeItem('c1'), makeItem('c2'), makeItem('c3')];
+      for (const item of items) {
+        base.emitAdd(item);
+      }
+
+      // Guard tripped with no built-in rules: activeScope + conceal tear down cleanly.
+      expect(controller.isPaused()).toBe(true);
+      expect(controller.isGuardTripped()).toBe(true);
+      expect(document.documentElement.hasAttribute('data-fs-custom-filtering')).toBe(false);
+      expect(document.querySelector('#fs_custom_conceal_style')).toBeNull();
+      for (const item of items) {
+        expect(item.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      }
+      expect(controller.ledger.totalCount).toBe(0);
+      expect(badges.at(-1)).toBe(0);
+
+      // Late items while guard-paused are ignored (activeScope unsubscribed).
+      const late = makeItem('c4');
+      base.emitAdd(late);
+      expect(late.element.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+      // Resuming remounts activeScope + conceal and hides incoming custom matches again.
+      controller.setPaused(false);
+      expect(controller.isPaused()).toBe(false);
+      expect(controller.isGuardTripped()).toBe(false);
+      expect(document.documentElement.hasAttribute('data-fs-custom-filtering')).toBe(true);
+      const afterResume = makeItem('c5');
+      base.emitAdd(afterResume);
+      expect(afterResume.element.hasAttribute(HIDDEN_ATTR)).toBe(true);
+    } finally {
+      scope.dispose();
+      data.dispose();
     }
   });
 });

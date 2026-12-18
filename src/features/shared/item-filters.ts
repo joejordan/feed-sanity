@@ -79,6 +79,9 @@ function createRunawayGuard(config: RunawayFilterGuardConfig, onTrip: () => void
   let burstStartMs = 0;
 
   const reset = (): void => {
+    if (burstStartMs === 0) {
+      return;
+    }
     burstHidden = 0;
     burstVisible = 0;
     burstStartMs = 0;
@@ -203,8 +206,8 @@ export interface ItemFilterControllerConfig<Item extends FilterableItem, BuiltIn
   };
   /** Optional resolver for companion/descendant elements hidden and revealed alongside `item.element`. */
   readonly cascadeHide?: (item: Item) => readonly HTMLElement[];
-  /** Returns a truthy flag/reason when `item` should be hidden by a built-in quick toggle or keyword. */
-  readonly shouldBuiltInHide: (item: Item) => BuiltIn;
+  /** Returns a truthy flag/reason when `item` should be hidden by a built-in quick toggle or keyword. When `adsOnly` is true (during automatic `runawayGuard` pause), callers may fast-path to ad checks only. */
+  readonly shouldBuiltInHide: (item: Item, adsOnly?: boolean) => BuiltIn;
   /** Optional custom `FilterHiding` (e.g. revealable note) for a built-in hide reason. */
   readonly builtInHiding?: (
     item: Item,
@@ -431,9 +434,11 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   let stopRouteWatch: (() => void) | undefined;
 
   const hasActiveRules = (): boolean => hasBuiltInRules() || customFilters.length > 0;
+  const isGuardTripped = (): boolean => paused && guardTripped;
+  const isManuallyPaused = (): boolean => paused && !guardTripped;
 
   const emitBadgeAndShield = (): void => {
-    const nextBadge = paused ? 0 : ledger.totalCount;
+    const nextBadge = isManuallyPaused() ? 0 : ledger.totalCount;
     if (nextBadge !== lastBadge) {
       lastBadge = nextBadge;
       badge(nextBadge);
@@ -586,11 +591,12 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           return;
         }
 
-        const rawBuiltIn = shouldBuiltInHide(item);
-        const builtInHide = Boolean(rawBuiltIn);
+        const guardPaused = isGuardTripped();
+        const rawBuiltIn = shouldBuiltInHide(item, guardPaused);
+        const builtInHide = guardPaused ? rawBuiltIn === 'ad' : Boolean(rawBuiltIn);
         let outcome = EMPTY_OUTCOME;
         let matchedFilters: readonly Filter[] = EMPTY_MATCHES;
-        if (customFilters.length > 0) {
+        if (!guardPaused && customFilters.length > 0) {
           let matched: Filter[] | undefined;
           const itemTestCondition = getTestCondition?.(item);
           const baseFields = item.readFields?.() ?? fallbackFields?.(item) ?? EMPTY_FIELDS;
@@ -642,12 +648,12 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           );
         }
         const hidden = Boolean(next?.hidden);
+        let ledgerReason: ScopeHideReason | null = null;
+        if (hidden) {
+          ledgerReason =
+            outcome.hiding === null ? normalizeScopeHideReason(builtInReason) : 'custom';
+        }
         if (settled || !tallyId) {
-          let ledgerReason: ScopeHideReason | null = null;
-          if (hidden) {
-            ledgerReason =
-              outcome.hiding === null ? normalizeScopeHideReason(builtInReason) : 'custom';
-          }
           ledger.setItem(item.element, tallyId, ledgerReason);
         }
         if (hidden) {
@@ -668,7 +674,15 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           applied.set(item.element, next);
         }
 
-        if (trackGuard && guard && !ephemeral && !initializing && !paused && settled) {
+        if (
+          trackGuard &&
+          guard &&
+          !ephemeral &&
+          !initializing &&
+          !paused &&
+          settled &&
+          ledgerReason !== 'ad'
+        ) {
           guard.record(itemId, hidden, wasHidden, prevId);
         }
       };
@@ -791,7 +805,10 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       setPaused(false);
       return;
     }
-    const want = !paused && routeActive && hasActiveRules();
+    // Keep `activeScope` mounted during automatic `runawayGuard` pauses when
+    // built-in rules exist so ad blocking (`'ad'`) stays active while organic
+    // content filters and custom rules pause to stop pagination storms.
+    const want = routeActive && (paused ? guardTripped && hasBuiltInRules() : hasActiveRules());
     if (want && !activeScope) {
       activeScope = scope.child();
       reevaluateActive = startFiltering(activeScope);
@@ -862,7 +879,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     onFlush: (listener) => flushListeners.add(listener),
     hasActiveRules,
     isPaused: () => paused,
-    isGuardTripped: () => paused && guardTripped,
+    isGuardTripped,
     setPaused,
     togglePaused: () => setPaused(!paused),
     setAuxCount,

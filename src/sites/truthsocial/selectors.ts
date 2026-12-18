@@ -28,11 +28,13 @@ export const TS_STATUS: LocatorSpec = {
 };
 
 /** Non-status ad slot markers (GPT slots, skeletons, HTML card ads) collapsed purely via CSS. */
-export const TS_NON_STATUS_AD_MARKER_SELECTOR = [
+export const TS_NON_STATUS_AD_MARKERS = [
   '[data-testid="gpt-slot"]',
   '[data-testid="gpt-skeleton"]',
   'iframe[title="sponsored-content"]',
-].join(', ');
+] as const;
+
+export const TS_NON_STATUS_AD_MARKER_SELECTOR = TS_NON_STATUS_AD_MARKERS.join(', ');
 
 /** Virtualized list items containing a non-status ad slot (status-level ads/boosts are handled by `createItemFilterController` so `/settings/boosts`, `keep`, and `showNote` work). */
 export const TS_AD_ITEM_SELECTOR = `${TS_VIRTUOSO_LIST_SELECTOR} > [data-index]:has(${TS_NON_STATUS_AD_MARKER_SELECTOR})`;
@@ -50,8 +52,7 @@ export const TS_AD_SLOT: LocatorSpec = {
   mode: 'any',
   strategies: [
     {
-      selector:
-        '[data-testid="gpt-slot"], [data-testid="gpt-skeleton"], iframe[title="sponsored-content"]',
+      selector: TS_NON_STATUS_AD_MARKER_SELECTOR,
       seen: SEEN,
       note: 'Google Publisher Tag slots, ad skeletons, and HTML sponsored card iframes.',
     },
