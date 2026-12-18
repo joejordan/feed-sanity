@@ -2,8 +2,20 @@ import type { Scope } from '../../core/scope';
 import type { FacebookPage } from '../../facebook/feature';
 import { pageWatcher } from '../../core/page-watcher';
 import { hideElement } from '../../core/surface';
-import { RIGHT_RAIL } from '../../facebook/selectors';
-import { rightRailSponsoredHeadings, rightRailUnits } from '../../facebook/sponsored';
+import { RAIL_CHECKED, RIGHT_RAIL } from '../../facebook/selectors';
+import {
+  isRightRailSponsoredDom,
+  isRightRailSponsoredHeadingOnly,
+  rightRailSponsoredHeadings,
+  rightRailUnits,
+} from '../../facebook/sponsored';
+
+/** Tight initial retry schedule to catch SSR -> React fiber hydration quickly without polling. */
+const RETRY_DELAYS_MS = [80, 120, 180, 260, 400, 600, 900] as const;
+
+function isEmptyElement(el: Element): boolean {
+  return el.childElementCount === 0 && (el.textContent?.trim().length ?? 0) === 0;
+}
 
 /**
  * Hides Sponsored ad units in Facebook's Home right rail (including the right
@@ -18,9 +30,59 @@ export function watchRightRailAds(
   const settled = new WeakSet<Element>();
   const inFlight = new WeakSet<Element>();
   const retries = new WeakMap<Element, number>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const retryTimers = new Map<Element, ReturnType<typeof setTimeout>>();
 
-  const inspectUnit = (unit: Element): void => {
+  const clearRetry = (unit: Element): void => {
+    const timer = retryTimers.get(unit);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      retryTimers.delete(unit);
+    }
+  };
+
+  const hideAndSettle = (el: Element): void => {
+    clearRetry(el);
+    settled.add(el);
+    hideElement(scope, el);
+  };
+
+  const maybeMarkRailChecked = (rail: Element, knownUnits?: readonly Element[]): void => {
+    if (scope.disposed || !rail.isConnected || rail.hasAttribute(RAIL_CHECKED)) {
+      return;
+    }
+    const units = knownUnits ?? rightRailUnits(rail);
+    if (units.length === 0) {
+      return;
+    }
+    let hasContent = false;
+    for (const unit of units) {
+      if (inFlight.has(unit) || retryTimers.has(unit)) {
+        return;
+      }
+      if (!hasContent && (settled.has(unit) || !isEmptyElement(unit))) {
+        hasContent = true;
+      }
+    }
+    if (hasContent) {
+      rail.setAttribute(RAIL_CHECKED, '');
+    }
+  };
+
+  const hideSponsoredUnit = (unit: Element, headingOnly: boolean): void => {
+    hideAndSettle(unit);
+    if (!headingOnly) {
+      // Collapse a paired "Sponsored" header sibling inside the same unit list.
+      // Any trailing empty 1px divider is collapsed declaratively via CSS (`:empty`)
+      // so empty React Suspense placeholders are never permanently hidden.
+      const prev = unit.previousElementSibling;
+      if (prev && !settled.has(prev) && isRightRailSponsoredHeadingOnly(prev)) {
+        hideAndSettle(prev);
+      }
+      onAdHidden?.(unit);
+    }
+  };
+
+  const inspectUnit = (unit: Element, rail: Element): void => {
     if (
       scope.disposed ||
       settled.has(unit) ||
@@ -30,18 +92,33 @@ export function watchRightRailAds(
     ) {
       return;
     }
+    // Fast synchronous SSR detection so ads hide before React attaches fibers.
+    if (isRightRailSponsoredHeadingOnly(unit)) {
+      hideSponsoredUnit(unit, true);
+      return;
+    }
+    if (isRightRailSponsoredDom(unit)) {
+      hideSponsoredUnit(unit, false);
+      return;
+    }
+    if (retryTimers.has(unit)) {
+      return;
+    }
     inFlight.add(unit);
     void page.bridge
       .rightRailSponsored(unit)
       .then((sponsored) => {
         inFlight.delete(unit);
-        if (scope.disposed || !unit.isConnected) {
+        if (scope.disposed) {
+          return;
+        }
+        if (settled.has(unit) || !unit.isConnected) {
+          maybeMarkRailChecked(rail);
           return;
         }
         if (sponsored === true) {
-          settled.add(unit);
-          hideElement(scope, unit);
-          onAdHidden?.(unit);
+          hideSponsoredUnit(unit, isRightRailSponsoredHeadingOnly(unit));
+          maybeMarkRailChecked(rail);
           return;
         }
         if (sponsored === false) {
@@ -50,34 +127,44 @@ export function watchRightRailAds(
           if ((unit.textContent?.trim().length ?? 0) > 0) {
             settled.add(unit);
           }
+          maybeMarkRailChecked(rail);
           return;
         }
         // Null means React has not attached a fiber to this SSR node yet.
-        const attempt = (retries.get(unit) ?? 0) + 1;
-        if (attempt <= 5) {
-          retries.set(unit, attempt);
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            if (!scope.disposed) {
-              inspectUnit(unit);
-            }
-          }, 300 * attempt);
-          timers.add(timer);
+        const attempt = retries.get(unit) ?? 0;
+        const delayMs = RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined) {
+          maybeMarkRailChecked(rail);
+          return;
         }
+        retries.set(unit, attempt + 1);
+        const timer = setTimeout(() => {
+          retryTimers.delete(unit);
+          if (!scope.disposed) {
+            inspectUnit(unit, rail);
+            maybeMarkRailChecked(rail);
+          }
+        }, delayMs);
+        retryTimers.set(unit, timer);
       })
       .catch(() => {
         inFlight.delete(unit);
+        maybeMarkRailChecked(rail);
       });
   };
 
   const inspectRail = (rail: Element): void => {
+    const units = rightRailUnits(rail);
+    if (units.length === 0) {
+      return;
+    }
+    for (const unit of units) {
+      inspectUnit(unit, rail);
+    }
     for (const heading of rightRailSponsoredHeadings(rail, settled)) {
-      settled.add(heading);
-      hideElement(scope, heading);
+      hideAndSettle(heading);
     }
-    for (const unit of rightRailUnits(rail)) {
-      inspectUnit(unit);
-    }
+    maybeMarkRailChecked(rail, units);
   };
 
   const isInsideSettled = (node: Node, rail: Element): boolean => {
@@ -135,6 +222,7 @@ export function watchRightRailAds(
       inspectRail(rail);
     },
     removed: (rail) => {
+      rail.removeAttribute(RAIL_CHECKED);
       rails.delete(rail);
       syncTreeWatch();
     },
@@ -143,10 +231,13 @@ export function watchRightRailAds(
     stopWatch();
     stopTree?.();
     stopTree = undefined;
+    for (const rail of rails) {
+      rail.removeAttribute(RAIL_CHECKED);
+    }
     rails.clear();
-    for (const timer of timers) {
+    for (const timer of retryTimers.values()) {
       clearTimeout(timer);
     }
-    timers.clear();
+    retryTimers.clear();
   });
 }

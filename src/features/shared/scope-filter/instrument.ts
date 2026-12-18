@@ -299,7 +299,7 @@ export function mountScopeFilterInstrument(
       return;
     }
     settleScheduled = true;
-    for (const delayMs of [500, 1500]) {
+    for (const delayMs of [500, 1500, 3000]) {
       settleTimerIds.push(setTimeout(scheduleDockPositionSync, delayMs));
     }
   };
@@ -881,6 +881,7 @@ export function mountScopeFilterInstrument(
     }
   });
   if (isFloatingOnly) {
+    scheduleDockPositionSync();
     scheduleHydrationSettle();
   }
 

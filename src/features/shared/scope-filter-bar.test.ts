@@ -11,6 +11,7 @@ import { Scope } from '../../core/scope';
 import { startSite } from '../../core/site';
 import { createHiddenTargetTracker, HIDDEN_ATTR, hideElement, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
+import { MESSENGER_DOCK_OBSTACLE_SELECTOR } from '../../facebook/selectors';
 import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
 import { youtubeSite } from '../../sites/youtube';
@@ -808,6 +809,50 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       expect(widePlusCompact.bottom).toBe(72);
       wideDialog.remove();
       compactToggle.remove();
+
+      // 7. Stacked bottom-right Messenger bubbles + open chat window (`[style*="--chat-composer-"]`)
+      // must shift left past BOTH the bubble stack AND the open chat window (even when >4 steps).
+      Object.defineProperty(globalThis, 'innerWidth', { value: 1920, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: 889, configurable: true });
+      const nmFab = document.createElement('div');
+      nmFab.setAttribute('aria-label', 'New message');
+      nmFab.getBoundingClientRect = () => makeTestRect(1841, 825, 48, 48);
+      const bubbles: HTMLDivElement[] = [];
+      for (let i = 0; i < 4; i++) {
+        const b = document.createElement('div');
+        b.setAttribute('aria-label', `Open chat with Friend ${i}`);
+        const top = 767 - i * 58;
+        b.getBoundingClientRect = () => makeTestRect(1841, top, 48, 48);
+        bubbles.push(b);
+      }
+      const chatTab = document.createElement('div');
+      chatTab.setAttribute('style', '--chat-composer-button-color: #0070f6;');
+      chatTab.getBoundingClientRect = () => makeTestRect(1400, 434, 338, 455);
+      document.body.append(nmFab, ...bubbles, chatTab);
+
+      const narrowDock = document.createElement('div');
+      narrowDock.getBoundingClientRect = () => makeTestRect(1800, 835, 100, 34);
+      const pastStackAndChat = computeDockPlacement(document, narrowDock, {
+        obstacleSelector: MESSENGER_DOCK_OBSTACLE_SELECTOR,
+      });
+      // Shifts cleanly left of the open chat window (`1920 - 1400 + 12 = 532`).
+      expect(pastStackAndChat.right).toBe(532);
+      expect(pastStackAndChat.bottom).toBe(20);
+
+      // 8. On a compact 600px viewport, a 455px Messenger chat tab (`top: 145`) is NOT a full-height sidebar.
+      Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: 600, configurable: true });
+      chatTab.style.position = 'fixed';
+      chatTab.getBoundingClientRect = () => makeTestRect(840, 145, 338, 455);
+      document.elementsFromPoint = (x, y) => (x >= 840 && x <= 1178 && y >= 145 ? [chatTab] : []);
+      nmFab.remove();
+      for (const b of bubbles) {
+        b.remove();
+      }
+      const compactViewportChat = computeDockPlacement(document, null);
+      expect(compactViewportChat.right).toBe(452);
+      expect(compactViewportChat.bottom).toBe(20);
+      chatTab.remove();
     } finally {
       Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
       Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
@@ -1183,5 +1228,83 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     expect(setPaused).toHaveBeenCalledWith(false);
     expect(paused).toBe(false);
     scope.dispose();
+  });
+
+  it('recalibrates dock automatically when Facebook Messenger chat tabs open and close dynamically', async () => {
+    const origW = globalThis.innerWidth;
+    const origH = globalThis.innerHeight;
+    const origRaf = globalThis.requestAnimationFrame;
+    Object.defineProperty(globalThis, 'innerWidth', { value: 1920, configurable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { value: 889, configurable: true });
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    }) as typeof globalThis.requestAnimationFrame;
+
+    const env = createDomEnvironment({ doc: document });
+    const scope = new Scope();
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    ledger.setAuxCount('ads', 1, 'ad');
+
+    const newMsg = document.createElement('div');
+    newMsg.setAttribute('aria-label', 'New message');
+    newMsg.getBoundingClientRect = () => makeTestRect(1841, 825, 48, 48);
+    document.body.append(newMsg);
+
+    const chatTab = document.createElement('div');
+    chatTab.setAttribute('style', '--chat-composer-button-color: #0070f6;');
+    chatTab.getBoundingClientRect = () => makeTestRect(1487, 434, 338, 455);
+
+    try {
+      const host = createScopeFilterHost({
+        doc: document,
+        scope,
+        env,
+        controller: {
+          ledger,
+          hasActiveRules: () => true,
+          isPaused: () => false,
+          setPaused: () => undefined,
+          togglePaused: () => undefined,
+        },
+        config: {
+          mode: 'floating',
+          tagPrefix: 'fb-chat-live',
+          popoverId: 'fs-fb-chat-live-popover',
+          nounSingular: 'post',
+          nounPlural: 'posts',
+          scopeTitle: 'Feed',
+          dockObstacleSelector: MESSENGER_DOCK_OBSTACLE_SELECTOR,
+        },
+        shouldMount: () => true,
+      });
+
+      host.flush();
+      const dock = document.querySelector<HTMLDivElement>(`[${OWN_ATTR}="fb-chat-live-dock"]`)!;
+      expect(dock.style.right).toBe('20px');
+      expect(dock.style.bottom).toBe('76px');
+
+      // Opening a Messenger chat tab dynamically shifts the dock left of the chat window without clicking.
+      document.body.append(chatTab);
+      await vi.waitFor(() => {
+        expect(dock.style.right).toBe('445px');
+        expect(dock.style.bottom).toBe('20px');
+      });
+
+      // Closing the Messenger chat tab glides the dock back above the New message FAB.
+      chatTab.remove();
+      await vi.waitFor(() => {
+        expect(dock.style.right).toBe('20px');
+        expect(dock.style.bottom).toBe('76px');
+      });
+    } finally {
+      scope.dispose();
+      env.dispose();
+      newMsg.remove();
+      chatTab.remove();
+      Object.defineProperty(globalThis, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
+      globalThis.requestAnimationFrame = origRaf;
+    }
   });
 });

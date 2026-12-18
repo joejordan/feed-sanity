@@ -17,7 +17,7 @@ const MAX_VERTICAL_LIFT_BOTTOM = 220;
 const TALL_DRAWER_MAX_WIDTH_RATIO = 0.55;
 const FALLBACK_DOCK_WIDTH = 136;
 const FALLBACK_DOCK_HEIGHT = 36;
-const MAX_RESOLVE_STEPS = 4;
+const MAX_RESOLVE_STEPS = 10;
 const MAX_ANCESTOR_DEPTH = 24;
 const MAX_SHADOW_PIERCE_DEPTH = 4;
 
@@ -52,7 +52,7 @@ interface MeasuredObstacle {
 interface PlacementCache {
   readonly styles: Map<Element, CSSStyleDeclaration | null>;
   readonly rects: Map<Element, DOMRectReadOnly>;
-  readonly nonObstacleHits: Set<Element>;
+  readonly classifiedHits: Map<Element, MeasuredObstacle | null>;
 }
 
 export interface DockPlacement {
@@ -108,7 +108,7 @@ function getCachedRect(el: Element, cache: PlacementCache): DOMRectReadOnly {
 }
 
 function isFullHeightSidebar(rect: DOMRectReadOnly, vh: number): boolean {
-  return vh > 0 && rect.height > vh * 0.72 && rect.top < vh * 0.25;
+  return vh > 0 && rect.height > vh * 0.8 && rect.top <= Math.min(120, vh * 0.18);
 }
 
 function isBoundedFloatingDrawer(rect: DOMRectReadOnly, vw: number, vh: number): boolean {
@@ -221,10 +221,13 @@ function classifyHitAsFloatingObstacle(
   if (
     hit === doc.body ||
     hit === doc.documentElement ||
-    cache.nonObstacleHits.has(hit) ||
     typeof view.getComputedStyle !== 'function'
   ) {
     return null;
+  }
+  const cachedHit = cache.classifiedHits.get(hit);
+  if (cachedHit !== undefined) {
+    return cachedHit;
   }
 
   let interactive: MeasuredObstacle | null = null;
@@ -240,15 +243,16 @@ function classifyHitAsFloatingObstacle(
   ) {
     if (isOwnUiElement(cur)) {
       for (const node of walked) {
-        cache.nonObstacleHits.add(node);
+        cache.classifiedHits.set(node, null);
       }
-      cache.nonObstacleHits.add(cur);
+      cache.classifiedHits.set(cur, null);
       return null;
     }
     walked.push(cur);
 
     const style = getCachedStyle(cur, view, cache);
     if (!style || style.visibility === 'hidden' || style.display === 'none') {
+      cache.classifiedHits.set(hit, null);
       return null;
     }
     const pos = style.position;
@@ -269,7 +273,7 @@ function classifyHitAsFloatingObstacle(
       const isPortal = style.pointerEvents === 'none' || !isVisibleRect(rect);
       if (!isPortal && isFullHeightSidebar(rect, vh)) {
         // Full-height opaque fixed rail (e.g. Facebook Contacts sidebar): not a bottom-corner FAB.
-        cache.nonObstacleHits.add(hit);
+        cache.classifiedHits.set(hit, null);
         return null;
       }
       pinned = { element: cur, rect };
@@ -286,7 +290,7 @@ function classifyHitAsFloatingObstacle(
       }
       // Full-height sticky sidebar column: items inside it scroll with sidebar content.
       if (isFullHeightSidebar(rect, vh)) {
-        cache.nonObstacleHits.add(hit);
+        cache.classifiedHits.set(hit, null);
         return null;
       }
     }
@@ -295,7 +299,7 @@ function classifyHitAsFloatingObstacle(
       (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
       isFullHeightSidebar(getCachedRect(cur, cache), vh)
     ) {
-      cache.nonObstacleHits.add(hit);
+      cache.classifiedHits.set(hit, null);
       return null;
     }
 
@@ -309,25 +313,27 @@ function classifyHitAsFloatingObstacle(
     const reachedRoot = !cur || cur === doc.body || cur === doc.documentElement;
     if (reachedRoot) {
       for (const node of walked) {
-        cache.nonObstacleHits.add(node);
+        cache.classifiedHits.set(node, null);
       }
     } else {
-      cache.nonObstacleHits.add(hit);
+      cache.classifiedHits.set(hit, null);
     }
     return null;
   }
 
   if (!pinnedIsPortal && isFloatingObstacleRect(pinned.rect, vw, vh)) {
+    cache.classifiedHits.set(hit, pinned);
     return pinned;
   }
 
   // Transparent full-viewport portal wrapper (e.g. Facebook/X `#layers` with `pointer-events: none`):
   // clear the bounded interactive control or floating drawer rendered inside it.
   if (interactive && isFloatingObstacleRect(interactive.rect, vw, vh)) {
+    cache.classifiedHits.set(hit, interactive);
     return interactive;
   }
 
-  cache.nonObstacleHits.add(hit);
+  cache.classifiedHits.set(hit, null);
   return null;
 }
 
@@ -399,7 +405,7 @@ export function computeDockPlacement(
   const cache: PlacementCache = {
     styles: new Map(),
     rects: new Map(),
-    nonObstacleHits: new Set(),
+    classifiedHits: new Map(),
   };
   const selectorObstacles = collectSelectorObstacles(doc, cache, ctx);
 

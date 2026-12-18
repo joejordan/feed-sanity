@@ -1,4 +1,12 @@
-import { FEED_FILTERING, FEED_POSITION, POST_CHECKED } from '../../facebook/selectors';
+import { HIDDEN_ATTR } from '../../core/surface';
+import {
+  FEED_FILTERING,
+  FEED_POSITION,
+  POST_CHECKED,
+  RAIL_CHECKED,
+  RAIL_FILTERING,
+  RIGHT_RAIL_SELECTOR,
+} from '../../facebook/selectors';
 import { FILTER_NOTE_CLASS, FILTERED_ATTR, FILTERED_HIDDEN, FILTERED_SHOWN } from './markers';
 import { NOTE_LABEL_CLASS, NOTE_TOGGLE_CLASS } from './notes';
 
@@ -7,6 +15,12 @@ export const STYLE_ID = 'feed_sanity_post_filters';
 
 /** How long a feed slot may stay invisible while it waits to be checked. */
 const NO_FLASH_FAILSAFE_MS = 300;
+
+/**
+ * How long newly streamed Right Rail card content may stay invisible while
+ * waiting for SSR or React fiber ad verification.
+ */
+const RAIL_NO_FLASH_FAILSAFE_MS = 1200;
 
 const HIDDEN = `[${FILTERED_ATTR}="${FILTERED_HIDDEN}"]`;
 const SHOWN = `[${FILTERED_ATTR}="${FILTERED_SHOWN}"]`;
@@ -75,6 +89,23 @@ ${SHOWN} > ${NOTE} {
  */
 html[${FEED_FILTERING}] [${FEED_POSITION}]:not([${POST_CHECKED}]):not([${FILTERED_ATTR}]) {
   animation: feed-sanity-unchecked ${NO_FLASH_FAILSAFE_MS}ms step-end both;
+}
+/*
+ * Collapse an empty trailing 1px divider immediately following a hidden right-rail
+ * ad unit, without permanently hiding React Suspense placeholders that later
+ * stream children or text (CSS :empty automatically stops matching on fill).
+ */
+${RIGHT_RAIL_SELECTOR} [${HIDDEN_ATTR}="none"] + div:empty {
+  display: none !important;
+}
+/*
+ * No flash for right-rail ads: hold newly streamed card content invisible
+ * until checked (via SSR markers or React fiber hydration). Targeting leaf
+ * content ensures the failsafe timer starts when SSR content streams in
+ * rather than when the empty RightRail pagelet shell first mounts.
+ */
+html[${RAIL_FILTERING}] ${RIGHT_RAIL_SELECTOR}:not([${RAIL_CHECKED}]) :is(a, img, h2, h3, h4) {
+  animation: feed-sanity-unchecked ${RAIL_NO_FLASH_FAILSAFE_MS}ms step-end both;
 }
 @keyframes feed-sanity-unchecked {
   from { visibility: hidden; }

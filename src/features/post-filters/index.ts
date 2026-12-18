@@ -34,7 +34,12 @@ import { pageContext } from '../../facebook/page';
 import { readPostFields, SPONSORED } from '../../facebook/post-fields';
 import { hasPostText } from '../../facebook/post-text';
 import { isValidPostId, savedReadHistory, setPostsRead } from '../../facebook/read-history';
-import { FEED_FILTERING, POST_CHECKED } from '../../facebook/selectors';
+import {
+  FEED_FILTERING,
+  MESSENGER_DOCK_OBSTACLE_SELECTOR,
+  POST_CHECKED,
+  RAIL_FILTERING,
+} from '../../facebook/selectors';
 import {
   createShieldPatchHandler,
   isContentShieldReason,
@@ -157,7 +162,7 @@ class Filtering {
         nounSingular: 'post',
         nounPlural: 'posts',
         scopeTitle: 'Feed',
-        dockObstacleSelector: '[aria-label="New message"], [data-pagelet="ChatTab"]',
+        dockObstacleSelector: MESSENGER_DOCK_OBSTACLE_SELECTOR,
       },
       handlers: {
         patchShields: createShieldPatchHandler(
@@ -599,6 +604,7 @@ class Filtering {
     this.#ledger.clearAll();
     this.#shieldTracker.clearScope('posts');
     document.documentElement.removeAttribute(FEED_FILTERING);
+    document.documentElement.removeAttribute(RAIL_FILTERING);
   }
 
   /** Hides the right rail's ads while ad hiding is on and unpaused. */
@@ -628,7 +634,7 @@ class Filtering {
     }
   }
 
-  /** Keeps new feed posts invisible until checked, where filtering applies. */
+  /** Keeps new feed posts and right-rail units invisible until checked, where filtering applies. */
   #syncFlash(): void {
     const context = pageContext();
     document.documentElement.toggleAttribute(
@@ -637,6 +643,10 @@ class Filtering {
         this.#settings.preventFlash &&
         !context.singlePost &&
         filtersPageType(this.#settings, context.type),
+    );
+    document.documentElement.toggleAttribute(
+      RAIL_FILTERING,
+      !this.#paused && this.#settings.sponsored && this.#settings.preventFlash,
     );
   }
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   checkSponsored,
+  isRightRailSponsoredDom,
+  isRightRailSponsoredHeadingOnly,
   postSponsored,
   rightRailSponsored,
   rightRailSponsoredHeadings,
@@ -88,5 +90,28 @@ describe('rightRailSponsored & rightRailUnits', () => {
     const streamingRail = document.createElement('div');
     streamingRail.innerHTML = '<div><div><h3><span>Sponsored</span></h3></div></div>';
     expect(rightRailSponsoredHeadings(streamingRail)).toEqual([]);
+  });
+
+  it('detects SSR right-rail ad markers and Sponsored-only header units synchronously', () => {
+    const adByLink = document.createElement('div');
+    adByLink.innerHTML =
+      '<a aria-label="Advertiser" href="https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com">Buy</a>';
+    expect(isRightRailSponsoredDom(adByLink)).toBe(true);
+
+    const adByMenu = document.createElement('div');
+    adByMenu.innerHTML =
+      '<div role="button" aria-label="Open menu for Brand sponsored content">...</div>';
+    expect(isRightRailSponsoredDom(adByMenu)).toBe(true);
+
+    const birthdays = document.createElement('div');
+    birthdays.innerHTML =
+      '<h3><span>Birthdays</span></h3><a href="/events/birthdays">Alice has a birthday</a>';
+    expect(isRightRailSponsoredDom(birthdays)).toBe(false);
+
+    const headingWithSpacer = document.createElement('div');
+    headingWithSpacer.innerHTML = '<div><h3><span>Sponsored</span></h3><div>&nbsp;</div></div>';
+    expect(isRightRailSponsoredHeadingOnly(headingWithSpacer)).toBe(true);
+    expect(isRightRailSponsoredHeadingOnly(adByLink)).toBe(false);
+    expect(isRightRailSponsoredHeadingOnly(birthdays)).toBe(false);
   });
 });

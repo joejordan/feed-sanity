@@ -153,7 +153,7 @@ export function readComposerInfo(): ComposerInfoAnswer | null {
 /** The reader that says whether a Right Rail card unit is a Sponsored ad unit. */
 export const RIGHT_RAIL_SPONSORED = 'right-rail-sponsored';
 
-const MAX_RIGHT_RAIL_UP = 6;
+const MAX_RIGHT_RAIL_UP = 12;
 const MAX_RIGHT_RAIL_DEPTH = 16;
 const MAX_RIGHT_RAIL_NODES = 240;
 

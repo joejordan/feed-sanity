@@ -44,6 +44,12 @@ export const FEED_FILTERING = 'data-feed-sanity-filtering';
 /** Attribute on a post once post filters have finished their initial check on it. */
 export const POST_CHECKED = 'data-feed-sanity-checked';
 
+/** Attribute on `<html>` while right-rail ad hiding is active with flash prevention. */
+export const RAIL_FILTERING = 'data-feed-sanity-rail-filtering';
+
+/** Attribute on `[data-pagelet="RightRail"]` once its initial units have been checked. */
+export const RAIL_CHECKED = 'data-feed-sanity-rail-checked';
+
 /** Attribute on the alternate-feed layout shell while Feed Sanity replaces its rails responsively. */
 export const HOME_LAYOUT = 'data-feed-sanity-home-layout';
 
@@ -292,10 +298,22 @@ export const FEEDS_LEFT_RAIL = anyOf('feeds-left-rail', [
   { selector: '[role=navigation]', seen: '2026-11-22' },
 ]);
 
+/** Selector matching Facebook's Home right rail pagelet. */
+export const RIGHT_RAIL_SELECTOR = '[data-pagelet="RightRail"]';
+
 /** The Home right rail pagelet (Birthdays, Sponsored ads, and other sidebar units). */
 export const RIGHT_RAIL = anyOf('right-rail', [
-  { selector: '[data-pagelet=RightRail]', seen: '2026-11-22' },
+  { selector: RIGHT_RAIL_SELECTOR, seen: '2026-11-22' },
 ]);
+
+/**
+ * Messenger chat obstacles at the bottom-right of Facebook that the floating
+ * filter dock must clear: the New Message FAB, stacked minimized chat bubbles,
+ * locale-independent open Messenger chat tabs (`--chat-composer-*` theme root),
+ * and the legacy `ChatTab` pagelet.
+ */
+export const MESSENGER_DOCK_OBSTACLE_SELECTOR =
+  '[aria-label="New message"], [aria-label^="Open chat"], [aria-label="Close chat"], [style*="--chat-composer-"], [data-pagelet="ChatTab"]';
 
 const SHELVES_CHECKED = '2026-11-27';
 const NON_INTERACTIVE_SHELF =

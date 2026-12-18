@@ -60,6 +60,29 @@ export function rightRailUnits(rail: Element): Element[] {
 
 const MAX_HEADING_CLIMB = 5;
 const INTERACTIVE_OR_ROW_SELECTOR = 'a, button, [role="button"], [role="listitem"]';
+const RIGHT_RAIL_AD_SIGNAL_SELECTOR =
+  'a[aria-label="Advertiser"], [role="button"][aria-label*="sponsored content" i]';
+
+/**
+ * Checks whether a Right Rail unit element already carries unambiguous SSR ad
+ * markers in the DOM before React attaches fibers, allowing ad hiding without
+ * waiting for hydration.
+ */
+export function isRightRailSponsoredDom(unit: Element): boolean {
+  return unit.querySelector(RIGHT_RAIL_AD_SIGNAL_SELECTOR) !== null;
+}
+
+/**
+ * Checks whether a Right Rail unit element is solely a "Sponsored" section
+ * header (e.g. `FDSUnitHeader`) with no links, images, or video content.
+ */
+export function isRightRailSponsoredHeadingOnly(unit: Element): boolean {
+  if (unit.querySelector('a, img, video') !== null) {
+    return false;
+  }
+  const raw = unit.textContent;
+  return Boolean(raw && raw.length >= 9 && raw.trim().toLowerCase() === 'sponsored');
+}
 
 /**
  * Finds standalone "Sponsored" heading blocks inside Facebook's Right Rail
@@ -95,8 +118,7 @@ export function rightRailSponsoredHeadings(rail: Element, skip?: WeakSet<Element
         parent === container ||
         parent === rail ||
         parent.childElementCount > 1 ||
-        parent.textContent?.trim().toLowerCase() !== 'sponsored' ||
-        parent.querySelector('img, video, a') !== null
+        !isRightRailSponsoredHeadingOnly(parent)
       ) {
         break;
       }

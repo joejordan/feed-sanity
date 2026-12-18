@@ -14,7 +14,14 @@ import { SavedData } from '../../core/saved';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { bindPage } from '../../facebook/feature';
 import { savedReadHistory } from '../../facebook/read-history';
-import { FEED_FILTERING, MARK, POST_CHECKED } from '../../facebook/selectors';
+import {
+  FEED_FILTERING,
+  MARK,
+  MESSENGER_DOCK_OBSTACLE_SELECTOR,
+  POST_CHECKED,
+  RAIL_CHECKED,
+  RAIL_FILTERING,
+} from '../../facebook/selectors';
 import { FakePosts, fakeLocate, makePost, postHeader, testBridge } from '../../facebook/testing';
 import { Videos } from '../../facebook/videos';
 import { extensionStore } from '../../platform/extension-store';
@@ -75,6 +82,7 @@ describe('post_filters', () => {
     options.dispose();
     data.dispose();
     document.documentElement.removeAttribute(FEED_FILTERING);
+    document.documentElement.removeAttribute(RAIL_FILTERING);
     document.head.replaceChildren();
     document.body.replaceChildren();
     vi.useRealTimers();
@@ -696,9 +704,109 @@ describe('post_filters', () => {
     it('does nothing while there is nothing to filter', async () => {
       await start({ hide_suggested_posts: false });
       expect(document.documentElement.hasAttribute(FEED_FILTERING)).toBe(false);
+      expect(document.documentElement.hasAttribute(RAIL_FILTERING)).toBe(false);
       const post = posts.add(makePost('<p>hello</p>'));
       expect(post.element.hasAttribute(POST_CHECKED)).toBe(false);
       expect(document.querySelector(`#${STYLE_ID}`)).toBeNull();
+    });
+
+    it('hides SSR right-rail ads immediately before React hydrates and collapses paired header and divider', async () => {
+      // Simulate Facebook streaming SSR RightRail HTML before React attaches any fiber (bridge returns null).
+      const rail = document.createElement('div');
+      rail.dataset.pagelet = 'RightRail';
+      const unitWrap = document.createElement('div');
+      const header = document.createElement('div');
+      header.innerHTML = '<div><h3><span>Sponsored</span></h3><div>&nbsp;</div></div>';
+      const adCards = document.createElement('div');
+      adCards.innerHTML =
+        '<a aria-label="Advertiser" href="https://l.facebook.com/l.php?u=https%3A%2F%2Fexample.com">Ad</a>';
+      const divider = document.createElement('div');
+      unitWrap.append(header, adCards, divider);
+      rail.append(unitWrap);
+      document.body.append(rail);
+
+      const ask = vi.fn(() => Promise.resolve(null));
+      await start({ hide_suggested_posts: false, hide_sponsored_posts: true }, askingBridge(ask));
+
+      expect(document.documentElement.hasAttribute(RAIL_FILTERING)).toBe(true);
+      // Hidden synchronously on initial pass without waiting for React fiber hydration or retries.
+      expect(adCards.getAttribute(HIDDEN_ATTR)).toBe('none');
+      expect(header.getAttribute(HIDDEN_ATTR)).toBe('none');
+      // Empty trailing divider is collapsed via CSS `:empty`, never permanently marked hidden,
+      // so an adjacent React Suspense placeholder can still stream Birthdays/Contacts safely.
+      expect(divider.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(document.querySelector(`#${STYLE_ID}`)?.textContent).toContain(
+        `[${HIDDEN_ATTR}="none"] + div:empty`,
+      );
+      expect(rail.hasAttribute(RAIL_CHECKED)).toBe(true);
+      expect(ask).not.toHaveBeenCalled();
+
+      // Streaming Birthdays content into the empty sibling later is inspected and stays visible.
+      const bdayHeading = document.createElement('h3');
+      bdayHeading.textContent = 'Birthdays';
+      divider.append(bdayHeading);
+      await vi.waitFor(() =>
+        expect(ask).toHaveBeenCalledWith(divider, 'right-rail-sponsored', expect.anything()),
+      );
+      expect(divider.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+      // Counted once as 1 ad (not double-counted with the header).
+      await vi.waitFor(() =>
+        expect(document.querySelector(`[${OWN_ATTR}="fb-feed-dock-badge"]`)?.textContent).toBe('1'),
+      );
+    });
+
+    it('holds RAIL_CHECKED until fiber retries resolve localized right-rail ads even under streaming mutations', async () => {
+      vi.useFakeTimers();
+      const rail = document.createElement('div');
+      rail.dataset.pagelet = 'RightRail';
+      const adCard = document.createElement('div');
+      adCard.id = 'localized-ad';
+      adCard.innerHTML = '<span>Publicidad</span>';
+      const birthdays = document.createElement('div');
+      birthdays.id = 'localized-bday';
+      birthdays.innerHTML = '<span>Cumpleaños</span>';
+      rail.append(adCard, birthdays);
+      document.body.append(rail);
+
+      let hydrated = false;
+      const ask = vi.fn((el: Element) =>
+        Promise.resolve(hydrated ? { sponsored: el.id === 'localized-ad' } : null),
+      );
+      await start({ hide_suggested_posts: false, hide_sponsored_posts: true }, askingBridge(ask));
+      await Promise.resolve();
+
+      expect(document.documentElement.hasAttribute(RAIL_FILTERING)).toBe(true);
+      // Still awaiting React fiber hydration -> rail stays unchecked so CSS no-flash protects it.
+      expect(rail.hasAttribute(RAIL_CHECKED)).toBe(false);
+      expect(adCard.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+      // Rapid SSR streaming mutations inside RightRail must NOT burn the hydration retry budget.
+      const askCountBeforeMutations = ask.mock.calls.length;
+      for (let i = 0; i < 10; i++) {
+        const extra = document.createElement('span');
+        birthdays.append(extra);
+        await Promise.resolve();
+      }
+      expect(ask.mock.calls.length).toBe(askCountBeforeMutations);
+      expect(rail.hasAttribute(RAIL_CHECKED)).toBe(false);
+
+      hydrated = true;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(adCard.getAttribute(HIDDEN_ATTR)).toBe('none');
+      expect(birthdays.hasAttribute(HIDDEN_ATTR)).toBe(false);
+      expect(rail.hasAttribute(RAIL_CHECKED)).toBe(true);
+
+      await options.set('hide_sponsored_posts', false);
+      expect(document.documentElement.hasAttribute(RAIL_FILTERING)).toBe(false);
+      expect(rail.hasAttribute(RAIL_CHECKED)).toBe(false);
+      expect(adCard.hasAttribute(HIDDEN_ATTR)).toBe(false);
+    });
+
+    it('includes locale-independent open Messenger chat and bubble selectors for Facebook dock obstacle avoidance', () => {
+      expect(MESSENGER_DOCK_OBSTACLE_SELECTOR).toContain('[style*="--chat-composer-"]');
+      expect(MESSENGER_DOCK_OBSTACLE_SELECTOR).toContain('[aria-label^="Open chat"]');
+      expect(MESSENGER_DOCK_OBSTACLE_SELECTOR).toContain('[aria-label="New message"]');
     });
   });
 
