@@ -24,6 +24,7 @@ import {
   DEFAULT_NEUTRAL_MAX_CHROMA,
   hexToHslTriplet,
   hexWithAlpha,
+  insetSurfaceColor,
   isCanvasTierNeutral,
   isNeutralColor,
   isSafeBoxShadowValue,
@@ -71,6 +72,11 @@ export interface AdaptiveCompilerOptions {
 const SAFE_CUSTOM_PROP = /^--[A-Za-z0-9_-]+$/;
 const VAR_BG_HINT =
   /(?:^|[-_])(?:bg|background|surface|canvas|card|modal|sheet|popover|tray|wash|panel)(?:$|[-_])/i;
+// Inset UI fills rendered on top of a card/panel surface (chat bubbles, reply quotes,
+// comment boxes, pills, chips, inputs) must step off `palette.surface` so they never
+// vanish into their parent container's identical surface color.
+const VAR_NESTED_SURFACE_HINT =
+  /(?:^|[-_])(?:bubble|pill|chip|reply|comment|input|badge)(?:$|[-_])/i;
 const VAR_FG_HINT =
   /(?:^|[-_])(?:fg|foreground|text|content|ink|icon|label|heading|title|tone|spinner)(?:$|[-_])/i;
 const VAR_BORDER_HINT =
@@ -128,6 +134,7 @@ const PROPERTY_INITIAL_VALUE_RE = /initial-value\s*:\s*([^;}]+)/i;
 const LEGACY_PSEUDO_ELEMENT_STANDALONE_RE = /^:(?:before|after|first-line|first-letter)$/i;
 
 const cutoutBgVar = (bg: string): string => `var(--fs-cutout-bg, ${bg})`;
+const surfaceBgVar = (bg: string): string => `var(--fs-surface-bg, ${bg})`;
 
 const GRADIENT_STOP_PROPS = new Set([
   '--tw-gradient-from',
@@ -533,6 +540,11 @@ interface CompilePaletteContext {
   readonly brandOklch: readonly OklchColor[];
   readonly backdropActive: boolean;
   readonly neutralMaxChroma: number;
+  insetSurface?: string;
+}
+
+function withOptionalAlpha(hex: string, alpha: number): string {
+  return alpha < 0.99 ? hexWithAlpha(hex, alpha) : hex;
 }
 
 function mapInvertedNeutralRole(
@@ -552,10 +564,10 @@ function mapInvertedNeutralRole(
   const hostT = ctx.hostScheme === 'dark' ? oklch.L : 1 - oklch.L;
   const oppositeT = ctx.hostScheme === 'dark' ? opposite.oklch.L : 1 - opposite.oklch.L;
   if (role === 'text' && hostT <= 0.3 && oppositeT >= 0.72) {
-    return color.a < 0.99 ? hexWithAlpha(ctx.palette.background, color.a) : ctx.palette.background;
+    return withOptionalAlpha(ctx.palette.background, color.a);
   }
   if (role === 'background' && hostT >= 0.72 && oppositeT <= 0.3) {
-    return color.a < 0.99 ? hexWithAlpha(ctx.palette.text, color.a) : ctx.palette.text;
+    return withOptionalAlpha(ctx.palette.text, color.a);
   }
   return null;
 }
@@ -587,13 +599,24 @@ function classifyCustomProperty(
     return mapHostNeutralToPalette(color, hostScheme, 'text', palette, oklch);
   }
   if (VAR_BG_HINT.test(name)) {
-    return mapHostNeutralToPalette(color, hostScheme, 'background', palette, oklch);
+    const mapped = mapHostNeutralToPalette(color, hostScheme, 'background', palette, oklch);
+    if (
+      mapped &&
+      color.a >= 0.35 &&
+      (mapped === withOptionalAlpha(palette.surface, color.a) ||
+        mapped === withOptionalAlpha(palette.surfaceAlt, color.a)) &&
+      VAR_NESTED_SURFACE_HINT.test(name)
+    ) {
+      ctx.insetSurface ??= insetSurfaceColor(palette);
+      return withOptionalAlpha(ctx.insetSurface, color.a);
+    }
+    return mapped;
   }
   if (VAR_BORDER_HINT.test(name)) {
     return mapHostNeutralToPalette(color, hostScheme, 'border', palette, oklch);
   }
   if (VAR_BRAND_HINT.test(name)) {
-    return color.a < 0.99 ? hexWithAlpha(palette.accent, color.a) : palette.accent;
+    return withOptionalAlpha(palette.accent, color.a);
   }
   // Fallback for opaque/hashed polarity-sensitive custom properties (e.g. YouTube `--t<hex>`,
   // Closure/StyleX minified tokens) using observed paint-property usage across stylesheets.
@@ -761,6 +784,18 @@ function mapPaintProperty(
       // `--fs-reveal-canvas` so outer shell wrappers turn transparent automatically
       // while reading columns, cards, and popups re-bind `--fs-reveal-canvas` cleanly.
       mapped = `var(--fs-reveal-canvas, ${palette.background})`;
+    } else if (
+      prop === 'background-color' &&
+      color.a >= 0.99 &&
+      mapped === palette.surface &&
+      !isCanvasTierNeutral(color, oklch, hostScheme, neutralMaxChroma)
+    ) {
+      // Bind opaque surface-tier backgrounds to `--fs-surface-bg` so host hover/selection
+      // rows and nested cards inside elevated popups (`palette.surface`) step up in
+      // contrast instead of collapsing onto their parent popup's identical fill.
+      // Exclude canvas-tier host neutrals so flat themes (`background === surface`) never
+      // turn resting canvas wrappers inside popups into hovered/elevated fills.
+      mapped = surfaceBgVar(palette.surface);
     }
     return mapped ? { css: `${prop}: ${mapped} !important;`, isBrand: false } : null;
   }

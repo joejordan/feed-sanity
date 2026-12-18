@@ -1,5 +1,10 @@
 import type { SiteThemeMapping } from '../../core/theming';
-import { hexWithAlpha, LOADER_SCOPE, SEARCH_INPUT_SELECTOR } from '../../core/theming';
+import {
+  hexWithAlpha,
+  insetSurfaceColor,
+  LOADER_SCOPE,
+  SEARCH_INPUT_SELECTOR,
+} from '../../core/theming';
 import { FB_MODE_SYNC_ATTR } from '../../facebook/display-mode-page';
 import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../../facebook/feature';
 
@@ -153,6 +158,8 @@ export const facebookThemeMapping: SiteThemeMapping = {
       `linear-gradient(to top, ${p.background}, ${hexWithAlpha(p.background, 0)})`,
     '--messenger-card-background': (p) => p.surface,
     '--messenger-application-background': (p) => p.background,
+    '--messenger-reply-background': insetSurfaceColor,
+    '--chat-incoming-message-bubble-background-color': insetSurfaceColor,
     '--popover-background': (p) => p.surface,
     '--comment-background': (p) => p.surfaceAlt,
     '--input-background': (p) => p.surfaceAlt,

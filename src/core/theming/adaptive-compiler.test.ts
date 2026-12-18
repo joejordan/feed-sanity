@@ -76,9 +76,12 @@ describe('core/theming/adaptive-compiler', () => {
     expect(compiled).toContain(`--brand-new-divider-border: ${warmPaper.border} !important;`);
     expect(compiled).not.toContain('--brand-new-error-red');
 
-    // Discovered unknown atomic paint rules remapped with media guards.
+    // Discovered unknown atomic paint rules remapped with media guards; opaque surface-tier
+    // backgrounds bind through `--fs-surface-bg` so nested rows inside elevated popups step up.
     expect(compiled).toContain('.r-unknown-card');
-    expect(compiled).toContain(`background-color: ${warmPaper.surface} !important;`);
+    expect(compiled).toContain(
+      `background-color: var(--fs-surface-bg, ${warmPaper.surface}) !important;`,
+    );
     expect(compiled).toContain('.r-unknown-text');
     expect(compiled).toContain(`color: ${warmPaper.text} !important;`);
     expect(compiled).toContain('.r-brand-link');
@@ -692,7 +695,9 @@ describe('core/theming/adaptive-compiler', () => {
     expect(tintedOut).toContain('.dark\\:bg-gray-900:is(.dark *)');
     expect(tintedOut).toContain(`background-color: ${warmPaper.background} !important;`);
     expect(tintedOut).toContain('.dark\\:bg-gray-800:is(.dark *)');
-    expect(tintedOut).toContain(`background-color: ${warmPaper.surface} !important;`);
+    expect(tintedOut).toContain(
+      `background-color: var(--fs-surface-bg, ${warmPaper.surface}) !important;`,
+    );
     expect(tintedOut).toContain(`--tw-gradient-via: ${warmPaper.background} !important;`);
     expect(tintedOut).toContain(`--tw-gradient-to: ${warmPaper.background} !important;`);
     expect(tintedOut).toContain(`--tw-ring-color: ${warmPaper.border} !important;`);
@@ -929,5 +934,82 @@ describe('core/theming/adaptive-compiler', () => {
       querySelectorAll: () => [],
     } as unknown as ShadowRoot;
     expect(compileAdaptiveRootCss(fakeShadow, mocha, { hostScheme: 'light' })).toBe('');
+  });
+
+  it('binds opaque surface-tier background-color through --fs-surface-bg without rewriting canvas or gradient stops', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      .r-canvas-white { background-color: rgb(255, 255, 255); }
+      .r-x572qd { background-color: rgb(247, 249, 249); }
+      .dark-row-hover { background-color: rgb(22, 24, 28); }
+      .surface-fade { --tw-gradient-from: rgb(247, 249, 249); }
+    `;
+    document.head.append(style);
+
+    const lightHost = compileAdaptiveRootCss(document, mocha, { hostScheme: 'light' });
+    expect(lightHost).toContain('.r-x572qd');
+    expect(lightHost).toContain(
+      `background-color: var(--fs-surface-bg, ${mocha.surface}) !important;`,
+    );
+    expect(lightHost).toContain(`--tw-gradient-from: ${mocha.surface} !important;`);
+    expect(lightHost).not.toContain('--tw-gradient-from: var(--fs-surface-bg');
+
+    const darkHost = compileAdaptiveRootCss(document, warmPaper, { hostScheme: 'dark' });
+    expect(darkHost).toContain('.dark-row-hover');
+    expect(darkHost).toContain(
+      `background-color: var(--fs-surface-bg, ${warmPaper.surface}) !important;`,
+    );
+
+    // Flat palette (`background === surface`): canvas-tier host rules must never bind through
+    // `--fs-surface-bg`, otherwise resting canvas wrappers inside popups look permanently hovered.
+    const flatOled = { ...mocha, background: '#000000', surface: '#000000' };
+    const flatOut = compileAdaptiveRootCss(document, flatOled, { hostScheme: 'light' });
+    expect(flatOut).toMatch(/\.r-canvas-white[^{]*\{\s*background-color: #000000 !important;/);
+    expect(flatOut).toMatch(
+      /\.r-x572qd[^{]*\{\s*background-color: var\(--fs-surface-bg, #000000\) !important;/,
+    );
+  });
+
+  it('keeps inset bubble and reply background tokens distinct from palette.surface on both light and dark hosts', () => {
+    const style = document.createElement('style');
+    style.textContent = `
+      :root, .__fb-light-mode {
+        --messenger-card-background: #FFFFFF;
+        --chat-incoming-message-bubble-background-color: #F0F0F0;
+        --messenger-reply-background: #F0F2F5;
+        --chat-outgoing-message-bubble-background-color: transparent;
+        --chat-replied-message-background-color: rgba(0, 0, 0, .03);
+      }
+      .__fb-dark-mode {
+        --messenger-card-background: #242526;
+        --chat-incoming-message-bubble-background-color: #303030;
+        --messenger-reply-background: #18191A;
+        --chat-outgoing-message-bubble-background-color: transparent;
+        --chat-replied-message-background-color: rgba(255, 255, 255, .12);
+      }
+    `;
+    document.head.append(style);
+
+    const fbRoots = [':root', ':root.__fb-light-mode', ':root.__fb-dark-mode'];
+    const lightCss = compileAdaptiveRootCss(document, warmPaper, {
+      hostScheme: 'light',
+      rootSelectors: fbRoots,
+    });
+    expect(lightCss).toContain(
+      `--chat-incoming-message-bubble-background-color: ${warmPaper.surfaceAlt} !important;`,
+    );
+    expect(lightCss).toContain(`--messenger-reply-background: ${warmPaper.surfaceAlt} !important;`);
+    expect(lightCss).not.toContain('--chat-outgoing-message-bubble-background-color:');
+    expect(lightCss).toContain('--chat-replied-message-background-color: rgb(');
+
+    const darkCss = compileAdaptiveRootCss(document, mocha, {
+      hostScheme: 'dark',
+      rootSelectors: fbRoots,
+    });
+    expect(darkCss).toContain(
+      `--chat-incoming-message-bubble-background-color: ${mocha.surfaceAlt} !important;`,
+    );
+    expect(darkCss).toContain(`--messenger-card-background: ${mocha.surface} !important;`);
+    expect(darkCss).not.toContain('--chat-outgoing-message-bubble-background-color:');
   });
 });

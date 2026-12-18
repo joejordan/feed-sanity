@@ -53,7 +53,12 @@ import {
   VIEW_TRANSITION_CSS,
   writeEarlyThemeCss,
 } from './theming';
-import { samePalette } from './theming/color';
+import {
+  MIN_INSET_SURFACE_DELTA_L,
+  parseCssColor,
+  rgbToOklch,
+  samePalette,
+} from './theming/color';
 
 describe('first-class multi-site theming engine', () => {
   const cleanups: Array<() => void> = [];
@@ -2630,5 +2635,39 @@ describe('first-class multi-site theming engine', () => {
     expect(lateHead.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
 
     hostMeta.remove();
+  });
+
+  it('keeps Facebook Messenger incoming message bubbles distinct from the chat card background on light and dark themes', () => {
+    const midnight = BUILTIN_THEMES.find((t) => t.id === 'midnight-slate')!.palette;
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+    const crispLight = {
+      ...warmPaper,
+      background: '#eff5f6',
+      surface: '#ffffff',
+      surfaceAlt: '#f6fafa',
+      text: '#192829',
+    };
+
+    for (const palette of [midnight, warmPaper, crispLight]) {
+      const css = compileHostThemeCss({ palette }, facebookThemeMapping);
+      expect(css).toContain(`--messenger-card-background: ${palette.surface} !important;`);
+      const bubbleHex =
+        /--chat-incoming-message-bubble-background-color:\s*(#[0-9a-f]{6})\s*!important;/i.exec(
+          css,
+        )?.[1];
+      const replyHex = /--messenger-reply-background:\s*(#[0-9a-f]{6})\s*!important;/i.exec(
+        css,
+      )?.[1];
+      expect(bubbleHex).toBeDefined();
+      expect(replyHex).toBe(bubbleHex);
+      expect(bubbleHex).not.toBe(palette.surface);
+
+      const surfRgba = parseCssColor(palette.surface)!;
+      const bubbleRgba = parseCssColor(bubbleHex!)!;
+      expect(Math.abs(rgbToOklch(surfRgba).L - rgbToOklch(bubbleRgba).L)).toBeGreaterThanOrEqual(
+        MIN_INSET_SURFACE_DELTA_L,
+      );
+      expect(contrastRatio(palette.text, bubbleHex!)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

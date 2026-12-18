@@ -5,8 +5,10 @@ import {
   compositeOver,
   hasChromaticShadowColor,
   hexWithAlpha,
+  insetSurfaceColor,
   isNeutralColor,
   isOppositePolarityNeutral,
+  MIN_INSET_SURFACE_DELTA_L,
   mapBrandColorToPalette,
   mapHostNeutralToPalette,
   matchesBrandHue,
@@ -486,5 +488,37 @@ describe('core/theming/color', () => {
     expect(accentHoverColor('#5448ee', 'dark', 0.14)).toBe(mixHex('#5448ee', '#ffffff', 0.14));
     // Dark theme bright pastel accent (L >= 0.72) darkens toward black instead of washing out.
     expect(accentHoverColor('#cba6f7', 'dark', 0.14)).toBe(mixHex('#cba6f7', '#000000', 0.14));
+  });
+
+  it('keeps insetSurfaceColor distinct from palette.surface on preset, crisp-light, and flat dark palettes', () => {
+    const oklchDeltaL = (a: string, b: string): number =>
+      Math.abs(rgbToOklch(parseCssColor(a)!).L - rgbToOklch(parseCssColor(b)!).L);
+
+    // Presets with distinct `surfaceAlt` reuse `surfaceAlt` directly.
+    expect(insetSurfaceColor(warmPaper)).toBe(warmPaper.surfaceAlt);
+    expect(insetSurfaceColor(mocha)).toBe(mocha.surfaceAlt);
+
+    // Near-white generated crisp-light palette (`#f6fafa` on `#ffffff`, delta L ~0.016) steps clearly off white.
+    const crispLight = {
+      ...warmPaper,
+      background: '#eff5f6',
+      surface: '#ffffff',
+      surfaceAlt: '#f6fafa',
+      text: '#192829',
+    };
+    const lightInset = insetSurfaceColor(crispLight);
+    expect(lightInset).not.toBe(crispLight.surface);
+    expect(lightInset).not.toBe(crispLight.surfaceAlt);
+    expect(oklchDeltaL(crispLight.surface, lightInset)).toBeGreaterThanOrEqual(
+      MIN_INSET_SURFACE_DELTA_L,
+    );
+
+    // Flat dark custom palette (`surface === surfaceAlt`) steps visibly lighter toward text.
+    const flatDark = { ...mocha, surface: '#1c1c1e', surfaceAlt: '#1c1c1e' };
+    const darkInset = insetSurfaceColor(flatDark);
+    expect(darkInset).not.toBe(flatDark.surface);
+    expect(oklchDeltaL(flatDark.surface, darkInset)).toBeGreaterThanOrEqual(
+      MIN_INSET_SURFACE_DELTA_L,
+    );
   });
 });

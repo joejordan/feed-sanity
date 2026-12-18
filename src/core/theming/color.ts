@@ -1224,6 +1224,31 @@ export function mapHostNeutralToPalette(
   return color.a < 0.99 ? hexWithAlpha(baseHex, color.a) : baseHex;
 }
 
+/** Minimum OKLCH lightness separation between `palette.surface` and an inset fill (e.g. chat bubble). */
+export const MIN_INSET_SURFACE_DELTA_L = 0.032;
+
+/**
+ * Returns a subtle inset fill color (`palette.surfaceAlt`) guaranteed to stay
+ * visually distinct from `palette.surface` for nested elements such as chat
+ * bubbles and reply quotes. Falls back to a slight tint toward `palette.text`
+ * when `surfaceAlt` is nearly identical to `surface` (e.g. near-white generated
+ * or flat custom themes).
+ */
+export function insetSurfaceColor(palette: ThemePalette): string {
+  if (palette.surface !== palette.surfaceAlt) {
+    const surf = parseCssColor(palette.surface);
+    const alt = parseCssColor(palette.surfaceAlt);
+    if (
+      surf &&
+      alt &&
+      Math.abs(rgbToOklch(surf).L - rgbToOklch(alt).L) >= MIN_INSET_SURFACE_DELTA_L
+    ) {
+      return palette.surfaceAlt;
+    }
+  }
+  return mixHex(palette.surface, palette.text, palette.colorScheme === 'dark' ? 0.09 : 0.065);
+}
+
 /** Classifies an opaque color as `'dark'` or `'light'` using perceptual OKLCH lightness. */
 export function colorSchemeOf(
   color: RgbaColor,

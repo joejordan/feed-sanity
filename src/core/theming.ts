@@ -95,6 +95,7 @@ export {
   hexToRgbTriplet,
   hexWithAlpha,
   hydratePalette,
+  insetSurfaceColor,
   isNeutralColor,
   isOppositePolarityNeutral,
   mapBrandColorToPalette,
