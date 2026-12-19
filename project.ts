@@ -14,6 +14,12 @@ export const WEBSITE_URL = 'https://feed-sanity.com';
 /** Support / donation landing page opened by the "Keep Feed Sanity Alive" CTA. */
 export const SUPPORT_URL = `${WEBSITE_URL}/support`;
 
+/** GitHub repository URL. */
+export const REPO_URL = 'https://github.com/joejordan/feed-sanity';
+
+/** GitHub issue template chooser opened by Diagnostics (never receives query-string report data). */
+export const ISSUES_URL = `${REPO_URL}/issues/new/choose`;
+
 /** Borderless dual-ground toolbar PNG icons for Chrome MV3 and Safari MV3. */
 export const ACTIVE_ICON_PATHS: Readonly<Record<number, string>> = {
   16: 'icon/icon-16.png',

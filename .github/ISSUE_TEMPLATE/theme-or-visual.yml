@@ -1,0 +1,43 @@
+name: Theme, contrast, or visual glitch
+description: Report low contrast, invisible bubbles/cards, wrong light/dark colors, or WebGL/backdrop issues.
+title: "[Theme] "
+labels: ["bug", "theming"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### How to capture exact colors & CSS layers (privacy-safe)
+        1. Open **Feed Sanity → Diagnostics** on the affected tab.
+        2. Check **Include live theme & contrast audit in report**.
+        3. Click **Pinpoint element** and click the hard-to-read or invisible element.
+        4. Click **Copy report** and paste it below (no personal text or URLs are included).
+  - type: dropdown
+    id: site
+    attributes:
+      label: Site
+      options:
+        - Facebook
+        - X (Twitter)
+        - YouTube
+        - Instagram
+        - Reddit
+        - Gmail
+        - Hacker News
+        - Truth Social
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What looks wrong?
+      description: Describe the visual issue (e.g., light text on light background, missing message bubble border, overlapping header).
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report (`fs-diag-v2`)
+      description: Paste the output from Feed Sanity → Diagnostics → Copy report.
+      placeholder: "### Feed Sanity Diagnostics (`fs-diag-v2`) ..."
+    validations:
+      required: true

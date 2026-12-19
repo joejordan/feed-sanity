@@ -30,6 +30,7 @@
     "test:safari": "node e2e/safari-smoke.mjs",
     "test:safari:manifest": "node e2e/safari-manifest-smoke.mjs",
     "version:bump": "node scripts/bump-version.mjs",
+    "diag:inspect": "node scripts/diag-inspect.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm test"
   },
   "devDependencies": {

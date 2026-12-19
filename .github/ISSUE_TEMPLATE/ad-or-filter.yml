@@ -1,0 +1,43 @@
+name: Ad leaked or filter bug
+description: Report a sponsored post, ad banner, or filter rule that did not behave as expected.
+title: "[Filter] "
+labels: ["bug", "filtering"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### How to grab a privacy-safe diagnostic report (takes ~15 seconds)
+        1. Open **Feed Sanity → Diagnostics** on the affected tab.
+        2. Click **Pinpoint element** and click the leaked ad or misbehaving post (optional, but hugely helpful).
+        3. Review the scrubbed preview if you like — no usernames, post text, keywords, or URLs are ever included.
+        4. Click **Copy report** and paste it below.
+  - type: dropdown
+    id: site
+    attributes:
+      label: Site
+      options:
+        - Facebook
+        - X (Twitter)
+        - YouTube
+        - Instagram
+        - Reddit
+        - Gmail
+        - Hacker News
+        - Truth Social
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe what leaked or was hidden unexpectedly (and whether it happened on first load or while scrolling).
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report (`fs-diag-v2`)
+      description: Paste the output from Feed Sanity → Diagnostics → Copy report.
+      placeholder: "### Feed Sanity Diagnostics (`fs-diag-v2`) ..."
+    validations:
+      required: true

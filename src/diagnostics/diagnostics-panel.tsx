@@ -12,7 +12,7 @@ import type {
   DockDiagnosticsSnapshot,
   ElementForensicCard,
 } from './schema';
-import { NAME } from '../../project';
+import { ISSUES_URL, NAME } from '../../project';
 import { MIN_INSET_SURFACE_DELTA_L, WCAG_AA_TEXT_CONTRAST } from '../core/theming/color';
 import { setOptionsDialogHidden } from '../ui/options-dialog';
 import { definePanel } from '../ui/options-dialog/panel';
@@ -34,7 +34,7 @@ import {
   STRATEGY_STATES,
   slotSummary,
 } from './report';
-import { formatSanitizedNodeLabel } from './schema';
+import { formatSanitizedNodeLabel, sanitizeSiteId } from './schema';
 import {
   collectDiagnosticsV2,
   formatDiagnosticsJsonV2,
@@ -107,7 +107,7 @@ function bridgeShortLabel(state: Diagnostics['bridge']['state']): {
 
 function downloadDiagnosticsJson(report: DiagnosticsReportV2): void {
   const date = report.capturedAtUtc.slice(0, 10);
-  const safeSite = report.site.id.replaceAll(/[^a-z0-9_-]/gi, '') || 'site';
+  const safeSite = sanitizeSiteId(report.site.id);
   downloadJsonFile(
     `feed-sanity-diagnostics-${safeSite}-${date}.json`,
     formatDiagnosticsJsonV2(report),
@@ -1257,6 +1257,15 @@ export function DiagnosticsPanel({
           <span className="diag-help">
             Strictly scrubbed locally — no usernames, post text, keywords, or URLs.
           </span>
+          <a
+            className="button"
+            href={ISSUES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ textDecoration: 'none' }}
+          >
+            Open GitHub issue
+          </a>
         </div>
       )}
 

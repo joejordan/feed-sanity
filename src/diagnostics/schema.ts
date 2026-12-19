@@ -1,6 +1,6 @@
 // Versioned, strictly PII-scrubbed diagnostic schema (`fs-diag-v2`) shared by
 // the live Diagnostics panel, Markdown/JSON bug-report exporter, Element Forensic
-// Picker (Phase 2), and local triage CLI (`scripts/diag-inspect.ts`, Phase 3).
+// Picker (Phase 2), and local triage CLI (`scripts/diag-inspect.mjs`, Phase 3).
 
 import type { DiagnosticEventKind } from '../core/log';
 
@@ -21,6 +21,11 @@ export function toCompactRect(rect: DOMRectReadOnly): CompactRect {
     w: Math.round(rect.width),
     h: Math.round(rect.height),
   };
+}
+
+/** Normalizes a site ID to safe filename/identifier characters. */
+export function sanitizeSiteId(siteId: string): string {
+  return siteId.replaceAll(/[^a-z0-9_-]/gi, '') || 'site';
 }
 
 /** Formats a short human/Markdown label for a sanitized forensic node. */

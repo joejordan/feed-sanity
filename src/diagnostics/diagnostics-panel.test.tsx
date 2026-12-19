@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import type { Diagnostics } from './collect';
 import type { DiagnosticsReportV2 } from './schema';
+import { ISSUES_URL } from '../../project';
 import { readLocatorOverrides } from '../core/locator';
 import { Options } from '../core/options';
 import { SavedData } from '../core/saved';
@@ -533,8 +534,71 @@ describe('DiagnosticsPanel', () => {
     expect(preview.value).toContain('messenger-bubble');
     expect(preview.value).toContain('"bgDeltaL": 0');
 
+    // Even with an active pinpointed element, "Open GitHub issue" never puts report data in query params.
+    const activeIssueLink = screen.getByRole<HTMLAnchorElement>('link', {
+      name: 'Open GitHub issue',
+    });
+    expect(activeIssueLink.href).toBe(ISSUES_URL);
+    expect(activeIssueLink.target).toBe('_blank');
+    expect(activeIssueLink.rel).toBe('noopener noreferrer');
+
     await user.click(button('Clear'));
     expect(screen.queryByText('Pinpointed Element')).toBeNull();
+
+    const issueLink = screen.getByRole<HTMLAnchorElement>('link', { name: 'Open GitHub issue' });
+    expect(issueLink.href).toBe(ISSUES_URL);
+    expect(issueLink.target).toBe('_blank');
+    expect(issueLink.rel).toBe('noopener noreferrer');
+  });
+
+  it('renders standalone mode with blank GitHub issue link, no pinpoint button, and live-tab fallback', async () => {
+    const baseSnap = diagnostics({ site: 'reddit', pageType: 'detached' });
+    const detachedReport = diagnosticsV2(
+      {
+        site: {
+          id: 'reddit',
+          displayName: 'Reddit',
+          enabled: true,
+          attached: false,
+          pageType: 'detached',
+        },
+      },
+      baseSnap,
+    );
+    const liveRemoteReport = diagnosticsV2(
+      {
+        site: {
+          id: 'reddit',
+          displayName: 'Reddit',
+          enabled: true,
+          attached: true,
+          pageType: 'home',
+        },
+      },
+      baseSnap,
+    );
+    const loadLiveReport = vi.fn(async () => liveRemoteReport);
+
+    render(
+      <DiagnosticsPanel
+        value="{}"
+        onChange={() => undefined}
+        collect={() => baseSnap}
+        collectV2={() => detachedReport}
+        loadLiveReport={loadLiveReport}
+        check={(typed) => checkOverrides(typed, ['post'])}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Pinpoint element' })).toBeNull();
+    const issueLink = screen.getByRole<HTMLAnchorElement>('link', { name: 'Open GitHub issue' });
+    expect(issueLink.href).toBe(ISSUES_URL);
+    expect(issueLink.target).toBe('_blank');
+    expect(issueLink.rel).toBe('noopener noreferrer');
+
+    await vi.waitFor(() => {
+      expect(loadLiveReport).toHaveBeenCalledOnce();
+    });
   });
 });
 
