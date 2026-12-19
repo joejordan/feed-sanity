@@ -1,8 +1,7 @@
 import type { BridgeStatus } from '../core/bridge';
 import type { LocatorStats, StrategyState } from '../core/locator';
 import type { Badge } from '../core/platform';
-import type { PostStats } from '../facebook/posts';
-import type { Diagnostics } from './collect';
+import type { Diagnostics, ItemStats } from './collect';
 import { NAME } from '../../project';
 import { scrubCommonPii } from '../core/pii';
 
@@ -15,21 +14,80 @@ export const STRATEGY_STATES: Record<StrategyState, string> = {
   invalid: 'invalid',
 };
 
-/**
- * An error message with web addresses, Facebook addresses written without
- * `https://`, `pfbid` post IDs and long numbers taken out. Errors come from
- * feature code, and a user ID or a post's address could end up in one.
- */
-export const scrub = (message: string): string =>
-  scrubCommonPii(
-    message
-      .replaceAll(/\S*\b(?:facebook|messenger)\.com\S*/gi, '<address>')
-      .replaceAll(/\bpfbid\w+/g, '<id>'),
-  );
+/** Default site-agnostic PII scrubber for diagnostics reports. */
+export const scrub = scrubCommonPii;
 
 /** True for a non-optional locator that has been looked up many times and never found anything. */
 export const neverFound = (locator: LocatorStats): boolean =>
   !locator.optional && locator.lookups >= NEVER_FOUND_AFTER && locator.found === 0;
+
+/** Formats a comma-separated list of locator names. */
+export const formatLocatorNames = (locators: readonly { readonly name: string }[]): string =>
+  locators.map((locator) => locator.name).join(', ');
+
+export interface HealthAlertSummary {
+  readonly critical: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export interface HealthAlertInput {
+  readonly features: readonly { readonly id: string; readonly state: string }[];
+  readonly bridge: { readonly state: string; readonly problem: string | null };
+  readonly locators: readonly {
+    readonly name: string;
+    readonly neverFound: boolean;
+    readonly optional?: boolean;
+  }[];
+  readonly filters?: readonly { readonly scope: string; readonly guardTripped: boolean }[];
+  readonly permissionState?: string | undefined;
+  readonly conflictingExtensions?: readonly string[];
+  readonly scrubMessage?: (msg: string) => string;
+}
+
+/** Shared single-source-of-truth alert classification for `HealthOverview` and Markdown export. */
+export function summarizeHealthAlerts({
+  features,
+  bridge,
+  locators,
+  filters = [],
+  permissionState,
+  conflictingExtensions = [],
+  scrubMessage = (msg) => msg,
+}: HealthAlertInput): HealthAlertSummary {
+  const critical: string[] = [];
+  const warnings: string[] = [];
+
+  const failed = features.filter((f) => f.state === 'failed');
+  if (failed.length > 0) {
+    critical.push(
+      `${plural(failed.length, 'feature', 'features')} stopped with errors: ${failed.map((f) => f.id).join(', ')}`,
+    );
+  }
+  if (bridge.state === 'unavailable') {
+    critical.push(
+      `Page bridge unavailable (${bridge.problem ? scrubMessage(bridge.problem) : 'page script did not answer'})`,
+    );
+  }
+  if (permissionState === 'missing') {
+    critical.push('Optional site host permission has not been granted');
+  }
+  const guarded = filters.filter((f) => f.guardTripped);
+  if (guarded.length > 0) {
+    warnings.push(
+      `Runaway filter guard auto-paused: ${guarded.map((s) => s.scope).join(', ')} (ads stay blocked)`,
+    );
+  }
+  if (conflictingExtensions.length > 0) {
+    warnings.push(`Conflicting styling extension detected: ${conflictingExtensions.join(', ')}`);
+  }
+  const broken = locators.filter((l) => l.neverFound && !l.optional);
+  if (broken.length > 0) {
+    warnings.push(
+      `${plural(broken.length, 'locator', 'locators')} stopped matching: ${formatLocatorNames(broken)}`,
+    );
+  }
+  return { critical, warnings };
+}
 
 /** How long ago `time` was, as `4 s ago`, or `never` for null. */
 export function ago(time: number | null, now: number): string {
@@ -56,11 +114,11 @@ export const plural = (count: number, one: string, many: string): string =>
   `${count} ${count === 1 ? one : many}`;
 
 /** The post counts in one sentence. */
-export function postSummary({ tracked, withId, withoutId, identifying }: PostStats): string {
+export function postSummary({ tracked, withId, withoutId, identifying }: ItemStats): string {
   return `${plural(tracked, 'post', 'posts')} on the page: ${withId} with an ID, ${withoutId} without one, ${identifying} still being identified.`;
 }
 
-export const slotSummary = ({ unrecognised }: PostStats): string =>
+export const slotSummary = ({ unrecognised }: ItemStats): string =>
   `Feed slots with content not taken for posts: ${unrecognised}.`;
 
 /** Whether the page-world bridge is connected, in words. */

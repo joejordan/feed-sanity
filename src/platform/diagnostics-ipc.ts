@@ -4,6 +4,10 @@
 
 import type { DiagnosticsEnvInfo, DiagnosticsReportV2 } from '../diagnostics/schema';
 import { isRecord } from '../core/storage';
+import {
+  validateDiagnosticsEnvInfo,
+  validateDiagnosticsReportV2,
+} from '../diagnostics/schema-validate';
 import { isOptionalSite, optionalAccessApplies, SITE_MANIFEST } from '../sites/manifest';
 import { BUILD_BROWSER } from './build-target';
 
@@ -74,50 +78,11 @@ export function parseGetTabDiagnosticsMessage(message: unknown):
 }
 
 export function isDiagnosticsEnvInfo(value: unknown): value is DiagnosticsEnvInfo {
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (value.siteEnabled !== undefined && typeof value.siteEnabled !== 'boolean') {
-    return false;
-  }
-  if (
-    value.permissionState !== undefined &&
-    value.permissionState !== 'required' &&
-    value.permissionState !== 'granted' &&
-    value.permissionState !== 'missing' &&
-    value.permissionState !== 'unknown'
-  ) {
-    return false;
-  }
-  if (
-    value.registeredScripts !== undefined &&
-    (!Array.isArray(value.registeredScripts) ||
-      !value.registeredScripts.every((s) => typeof s === 'string'))
-  ) {
-    return false;
-  }
-  return true;
+  return validateDiagnosticsEnvInfo(value).ok;
 }
 
 export function isDiagnosticsReportV2(value: unknown): value is DiagnosticsReportV2 {
-  return (
-    isRecord(value) &&
-    value.schemaVersion === 2 &&
-    typeof value.capturedAtUtc === 'string' &&
-    isRecord(value.env) &&
-    isRecord(value.site) &&
-    typeof value.site.id === 'string' &&
-    isRecord(value.config) &&
-    isRecord(value.config.modifiedOptions) &&
-    isRecord(value.config.customFilters) &&
-    isRecord(value.health) &&
-    Array.isArray(value.health.features) &&
-    isRecord(value.health.bridge) &&
-    Array.isArray(value.filters) &&
-    Array.isArray(value.docks) &&
-    Array.isArray(value.locators) &&
-    Array.isArray(value.recentEvents)
-  );
+  return validateDiagnosticsReportV2(value).ok;
 }
 
 interface DiagnosticsEnvApi {

@@ -8,7 +8,9 @@
 
 import type { DiagnosticsReportV2, ElementForensicCard, SanitizedNode } from './schema.ts';
 import { MIN_INSET_SURFACE_DELTA_L, WCAG_AA_TEXT_CONTRAST } from '../core/theming/color.ts';
-import { DIAG_SCHEMA_VERSION, DOM_AD_DISCLOSURE_KEYWORDS, sanitizeSiteId } from './schema.ts';
+import { DOM_AD_DISCLOSURE_KEYWORDS, sanitizeSiteId } from './schema.ts';
+import { isPlainRecord as isRecord } from './schema-codec.ts';
+import { validateDiagnosticsReportV2 } from './schema-validate.ts';
 
 export const MAX_DIAG_INPUT_CHARS = 2 * 1024 * 1024;
 const MUTATION_STORM_THRESHOLD = 200;
@@ -68,127 +70,8 @@ export interface TriagePayload {
   readonly fixture?: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
-}
-
-function isRecordArray(value: unknown): value is readonly Record<string, unknown>[] {
-  return Array.isArray(value) && value.every(isRecord);
-}
-
-function isStringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function isValidOptionalTheming(value: unknown): boolean {
-  if (value === undefined) {
-    return true;
-  }
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (
-    !isRecord(value.backdrop) ||
-    !isRecord(value.cssom) ||
-    !isRecord(value.healer) ||
-    !isRecord(value.hostScheme)
-  ) {
-    return false;
-  }
-  if (value.palette !== undefined && value.palette !== null && !isRecord(value.palette)) {
-    return false;
-  }
-  if (value.audit !== undefined && (!isRecord(value.audit) || !isRecord(value.audit.summary))) {
-    return false;
-  }
-  return true;
-}
-
-function isValidOptionalNetworkTap(value: unknown): boolean {
-  if (value === undefined) {
-    return true;
-  }
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (value.lastError !== undefined && !isRecord(value.lastError)) {
-    return false;
-  }
-  return true;
-}
-
-function isValidOptionalInspectedElement(value: unknown): boolean {
-  if (value === undefined) {
-    return true;
-  }
-  if (!isRecord(value)) {
-    return false;
-  }
-  if (
-    !isRecord(value.target) ||
-    !isRecord(value.styles) ||
-    !isRecord(value.styles.rect) ||
-    !isRecordArray(value.ancestors) ||
-    !isRecordArray(value.localSubtree) ||
-    !isStringArray(value.matchingLocators) ||
-    !isRecordArray(value.winningRules)
-  ) {
-    return false;
-  }
-  if (
-    value.trackedItemVerdict !== undefined &&
-    value.trackedItemVerdict !== null &&
-    !isRecord(value.trackedItemVerdict)
-  ) {
-    return false;
-  }
-  if (
-    value.pageWorldTrace !== undefined &&
-    value.pageWorldTrace !== null &&
-    (!isRecord(value.pageWorldTrace) || !isStringArray(value.pageWorldTrace.adSchemaKeysPresent))
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function isValidV2Bundle(value: unknown): value is DiagnosticsReportV2 {
-  if (
-    !isRecord(value) ||
-    value.schemaVersion !== DIAG_SCHEMA_VERSION ||
-    typeof value.capturedAtUtc !== 'string' ||
-    !isRecord(value.env) ||
-    !isRecord(value.env.viewport) ||
-    !isStringArray(value.env.conflictingExtensions) ||
-    !isRecord(value.site) ||
-    typeof value.site.id !== 'string' ||
-    !isRecord(value.config) ||
-    !isRecord(value.health) ||
-    !isRecordArray(value.health.features) ||
-    !isRecord(value.health.bridge) ||
-    !isRecord(value.health.bridge.failures) ||
-    !isRecord(value.health.domEnv) ||
-    !isRecordArray(value.filters) ||
-    !isRecordArray(value.docks) ||
-    !isRecordArray(value.locators) ||
-    !isRecordArray(value.recentEvents)
-  ) {
-    return false;
-  }
-  for (const dock of value.docks) {
-    if (!isRecord(dock.placement)) {
-      return false;
-    }
-  }
-  return (
-    isValidOptionalTheming(value.theming) &&
-    isValidOptionalNetworkTap(value.networkTap) &&
-    isValidOptionalInspectedElement(value.inspectedElement)
-  );
 }
 
 /**
@@ -264,36 +147,62 @@ function safeText(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? stripUnsafeChars(value) : fallback;
 }
 
-function tryParseJsonV2(raw: string): DiagnosticsReportV2 | null {
+export type ParseBundleResult =
+  | { readonly ok: true; readonly report: DiagnosticsReportV2 }
+  | { readonly ok: false; readonly error: string };
+
+function tryParseJsonV2WithError(raw: string): ParseBundleResult | null {
   if (!raw.startsWith('{') || !raw.endsWith('}') || !raw.includes('"schemaVersion"')) {
     return null;
   }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return isValidV2Bundle(parsed) ? parsed : null;
-  } catch {
-    return null;
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: stripUnsafeChars(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`),
+    };
   }
+  const validated = validateDiagnosticsReportV2(parsed);
+  if (validated.ok) {
+    return { ok: true, report: validated.value };
+  }
+  return {
+    ok: false,
+    error: stripUnsafeChars(`Invalid fs-diag-v2 at ${validated.path}: ${validated.reason}`),
+  };
 }
 
 /**
- * Extracts a `DiagnosticsReportV2` payload from either a raw `.json` file or
- * pasted Markdown / GitHub issue body containing a fenced JSON block.
+ * Extracts a `DiagnosticsReportV2` payload from a raw `.json` file or pasted
+ * Markdown / GitHub issue body, returning a path-exact validation error if found
+ * JSON fails schema validation.
  */
-export function parseDiagnosticsBundle(input: string): DiagnosticsReportV2 | null {
-  if (!input || input.length > MAX_DIAG_INPUT_CHARS) {
-    return null;
+export function parseDiagnosticsBundleWithError(input: string): ParseBundleResult {
+  if (!input) {
+    return { ok: false, error: 'Input is empty.' };
+  }
+  if (input.length > MAX_DIAG_INPUT_CHARS) {
+    return {
+      ok: false,
+      error: `Input exceeds maximum size (${MAX_DIAG_INPUT_CHARS} bytes).`,
+    };
   }
   const trimmed = input.trim();
   if (!trimmed) {
-    return null;
+    return { ok: false, error: 'Input is empty.' };
   }
-  const direct = tryParseJsonV2(trimmed);
-  if (direct) {
+  const direct = tryParseJsonV2WithError(trimmed);
+  if (direct?.ok) {
     return direct;
   }
+  let lastError = direct?.error;
   if (!trimmed.includes('```')) {
-    return null;
+    return {
+      ok: false,
+      error: lastError ?? 'Could not find a valid fs-diag-v2 JSON bundle in the input.',
+    };
   }
 
   let pos = 0;
@@ -323,9 +232,12 @@ export function parseDiagnosticsBundle(input: string): DiagnosticsReportV2 | nul
     ) {
       if (acceptFence && bodyStart <= pos) {
         const candidate = trimmed.slice(bodyStart, pos).trim();
-        const parsed = tryParseJsonV2(candidate);
-        if (parsed) {
-          return parsed;
+        const res = tryParseJsonV2WithError(candidate);
+        if (res?.ok) {
+          return res;
+        }
+        if (res) {
+          lastError = res.error;
         }
       }
       openFenceLen = 0;
@@ -341,10 +253,28 @@ export function parseDiagnosticsBundle(input: string): DiagnosticsReportV2 | nul
 
   // Per CommonMark 4.5, an unclosed fenced block runs to EOF; recover if the JSON body is complete.
   if (openFenceLen > 0 && acceptFence && bodyStart >= 0 && bodyStart < len) {
-    return tryParseJsonV2(trimmed.slice(bodyStart).trim());
+    const res = tryParseJsonV2WithError(trimmed.slice(bodyStart).trim());
+    if (res?.ok) {
+      return res;
+    }
+    if (res) {
+      lastError = res.error;
+    }
   }
 
-  return null;
+  return {
+    ok: false,
+    error: lastError ?? 'Could not find a valid fs-diag-v2 JSON bundle in the input.',
+  };
+}
+
+/**
+ * Extracts a `DiagnosticsReportV2` payload from either a raw `.json` file or
+ * pasted Markdown / GitHub issue body containing a fenced JSON block.
+ */
+export function parseDiagnosticsBundle(input: string): DiagnosticsReportV2 | null {
+  const res = parseDiagnosticsBundleWithError(input);
+  return res.ok ? res.report : null;
 }
 
 /** Runs automated root-cause anomaly checks against a `DiagnosticsReportV2` bundle. */

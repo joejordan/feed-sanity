@@ -15,6 +15,7 @@ import type {
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { NOT_USED_BRIDGE } from '../diagnostics/collect';
 import { createDiagnosticsHub, registerDiagnosticsHub } from '../diagnostics/hub';
+import { createLivePinpointElement } from '../diagnostics/live-pinpoint';
 import { collectDiagnosticsV2 } from '../diagnostics/v2';
 import { initSiteTheme, THEME_DATA_KEY } from '../ui/appearance';
 import { setSiteThemeCss } from '../ui/mount';
@@ -26,12 +27,13 @@ import { PageBridge } from './bridge';
 import { INSPECT_ELEMENT_READER } from './bridge-protocol';
 import { createDomEnvironment } from './dom-env';
 import { CUSTOM_FILTERS_KEY } from './filter-types';
-import { createLogger } from './log';
+import { clearDiagnosticEvents, createLogger } from './log';
 import {
   createNerdStatsClient,
   createSiteNerdStatsRecorder,
   registerNerdStatsRecorder,
 } from './nerd-stats';
+import { ONBOARDING_STATE_KEY, readOnboardingSiteDefaults } from './onboarding';
 import { Options } from './options';
 import { SavedData } from './saved';
 import { readSiteEnabledHint, writeSiteEnabledHint } from './site-hint';
@@ -253,6 +255,7 @@ export async function startSite<P, F extends PageFactory<P>>(
 ): Promise<string[]> {
   const instanceId = crypto.randomUUID();
   if (typeof document !== 'undefined') {
+    clearDiagnosticEvents();
     const replaceEvent = new CustomEvent(SITE_INSTANCE_REPLACE_EVENT, { detail: instanceId });
     localReplaceEvents.add(replaceEvent);
     document.dispatchEvent(replaceEvent);
@@ -532,6 +535,9 @@ export async function startSite<P, F extends PageFactory<P>>(
       scrubPii: site.scrubPii,
       ...(getDiagnosticsEnv ? { loadEnvInfo: () => getDiagnosticsEnv(site.id) } : {}),
     });
+    diagHub.setPinpointFactory((getLocators, scrubMsg) =>
+      createLivePinpointElement(diagHub, getLocators, scrubMsg),
+    );
     syncBootInfo(diagHub);
     const page = site.createPage(
       data,

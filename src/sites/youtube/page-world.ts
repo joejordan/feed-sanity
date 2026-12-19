@@ -3,16 +3,16 @@
 // (`yt-player-command`), and `yt-navigate-finish` / runtime telemetry over
 // `PageBridge`. Zero prototype patches, zero global leaks, zero ad request tampering.
 
+import type { PageWorldElementTrace } from '../../core/ad-schema-trace';
 import type {
   PageActions,
   PageReaders,
   PageToggles,
   PageWorldEmitter,
 } from '../../core/page-world';
-import type { PageWorldElementTrace } from '../../engines/react';
-import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
+import { collectAdSchemaKeys, inspectCustomElementStructure } from '../../core/ad-schema-trace';
+import { INSPECT_ELEMENT_READER, isPlainObject as isObject } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
-import { collectAdSchemaKeys, inspectCustomElementStructure, isObject } from '../../engines/react';
 import { isPlayerAdShowing, isYouTubeAdCard } from './dom-signals';
 
 export interface YouTubeItemMeta {

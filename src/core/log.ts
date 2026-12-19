@@ -21,10 +21,18 @@ export interface RecordedDiagnosticEvent {
   readonly message: string;
 }
 
+interface StoredDiagnosticEvent {
+  readonly at: number;
+  readonly kind: DiagnosticEventKind;
+  readonly scope: string;
+  message: string;
+  scrubbed: boolean;
+}
+
 const MAX_DIAGNOSTIC_EVENTS = 50;
 const MAX_EVENT_MESSAGE_LEN = 240;
 const MAX_RAW_EVENT_LEN = 1024;
-const recentEvents: RecordedDiagnosticEvent[] = [];
+const recentEvents: StoredDiagnosticEvent[] = [];
 
 /** The message of `error`, or `error` as text when it is not an Error. */
 export const messageOf = (error: unknown): string =>
@@ -40,7 +48,7 @@ export function isContextInvalidatedError(error: unknown): boolean {
   return /\bextension context invalidated\b/i.test(messageOf(error));
 }
 
-/** Appends a bounded, PII-scrubbed diagnostic event into the in-memory ring buffer. */
+/** Appends a bounded diagnostic event into the in-memory ring buffer (scrubbed lazily on read). */
 export function recordDiagnosticEvent(
   kind: DiagnosticEventKind,
   scope: string,
@@ -48,23 +56,33 @@ export function recordDiagnosticEvent(
 ): void {
   const bounded =
     message.length > MAX_RAW_EVENT_LEN ? message.slice(0, MAX_RAW_EVENT_LEN) : message;
-  const scrubbed = scrubCommonPii(bounded).replaceAll(/\s+/g, ' ').trim();
-  if (!scrubbed) {
+  const trimmed = bounded.trim();
+  if (!trimmed) {
     return;
   }
-  const clipped =
-    scrubbed.length > MAX_EVENT_MESSAGE_LEN
-      ? `${scrubbed.slice(0, MAX_EVENT_MESSAGE_LEN - 1)}…`
-      : scrubbed;
-  recentEvents.push({ at: Date.now(), kind, scope, message: clipped });
+  recentEvents.push({ at: Date.now(), kind, scope, message: trimmed, scrubbed: false });
   if (recentEvents.length > MAX_DIAGNOSTIC_EVENTS) {
-    recentEvents.splice(0, recentEvents.length - MAX_DIAGNOSTIC_EVENTS);
+    recentEvents.shift();
   }
 }
 
-/** Returns a shallow copy of the bounded diagnostic event ring buffer (oldest first). */
+/** Returns a PII-scrubbed copy of the bounded diagnostic event ring buffer (oldest first). */
 export function readRecentDiagnosticEvents(): readonly RecordedDiagnosticEvent[] {
-  return [...recentEvents];
+  const out: RecordedDiagnosticEvent[] = [];
+  for (const ev of recentEvents) {
+    if (!ev.scrubbed) {
+      const cleaned = scrubCommonPii(ev.message).replaceAll(/\s+/g, ' ').trim();
+      ev.message =
+        cleaned.length > MAX_EVENT_MESSAGE_LEN
+          ? `${cleaned.slice(0, MAX_EVENT_MESSAGE_LEN - 1)}…`
+          : cleaned;
+      ev.scrubbed = true;
+    }
+    if (ev.message) {
+      out.push({ at: ev.at, kind: ev.kind, scope: ev.scope, message: ev.message });
+    }
+  }
+  return out;
 }
 
 /** Clears the in-memory diagnostic event ring buffer (used by tests and instance replacement). */

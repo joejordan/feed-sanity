@@ -10,9 +10,9 @@ import { readLocatorOverrides } from '../core/locator';
 import { Options } from '../core/options';
 import { SavedData } from '../core/saved';
 import { LOCATOR_OVERRIDES } from '../facebook/feature';
+import { reportedFacebookPageType } from '../facebook/page';
 import { extensionStore } from '../platform/extension-store';
 import { OptionsDialog } from '../ui/options-dialog/options-dialog';
-import { reportedPageType } from './collect';
 import { DiagnosticsPanel, diagnosticsPanel, REFRESH_MS } from './diagnostics-panel';
 import { checkOverrides } from './overrides';
 import { diagnostics, diagnosticsV2, locator, strategy } from './testing';
@@ -37,7 +37,7 @@ function renderPanel(collect: () => Diagnostics, initial = '{}') {
         onChange={setText}
         collect={collect}
         check={(typed) => checkOverrides(typed, ['post', 'post-reactions'])}
-        scrubPageType={reportedPageType}
+        scrubPageType={reportedFacebookPageType}
       />
     );
   }
@@ -426,7 +426,7 @@ describe('DiagnosticsPanel', () => {
         collect={() => baseSnap}
         collectV2={collectV2}
         check={(typed) => checkOverrides(typed, ['post'])}
-        scrubPageType={reportedPageType}
+        scrubPageType={reportedFacebookPageType}
       />,
     );
 

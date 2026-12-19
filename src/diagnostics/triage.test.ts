@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { DiagnosticsReportV2, ElementForensicCard } from './schema';
 import { SITE_MANIFEST } from '../sites/manifest';
@@ -618,23 +619,45 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
     document.body.replaceChildren();
   });
 
-  it('runs scripts/diag-inspect.mjs across stdin, file, --help, --json, --fixture, and error exit codes', () => {
+  it('runs scripts/diag-inspect.mjs across stdin, file, --help, --json, --fixture, and error exit codes', async () => {
+    const cliPath = resolve(process.cwd(), 'scripts/diag-inspect.mjs');
+    const { runCli } = (await import(/* @vite-ignore */ pathToFileURL(cliPath).href)) as {
+      runCli: (
+        argv: string[],
+        io: {
+          stdinText?: string;
+          isTTY: boolean;
+          stdout: (t: string) => void;
+          stderr: (t: string) => void;
+        },
+      ) => Promise<number>;
+    };
+    const invoke = async (argv: string[], stdinText?: string) => {
+      let stdout = '';
+      let stderr = '';
+      const status = await runCli(argv, {
+        ...(stdinText === undefined ? {} : { stdinText }),
+        isTTY: stdinText === undefined,
+        stdout: (t) => {
+          stdout += t;
+        },
+        stderr: (t) => {
+          stderr += t;
+        },
+      });
+      return { status, stdout, stderr };
+    };
+
     const report = makeProblematicReport();
     const markdown = formatDiagnosticsMarkdownV2(report);
-    const cliPath = resolve(process.cwd(), 'scripts/diag-inspect.mjs');
 
-    // --help exits 0
-    const helpRes = spawnSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
-    expect(helpRes.status).toBe(0);
-    expect(helpRes.stdout).toContain('Usage: pnpm diag:inspect');
-
-    // stdin + --json + --fixture
-    const jsonRes = spawnSync(process.execPath, [cliPath, '--json', '--fixture'], {
+    // One real Node subprocess smoke test verifies Node native `.ts` import resolution end-to-end.
+    const smokeRes = spawnSync(process.execPath, [cliPath, '--json', '--fixture'], {
       input: markdown,
       encoding: 'utf8',
     });
-    expect(jsonRes.status, jsonRes.stderr).toBe(0);
-    const cliParsed = JSON.parse(jsonRes.stdout) as {
+    expect(smokeRes.status, smokeRes.stderr).toBe(0);
+    const cliParsed = JSON.parse(smokeRes.stdout) as {
       site: { id: string };
       anomalies: { code: string }[];
       fixture: string;
@@ -643,41 +666,36 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
     expect(cliParsed.anomalies.some((a) => a.code === 'element-leaked-ad')).toBe(true);
     expect(cliParsed.fixture).toContain("target.setAttribute('data-testid', 'ad-card')");
 
-    // File path mode (default human-readable stdout) + directory/oversized/missing file errors
+    // Fast in-process coverage for all remaining flags, file modes, and error exit codes.
+    const helpRes = await invoke(['--help']);
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).toContain('Usage: pnpm diag:inspect');
+
     const tmpDir = mkdtempSync(join(tmpdir(), 'fs-diag-cli-'));
     try {
       const reportFile = join(tmpDir, 'report.md');
       writeFileSync(reportFile, markdown, 'utf8');
-      const fileRes = spawnSync(process.execPath, [cliPath, reportFile], { encoding: 'utf8' });
+      const fileRes = await invoke([reportFile]);
       expect(fileRes.status, fileRes.stderr).toBe(0);
       expect(fileRes.stdout).toContain('Feed Sanity Triage Summary (fs-diag-v2)');
 
-      const dirRes = spawnSync(process.execPath, [cliPath, tmpDir], { encoding: 'utf8' });
+      const dirRes = await invoke([tmpDir]);
       expect(dirRes.status).toBe(1);
       expect(dirRes.stderr).toContain('directory');
 
       const hugeFile = join(tmpDir, 'huge.txt');
       writeFileSync(hugeFile, 'a'.repeat(MAX_DIAG_INPUT_CHARS + 16), 'utf8');
-      const hugeRes = spawnSync(process.execPath, [cliPath, hugeFile], { encoding: 'utf8' });
+      const hugeRes = await invoke([hugeFile]);
       expect(hugeRes.status).toBe(1);
       expect(hugeRes.stderr).toContain('maximum size');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
 
-    // Error exit codes: invalid stdin (1), missing file (1), too many positionals (2), unknown flag (1)
-    expect(
-      spawnSync(process.execPath, [cliPath], { input: 'not a report', encoding: 'utf8' }).status,
-    ).toBe(1);
-    expect(
-      spawnSync(process.execPath, [cliPath, 'does-not-exist.md'], { encoding: 'utf8' }).status,
-    ).toBe(1);
-    expect(
-      spawnSync(process.execPath, [cliPath, 'a.md', 'b.md'], { encoding: 'utf8' }).status,
-    ).toBe(2);
-    expect(
-      spawnSync(process.execPath, [cliPath, '--unknown-flag'], { encoding: 'utf8' }).status,
-    ).toBe(1);
+    expect((await invoke([], 'not a report')).status).toBe(1);
+    expect((await invoke(['does-not-exist.md'])).status).toBe(1);
+    expect((await invoke(['a.md', 'b.md'])).status).toBe(2);
+    expect((await invoke(['--unknown-flag'])).status).toBe(1);
   });
 
   it('keeps every GitHub Issue Form template site dropdown strictly synchronized with SITE_MANIFEST', () => {

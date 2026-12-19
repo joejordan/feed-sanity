@@ -12,18 +12,18 @@ import type { SiteThemeMapping } from '../core/theming';
 import type { RgbaColor } from '../core/theming/color';
 import type { DiagnosticsHub } from './hub';
 import type { ElementForensicCard, SanitizedNode } from './schema';
-import { isPlainObject } from '../core/bridge-protocol';
-import { closestAcrossShadows, isShadowRoot, parentAcrossShadows } from '../core/dom';
-import { readSafeDiagnosticAttr, sanitizeDiagnosticAttrToken, scrubCommonPii } from '../core/pii';
-import { parseCssColor, rgbaContrastRatio, rgbToOklch } from '../core/theming/color';
-import { resolveEffectiveBackground } from '../core/theming/healer';
 import {
   AD_SCHEMA_KEY_ALLOWLIST,
   MAX_TRACE_AD_KEYS,
   MAX_TRACE_COMPONENTS,
   MAX_TRACE_DEPTH,
   SAFE_COMPONENT_NAME,
-} from '../engines/react';
+} from '../core/ad-schema-trace';
+import { isPlainObject } from '../core/bridge-protocol';
+import { closestAcrossShadows, isShadowRoot, parentAcrossShadows } from '../core/dom';
+import { readSafeDiagnosticAttr, sanitizeDiagnosticAttrToken, scrubCommonPii } from '../core/pii';
+import { parseCssColor, rgbaContrastRatio, rgbToOklch } from '../core/theming/color';
+import { resolveEffectiveBackground } from '../core/theming/healer';
 import { DOM_AD_DISCLOSURE_KEYWORDS, toCompactRect } from './schema';
 
 const MAX_ANCESTORS = 12;

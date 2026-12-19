@@ -113,11 +113,15 @@ export interface ScopeLedgerOptions {
   readonly isShieldReason?: (reason: ScopeHideReason) => boolean;
 }
 
+interface HitToken {
+  count: number;
+}
+
 /** Shared controller-private `FilterHitTracker` token table with FIFO cap. */
 class HitTokenTable {
   readonly #hitTracker: FilterHitTracker;
   readonly #maxIds: number;
-  readonly #tokens = new Map<TallyKey, object>();
+  readonly #tokens = new Map<TallyKey, HitToken>();
 
   constructor(hitTracker: FilterHitTracker, maxIds: number) {
     this.#hitTracker = hitTracker;
@@ -135,8 +139,10 @@ class HitTokenTable {
     }
     if (matched.length > 0) {
       let token = this.#tokens.get(key);
-      if (!token) {
-        token = {};
+      if (token) {
+        token.count = matched.length;
+      } else {
+        token = { count: matched.length };
         this.#tokens.set(key, token);
       }
       this.#hitTracker.setItemMatches(token, matched);
@@ -146,6 +152,10 @@ class HitTokenTable {
     } else {
       this.forget(key);
     }
+  }
+
+  matchCount(el: HTMLElement, id?: string | null): number {
+    return (id ? this.#tokens.get(id)?.count : undefined) ?? this.#tokens.get(el)?.count ?? 0;
   }
 
   forget(key: TallyKey): void {
@@ -280,6 +290,11 @@ export class ScopeLedger implements ScopeLedgerView {
   unmount(el: HTMLElement): void {
     this.#deleteReason(el);
     this.#tokens.forget(el);
+  }
+
+  /** Returns the recorded matched custom-filter count for `el` (and optional stable `id`) in O(1). */
+  matchCount(el: HTMLElement, id?: string | null): number {
+    return this.#tokens.matchCount(el, id);
   }
 
   /**

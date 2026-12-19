@@ -4,6 +4,7 @@
 // Forensic Picker work across all 8 sites with zero per-site boilerplate.
 
 import type { DomEnvironment } from '../core/dom-env';
+import type { LocatorStats } from '../core/locator';
 import type { Options } from '../core/options';
 import type { FeatureData, SavedData } from '../core/saved';
 import type { SiteThemeMapping } from '../core/theming';
@@ -46,6 +47,13 @@ export type TrackedItemInspector = (element: Element) => TrackedItemVerdict | nu
 
 export type PageWorldElementProbe = (element: Element, signal?: AbortSignal) => Promise<unknown>;
 
+export type PinpointElementFn = (signal: AbortSignal) => Promise<ElementForensicCard | null>;
+
+export type PinpointElementFactory = (
+  getLocators: () => readonly LocatorStats[],
+  scrubMessage?: (message: string) => string,
+) => PinpointElementFn;
+
 export type BootDiagnosticsInfo = NonNullable<DiagnosticsReportV2['health']['boot']>;
 
 export interface DiagnosticsHub {
@@ -53,6 +61,11 @@ export interface DiagnosticsHub {
   getRuntimeContext: () => RuntimeDiagnosticsContext | undefined;
   setBootInfo: (boot: BootDiagnosticsInfo) => void;
   getBootInfo: () => BootDiagnosticsInfo | undefined;
+  setPinpointFactory: (factory: PinpointElementFactory) => void;
+  createPinpointElement: (
+    getLocators: () => readonly LocatorStats[],
+    scrubMessage?: (message: string) => string,
+  ) => PinpointElementFn | undefined;
   setV2Collector: (
     collector: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2,
   ) => void;
@@ -94,6 +107,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
   let elementProbe: PageWorldElementProbe | undefined;
   let runtimeContext: RuntimeDiagnosticsContext | undefined;
   let bootInfo: BootDiagnosticsInfo | undefined;
+  let pinpointFactory: PinpointElementFactory | undefined;
   let v2Collector: ((options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2) | undefined;
 
   return {
@@ -108,6 +122,12 @@ export function createDiagnosticsHub(): DiagnosticsHub {
     },
     getBootInfo() {
       return bootInfo;
+    },
+    setPinpointFactory(factory) {
+      pinpointFactory = factory;
+    },
+    createPinpointElement(getLocators, scrubMessage) {
+      return pinpointFactory?.(getLocators, scrubMessage);
     },
     setV2Collector(collector) {
       v2Collector = collector;
@@ -211,6 +231,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
       elementProbe = undefined;
       runtimeContext = undefined;
       bootInfo = undefined;
+      pinpointFactory = undefined;
       v2Collector = undefined;
     },
   };

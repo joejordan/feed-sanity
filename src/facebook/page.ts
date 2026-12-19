@@ -1,4 +1,5 @@
 import type { Address } from './post-id';
+import { scrubCommonPii } from '../core/pii';
 import { postAddress } from './post-id';
 
 /** What kind of Facebook page an address is. */
@@ -59,6 +60,18 @@ const FIXED_PAGE_TYPES: ReadonlySet<string> = new Set([
 export function mayBeName(type: string): boolean {
   return !FIXED_PAGE_TYPES.has(type);
 }
+
+/** Facebook page type as a diagnostics report gives it: `other` for a type that may be a name. */
+export const reportedFacebookPageType = (type: string): string =>
+  mayBeName(type) ? 'other' : type;
+
+/** Strips Facebook/Messenger URLs, `pfbid` tokens, and common PII from error/diagnostic strings. */
+export const scrubFacebookPii = (message: string): string =>
+  scrubCommonPii(
+    message
+      .replaceAll(/\S*\b(?:facebook|messenger)\.com\S*/gi, '<address>')
+      .replaceAll(/\bpfbid\w+/g, '<id>'),
+  );
 
 /** True when `type` is Facebook's Reels viewer (`/reel/` or `/reels/`). */
 export const isReelPageType = (type: string): boolean => type === 'reel' || type === 'reels';

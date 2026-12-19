@@ -91,6 +91,7 @@ interface StandaloneSiteSpec {
   readonly features: readonly FeatureWithOptions[];
   readonly locatorKey: string;
   readonly locatorNames: readonly string[];
+  readonly itemNoun?: string;
   readonly createFilterPanels: (data: SavedData) => OptionsPanel[];
   readonly extraDataStores?: (data: SavedData) => {
     readonly readHistory?: SavedValue<ReadHistory>;
@@ -121,6 +122,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
     features: youtubeFeatures,
     locatorKey: YOUTUBE_LOCATOR_OVERRIDES,
     locatorNames: locatorNamesFrom(youtubeSelectors),
+    itemNoun: 'Videos',
     createFilterPanels: (data) => [
       createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA, { shields: YOUTUBE_CONTENT_SHIELDS_CONFIG }),
     ],
@@ -147,6 +149,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
     features: gmailFeatures,
     locatorKey: GMAIL_LOCATOR_OVERRIDES,
     locatorNames: locatorNamesFrom(gmailSelectors),
+    itemNoun: 'Threads',
     createFilterPanels: (data) => [
       createFiltersPanel(data, GMAIL_FILTER_SCHEMA, { section: 'Inbox Filtering' }),
     ],
@@ -155,6 +158,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
     features: hackernewsFeatures,
     locatorKey: HACKERNEWS_LOCATOR_OVERRIDES,
     locatorNames: locatorNamesFrom(hackernewsSelectors),
+    itemNoun: 'Stories',
     createFilterPanels: (data) => [createFiltersPanel(data, HACKERNEWS_FILTER_SCHEMA)],
   },
   truthsocial: {
@@ -387,6 +391,7 @@ export function createStandaloneSiteSession({
       ...(loadLiveDiagnostics ? { loadLiveReport: loadLiveDiagnostics } : {}),
       overrides: locatorOverrides,
       locatorNames: () => spec.locatorNames,
+      ...(spec.itemNoun ? { itemNoun: spec.itemNoun } : {}),
     }),
   ];
 

@@ -5,12 +5,13 @@
 //   Get-Clipboard | pnpm diag:inspect --fixture
 
 import { createReadStream, statSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   buildTriagePayload,
   formatTriageSummary,
   MAX_DIAG_INPUT_CHARS,
-  parseDiagnosticsBundle,
+  parseDiagnosticsBundleWithError,
 } from '../src/diagnostics/triage.ts';
 
 function readBoundedStream(stream, maxBytes) {
@@ -48,74 +49,114 @@ function readBoundedStream(stream, maxBytes) {
   });
 }
 
-async function main() {
-  const { values, positionals } = parseArgs({
-    options: {
-      fixture: { type: 'boolean', default: false },
-      json: { type: 'boolean', default: false },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
-    allowPositionals: true,
-    strict: true,
-  });
+/**
+ * In-process CLI entry point (exported for fast unit testing alongside a
+ * single real Node subprocess smoke test).
+ */
+export async function runCli(
+  argv = process.argv.slice(2),
+  io = {
+    stdin: process.stdin,
+    isTTY: Boolean(process.stdin.isTTY),
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+  },
+) {
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({
+      args: argv,
+      options: {
+        fixture: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      allowPositionals: true,
+      strict: true,
+    }));
+  } catch (error) {
+    io.stderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
+  }
 
   if (values.help) {
-    console.log(
+    io.stdout(
       'Usage: pnpm diag:inspect [file.md|file.json] [--fixture] [--json]\n' +
-        'Reads from stdin when no file path is provided.',
+        'Reads from stdin when no file path is provided.\n' +
+        'Examples:\n' +
+        '  Get-Clipboard | pnpm diag:inspect --fixture\n' +
+        '  gh issue view 123 --json body -q .body | pnpm diag:inspect --fixture\n',
     );
-    return;
+    return 0;
   }
 
   if (positionals.length > 1) {
-    console.error('Expected at most one diagnostics file path.');
-    process.exitCode = 2;
-    return;
+    io.stderr('Expected at most one diagnostics file path.\n');
+    return 2;
   }
 
   const filePath = positionals[0];
-  if (!filePath && process.stdin.isTTY) {
-    console.error('Provide a diagnostics file path or pipe a report via stdin.');
-    process.exitCode = 2;
-    return;
+  if (!filePath && io.isTTY) {
+    io.stderr(
+      'Provide a diagnostics file path or pipe a report via stdin (e.g. Get-Clipboard | pnpm diag:inspect --fixture).\n',
+    );
+    return 2;
   }
 
   let raw;
-  if (filePath) {
-    const stat = statSync(filePath);
-    if (stat.isDirectory()) {
-      console.error(`Expected a file path, got directory: ${filePath}`);
-      process.exitCode = 1;
-      return;
+  try {
+    if (filePath) {
+      const stat = statSync(filePath);
+      if (stat.isDirectory()) {
+        io.stderr(`Expected a file path, got directory: ${filePath}\n`);
+        return 1;
+      }
+      if (stat.isFile() && stat.size > MAX_DIAG_INPUT_CHARS) {
+        io.stderr(`File exceeds maximum size (${MAX_DIAG_INPUT_CHARS} bytes).\n`);
+        return 1;
+      }
+      raw = await readBoundedStream(createReadStream(filePath), MAX_DIAG_INPUT_CHARS);
+    } else if (typeof io.stdinText === 'string') {
+      if (Buffer.byteLength(io.stdinText, 'utf8') > MAX_DIAG_INPUT_CHARS) {
+        io.stderr(`Input exceeds maximum size (${MAX_DIAG_INPUT_CHARS} bytes).\n`);
+        return 1;
+      }
+      raw = io.stdinText;
+    } else {
+      raw = await readBoundedStream(io.stdin, MAX_DIAG_INPUT_CHARS);
     }
-    if (stat.isFile() && stat.size > MAX_DIAG_INPUT_CHARS) {
-      console.error(`File exceeds maximum size (${MAX_DIAG_INPUT_CHARS} bytes).`);
-      process.exitCode = 1;
-      return;
-    }
-    raw = await readBoundedStream(createReadStream(filePath), MAX_DIAG_INPUT_CHARS);
-  } else {
-    raw = await readBoundedStream(process.stdin, MAX_DIAG_INPUT_CHARS);
+  } catch (error) {
+    io.stderr(`${error instanceof Error ? error.message : String(error)}\n`);
+    return 1;
   }
 
-  const report = parseDiagnosticsBundle(raw);
-  if (!report) {
-    console.error('Could not find a valid fs-diag-v2 JSON bundle in the input.');
-    process.exitCode = 1;
-    return;
+  const parsed = parseDiagnosticsBundleWithError(raw);
+  if (!parsed.ok) {
+    io.stderr(`${parsed.error}\n`);
+    return 1;
   }
+  const report = parsed.report;
 
   if (values.json) {
-    console.log(
-      JSON.stringify(buildTriagePayload(report, { includeFixture: values.fixture }), null, 2),
+    io.stdout(
+      `${JSON.stringify(buildTriagePayload(report, { includeFixture: values.fixture }), null, 2)}\n`,
     );
-    return;
+    return 0;
   }
 
-  process.stdout.write(formatTriageSummary(report, { includeFixture: values.fixture }));
+  io.stdout(formatTriageSummary(report, { includeFixture: values.fixture }));
+  return 0;
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCli().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    },
+  );
+}

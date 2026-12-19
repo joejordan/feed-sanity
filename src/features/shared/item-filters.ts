@@ -13,6 +13,7 @@ import type { TrackedItemInspector } from '../../diagnostics/hub';
 import type { AppliedFilterState, ApplyFilterOutcomeOptions } from './apply-filter-outcome';
 import type { ScopeHideReason, ScopeLedgerView } from './page-tally';
 import { getContentShieldTracker } from '../../core/content-signals';
+import { parentAcrossShadows } from '../../core/dom';
 import {
   CONTENT_SIGNAL_FIELD_NAMES,
   EMPTY_OUTCOME,
@@ -580,27 +581,28 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
     const ephemeralElements = new Set<HTMLElement>();
-    const lastVerdicts = new Map<
-      HTMLElement,
-      { readonly hideReason: string | null; readonly matchCount: number }
-    >();
     inspectActiveTracked = (el) => {
       let cur: Element | null = el;
       while (cur) {
         const item = tracked.get(cur as HTMLElement);
         if (item) {
-          const verdict = lastVerdicts.get(cur as HTMLElement);
+          const tallyId =
+            persistAcrossUnmount && item.id && !ephemeralElements.has(item.element)
+              ? item.id
+              : null;
+          const hideReason =
+            (tallyId ? ledger.reasons.get(tallyId) : undefined) ??
+            ledger.reasons.get(item.element) ??
+            null;
           return {
             scope: diagScopeId,
             flags: readSafeItemFlags(item),
-            hideReason: verdict?.hideReason ?? null,
-            matchedCustomRuleCount: verdict?.matchCount ?? 0,
+            hideReason,
+            matchedCustomRuleCount: ledger.matchCount(item.element, tallyId),
             hasHiddenAttr: cur.getAttribute(HIDDEN_ATTR),
           };
         }
-        cur =
-          cur.parentElement ??
-          (cur.getRootNode() instanceof ShadowRoot ? (cur.getRootNode() as ShadowRoot).host : null);
+        cur = parentAcrossShadows(cur);
       }
       return null;
     };
@@ -634,7 +636,6 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         applied.clear();
         checkedRemovers.clear();
         ephemeralElements.clear();
-        lastVerdicts.clear();
         tracked.clear();
         if (!scope.disposed) {
           flushNow();
@@ -675,7 +676,6 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           markChecked(item.element);
           ledger.setMatches(item.element, tallyId, EMPTY_MATCHES);
           ledger.setItem(item.element, tallyId, null);
-          lastVerdicts.delete(item.element);
           statsRecorder.recordSeen(item.element, item.id);
           return;
         }
@@ -745,14 +745,6 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (settled || !tallyId) {
           ledger.setItem(item.element, tallyId, ledgerReason);
         }
-        if (ledgerReason !== null || matchedFilters.length > 0) {
-          lastVerdicts.set(item.element, {
-            hideReason: ledgerReason,
-            matchCount: matchedFilters.length,
-          });
-        } else {
-          lastVerdicts.delete(item.element);
-        }
         if (hidden) {
           const category = classifyHidden
             ? classifyHidden(item, {
@@ -787,7 +779,6 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       const forgetOne = (item: Item): void => {
         tracked.delete(item.element);
         ephemeralElements.delete(item.element);
-        lastVerdicts.delete(item.element);
         ledger.unmount(item.element);
         clearApplied(item.element);
         const unmark = checkedRemovers.get(item.element);

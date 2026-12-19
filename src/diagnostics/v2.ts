@@ -28,7 +28,7 @@ import {
   readThemeDocument,
   THEME_DATA_KEY,
 } from '../core/theming';
-import { scrub as defaultScrub, neverFound } from './report';
+import { neverFound, summarizeHealthAlerts } from './report';
 import { DIAG_SCHEMA_VERSION, formatSanitizedNodeLabel } from './schema';
 
 const EMPTY_DOM_ENV: DomEnvDiagnosticsSnapshot = {
@@ -302,12 +302,12 @@ export function collectDiagnosticsV2({
   detailedDocks = true,
   envInfo,
   inspectedElement,
-  scrubMessage = defaultScrub,
+  scrubMessage = scrubCommonPii,
   scrubPageType = (type) => type,
 }: CollectDiagnosticsV2Args): DiagnosticsReportV2 {
   const safeScrub =
-    scrubMessage === defaultScrub
-      ? defaultScrub
+    scrubMessage === scrubCommonPii
+      ? scrubCommonPii
       : (text: string): string => scrubCommonPii(scrubMessage(text));
   const now = base.at || Date.now();
   const view = doc?.defaultView ?? globalThis;
@@ -406,7 +406,7 @@ export function collectDiagnosticsV2({
     offsetSec: -Math.max(0, Math.round((now - ev.at) / 1000)),
     kind: ev.kind,
     scope: ev.scope,
-    message: safeScrub(ev.message),
+    message: scrubMessage === scrubCommonPii ? ev.message : safeScrub(ev.message),
   }));
 
   const extraSections = base.extraSections?.map((section) => ({
@@ -539,29 +539,15 @@ function trimReportForBudget(report: DiagnosticsReportV2, level: 1 | 2): Diagnos
  * summary bullets at top + collapsible compact versioned JSON block underneath.
  */
 export function formatDiagnosticsMarkdownV2(report: DiagnosticsReportV2): string {
-  const alerts: string[] = [];
-  const failedFeatures = report.health.features.filter((f) => f.state === 'failed');
-  if (failedFeatures.length > 0) {
-    alerts.push(`failed features: ${failedFeatures.map((f) => f.id).join(', ')}`);
-  }
-  if (report.health.bridge.state === 'unavailable') {
-    alerts.push(`bridge unavailable (${report.health.bridge.problem ?? 'no answer'})`);
-  }
-  for (const scope of report.filters) {
-    if (scope.guardTripped) {
-      alerts.push(`guardTripped=true on \`${scope.scope}\``);
-    }
-  }
-  if (report.env.conflictingExtensions.length > 0) {
-    alerts.push(`conflicting extensions: ${report.env.conflictingExtensions.join(', ')}`);
-  }
-  const neverFoundLocators = report.locators.filter((l) => l.neverFound);
-  if (neverFoundLocators.length > 0) {
-    alerts.push(`locators never found: ${neverFoundLocators.map((l) => l.name).join(', ')}`);
-  }
-  if (report.site.permissionState === 'missing') {
-    alerts.push('optional host permission missing');
-  }
+  const alertSummary = summarizeHealthAlerts({
+    features: report.health.features,
+    bridge: report.health.bridge,
+    locators: report.locators,
+    filters: report.filters,
+    permissionState: report.site.permissionState,
+    conflictingExtensions: report.env.conflictingExtensions,
+  });
+  const alerts = [...alertSummary.critical, ...alertSummary.warnings];
 
   const lines: string[] = [
     `### ${NAME} Diagnostics (\`fs-diag-v${report.schemaVersion}\`)`,

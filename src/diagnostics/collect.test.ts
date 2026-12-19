@@ -4,16 +4,17 @@ import { FeatureRunner } from '../core/app';
 import { Options } from '../core/options';
 import { SavedData } from '../core/saved';
 import { createPage, defineFeature } from '../facebook/feature';
+import { pageContext } from '../facebook/page';
 import { POST_ARTICLE } from '../facebook/selectors';
 import { installReaders } from '../facebook/testing';
 import { extensionStore } from '../platform/extension-store';
-import { collectDiagnostics, createSiteDiagnosticsCollector } from './collect';
+import { createSiteDiagnosticsCollector } from './collect';
 
-describe('collectDiagnostics', () => {
+describe('createSiteDiagnosticsCollector', () => {
   beforeEach(() => {
     fakeBrowser.reset();
     history.replaceState({}, '', '/marketplace/');
-    document.body.innerHTML = '';
+    document.body.replaceChildren();
   });
 
   afterEach(() => {
@@ -38,15 +39,18 @@ describe('collectDiagnostics', () => {
     );
     await runner.start();
 
-    const diagnostics = collectDiagnostics({
-      version: '1.2.3',
+    const diagnostics = createSiteDiagnosticsCollector({
+      site: 'facebook',
       build: 'userscript',
-      page: page.stats,
+      pageType: () => pageContext().type,
       runner,
-    });
+      items: page.stats.posts,
+      locators: page.stats.locators,
+      bridge: page.stats.bridge,
+    })();
 
     expect(diagnostics).toMatchObject({
-      version: '1.2.3',
+      site: 'facebook',
       build: 'userscript',
       pageType: 'marketplace',
       badge: { count: 4, failed: false },

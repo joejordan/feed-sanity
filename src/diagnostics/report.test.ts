@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reportedPageType } from './collect';
+import { reportedFacebookPageType, scrubFacebookPii } from '../facebook/page';
 import { ago, diagnosticsReport, neverFound, scrub } from './report';
 import { diagnostics, locator, NOW, strategy } from './testing';
 
@@ -137,8 +137,8 @@ describe('diagnosticsReport', () => {
           },
         ],
       }),
-      scrub,
-      reportedPageType,
+      scrubFacebookPii,
+      reportedFacebookPageType,
     );
 
     expect(report).toContain('Page type: other');
@@ -173,11 +173,11 @@ describe('diagnosticsReport', () => {
   });
 });
 
-describe('reportedPageType', () => {
+describe('reportedFacebookPageType', () => {
   it('keeps the page types that cannot be a name', () => {
-    expect(reportedPageType('groups')).toBe('groups');
-    expect(reportedPageType('marketplace')).toBe('marketplace');
-    expect(reportedPageType('zuck')).toBe('other');
+    expect(reportedFacebookPageType('groups')).toBe('groups');
+    expect(reportedFacebookPageType('marketplace')).toBe('marketplace');
+    expect(reportedFacebookPageType('zuck')).toBe('other');
   });
 });
 
@@ -185,9 +185,9 @@ describe('scrub', () => {
   it('takes out web addresses and long numbers and leaves the rest', () => {
     expect(scrub("'div:not(' is not a valid selector")).toBe("'div:not(' is not a valid selector");
     expect(scrub('see blob:https://x.test/abc and 1234567')).toBe('see <address> and <number>');
-    expect(scrub('no post at www.facebook.com/jane.doe')).toBe('no post at <address>');
-    expect(scrub('no ID for pfbid02AbCdE9xYz')).toBe('no ID for <id>');
-    expect(scrub('no ID for pfbid023456789xYz')).toBe('no ID for <id>');
+    expect(scrubFacebookPii('no post at www.facebook.com/jane.doe')).toBe('no post at <address>');
+    expect(scrubFacebookPii('no ID for pfbid02AbCdE9xYz')).toBe('no ID for <id>');
+    expect(scrubFacebookPii('no ID for pfbid023456789xYz')).toBe('no ID for <id>');
   });
 });
 

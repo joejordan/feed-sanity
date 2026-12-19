@@ -12,6 +12,7 @@ import { scrubCommonPii } from '../core/pii';
 import { SavedData } from '../core/saved';
 import { inMemoryStore } from '../core/testing';
 import { parseNetworkTapDiagnostics } from '../engines/network-tap';
+import { scrubFacebookPii } from '../facebook/page';
 import {
   diagnosticsEnvListener,
   getDiagnosticsEnvMessage,
@@ -238,8 +239,8 @@ describe('fs-diag-v2 privacy, collection, formatting, and IPC', () => {
       const md = formatDiagnosticsMarkdownV2(report);
       const json = formatDiagnosticsJsonV2(report);
       expect(md).toContain('fs-diag-v2');
-      expect(md).toContain('guardTripped=true on `posts`');
-      expect(md).toContain('conflicting extensions: dark-reader');
+      expect(md).toContain('Runaway filter guard auto-paused: posts');
+      expect(md).toContain('Conflicting styling extension detected: dark-reader');
       for (const output of [md, json]) {
         expect(output).not.toContain('secret-word');
         expect(output).not.toContain('private.host');
@@ -365,6 +366,7 @@ describe('fs-diag-v2 privacy, collection, formatting, and IPC', () => {
         siteEnabled: true,
         data,
         hub,
+        scrubMessage: scrubFacebookPii,
         theme: {
           apply: () => undefined,
           preview: () => undefined,

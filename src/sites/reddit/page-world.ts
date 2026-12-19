@@ -4,19 +4,18 @@
 // promoted/recommended post IDs before first paint, and serves the
 // `reddit-post-meta` reader over `PageBridge`.
 
+import type { PageWorldElementTrace } from '../../core/ad-schema-trace';
 import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page-world';
-import type { PageWorldElementTrace } from '../../engines/react';
 import type { ShadowHookHost } from '../../engines/shadow';
-import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
-import { servePageWorld } from '../../core/page-world';
-import { watchHydrationScripts } from '../../engines/hydration';
-import { walkJsonObject } from '../../engines/json-walk';
 import {
   AD_SCHEMA_KEY_ALLOWLIST,
   collectAdSchemaKeys,
   inspectCustomElementStructure,
-  isObject,
-} from '../../engines/react';
+} from '../../core/ad-schema-trace';
+import { INSPECT_ELEMENT_READER, isPlainObject as isObject } from '../../core/bridge-protocol';
+import { servePageWorld } from '../../core/page-world';
+import { watchHydrationScripts } from '../../engines/hydration';
+import { walkJsonObject } from '../../engines/json-walk';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
 
 export interface RedditPostMeta {

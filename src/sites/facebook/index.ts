@@ -1,13 +1,12 @@
 import type { SiteAdapter } from '../../core/site';
 import type { FacebookPage } from '../../facebook/feature';
-import { version } from '../../../package.json';
 import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
-import { collectDiagnostics, reportedPageType } from '../../diagnostics/collect';
+import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
-import { scrub } from '../../diagnostics/report';
 import { createDisplayModeSync } from '../../facebook/display-mode';
 import { createPage, LOCATOR_OVERRIDES } from '../../facebook/feature';
+import { pageContext, reportedFacebookPageType, scrubFacebookPii } from '../../facebook/page';
 import { savedReadHistory } from '../../facebook/read-history';
 import facebookTheme from '../../facebook/theme.css?inline';
 import { isFacebookHost } from '../../facebook/urls';
@@ -27,7 +26,7 @@ export const facebookSite: SiteAdapter<FacebookPage, ReturnType<typeof createPag
   themeCss: facebookTheme,
   themeMapping: facebookThemeMapping,
   accountId: currentUserId,
-  scrubPii: scrub,
+  scrubPii: scrubFacebookPii,
   createPage,
   features,
   createHostModeSync: (page) => createDisplayModeSync(page.bridge),
@@ -47,12 +46,20 @@ export const facebookSite: SiteAdapter<FacebookPage, ReturnType<typeof createPag
         readHistory: savedReadHistory(data),
       }),
       diagnosticsPanel({
-        collect: () => collectDiagnostics({ version, build: platform.build, page: stats, runner }),
+        collect: createSiteDiagnosticsCollector({
+          site: 'facebook',
+          build: platform.build,
+          pageType: () => pageContext().type,
+          runner,
+          items: stats.posts,
+          locators: stats.locators,
+          bridge: stats.bridge,
+        }),
         data,
         overrides,
         locatorNames: () => stats.locators.names(),
-        scrubMessage: scrub,
-        scrubPageType: reportedPageType,
+        scrubMessage: scrubFacebookPii,
+        scrubPageType: reportedFacebookPageType,
       }),
     ];
   },
