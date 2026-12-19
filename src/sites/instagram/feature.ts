@@ -26,7 +26,8 @@ import {
 } from '../../core/locator';
 import { createLogger } from '../../core/log';
 import { readSiteEnabledHint } from '../../core/site-hint';
-import { parseNetworkTapDiagnostics } from '../../engines/network-tap';
+import { getDiagnosticsHub } from '../../diagnostics/hub';
+import { createZeroMatchTapSnapshot, parseNetworkTapDiagnostics } from '../../engines/network-tap';
 import { isObject } from '../../engines/react';
 import { InstagramFeed } from './feed';
 import * as selectors from './selectors';
@@ -116,6 +117,22 @@ export function createInstagramPage(
 
   feed = new InstagramFeed(env, locate, runtime.bridge, runtime.subscribeStats);
   const videos = new InstagramVideos(env, locate);
+
+  const hub = getDiagnosticsHub(data);
+  if (hub) {
+    env.scope.add(
+      hub.registerNetworkTap(() => {
+        const tap = runtime.stats().tap;
+        if (tap) {
+          return tap;
+        }
+        if (runtime.bridge.status().state !== 'connected') {
+          return null;
+        }
+        return createZeroMatchTapSnapshot('ig-feed-metadata', 'observe');
+      }),
+    );
+  }
 
   const readVideoSources = async (
     element: HTMLVideoElement,

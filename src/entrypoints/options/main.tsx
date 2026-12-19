@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import type { SiteStatus } from '../../core/site-settings';
 import type { Store } from '../../core/storage';
+import type { DiagnosticsReportV2 } from '../../diagnostics/schema';
 import type { PopInTarget } from '../../platform/pop-in';
 import type { WindowedTab } from '../../platform/settings-window';
 import type { SiteId } from '../../sites/manifest';
@@ -303,6 +304,8 @@ function StandaloneOptionsApp() {
   const currentSectionRef = useRef<string | undefined>(initial.section);
   const selectedSiteIdRef = useRef<SiteId>(selectedSiteId);
   selectedSiteIdRef.current = selectedSiteId;
+  const popInTabRef = useRef<WindowedTab | undefined>(undefined);
+  const recheckPopInTabRef = useRef<() => void>(() => undefined);
 
   // Dispose the currently committed session when the standalone page unmounts.
   useEffect(() => {
@@ -378,7 +381,8 @@ function StandaloneOptionsApp() {
         : resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
     const storagePrefix = siteStoragePrefix(selectedSiteId, accountId);
 
-    const liveTabId = selectedSiteId === initial.siteId ? initial.tabId : undefined;
+    const preferredTabId = selectedSiteId === initial.siteId ? initial.tabId : undefined;
+    let resolvedLiveTabId: number | undefined = preferredTabId;
     const nextSession = createStandaloneSiteSession({
       siteId: selectedSiteId,
       storagePrefix,
@@ -391,20 +395,53 @@ function StandaloneOptionsApp() {
       ...(extensionPlatform.getDiagnosticsEnv
         ? { loadDiagnosticsEnv: extensionPlatform.getDiagnosticsEnv }
         : {}),
-      ...(liveTabId !== undefined && browser.tabs?.sendMessage
+      ...(browser.tabs?.sendMessage
         ? {
-            loadLiveDiagnostics: async (includeAudit: boolean) => {
-              try {
-                const reply: unknown = await browser.tabs.sendMessage(
-                  liveTabId,
-                  getTabDiagnosticsMessage(includeAudit),
-                );
-                return isDiagnosticsReportV2(reply) && reply.site.id === selectedSiteId
-                  ? reply
-                  : null;
-              } catch {
+            loadLiveDiagnostics: async (opts) => {
+              const tryTab = async (tabId: number): Promise<DiagnosticsReportV2 | null> => {
+                try {
+                  const reply: unknown = await browser.tabs.sendMessage(
+                    tabId,
+                    getTabDiagnosticsMessage(opts),
+                  );
+                  return isDiagnosticsReportV2(reply) && reply.site.id === selectedSiteId
+                    ? reply
+                    : null;
+                } catch {
+                  return null;
+                }
+              };
+              const cachedTabId =
+                resolvedLiveTabId ??
+                (activeSessionRef.current?.storagePrefix === storagePrefix
+                  ? popInTabRef.current?.id
+                  : undefined);
+              if (cachedTabId !== undefined) {
+                const direct = await tryTab(cachedTabId);
+                if (direct) {
+                  resolvedLiveTabId = cachedTabId;
+                  return direct;
+                }
+                resolvedLiveTabId = undefined;
+                recheckPopInTabRef.current();
+              }
+              if (!opts?.detailedDocks) {
                 return null;
               }
+              try {
+                const discovered = await findPopInTab(
+                  browser.tabs,
+                  { siteId: selectedSiteId, storagePrefix },
+                  preferredTabId,
+                );
+                if (discovered?.id !== undefined) {
+                  resolvedLiveTabId = discovered.id;
+                  return await tryTab(discovered.id);
+                }
+              } catch {
+                // Tabs API unavailable or permission absent.
+              }
+              return null;
             },
           }
         : {}),
@@ -590,6 +627,8 @@ function StandaloneOptionsApp() {
   }, [sites, experimentalUnlocked, selectedSiteId, handleSelectSite]);
 
   const [popInTab, recheckPopInTab] = usePopInTab(session ?? undefined, initial.tabId);
+  popInTabRef.current = popInTab;
+  recheckPopInTabRef.current = recheckPopInTab;
   // A tab that stopped matching gets replaced by another one, or the button goes away.
   const handlePopIn =
     popInTab && session

@@ -49,7 +49,7 @@ test('Diagnostics v2 Pinpoint element suspends modal inertness, supports Cancel,
   const previewText = await preview.inputValue();
 
   expect(previewText).toContain('### Feed Sanity Diagnostics (`fs-diag-v2`)');
-  expect(previewText).toContain('"schemaVersion": 2');
+  expect(previewText).toContain('"schemaVersion":2');
   expect(previewText).toContain('"inspectedElement"');
   expect(previewText).toContain('"pickedAtViewport"');
   expect(previewText).toContain('"trackedItemVerdict"');

@@ -248,16 +248,33 @@ export function mountScopeFilterInstrument(
   };
 
   let lastPlacement: DockPlacement | null = null;
+  let firstAppliedPlacement: { readonly right: number; readonly bottom: number } | undefined;
+  let repositionCount = 0;
+
+  const readAppliedPlacement = (): { readonly right: number; readonly bottom: number } | null => {
+    const right = Number.parseFloat(dock.style.right);
+    const bottom = Number.parseFloat(dock.style.bottom);
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) {
+      return null;
+    }
+    return { right: Math.round(right), bottom: Math.round(bottom) };
+  };
 
   const applyDockPlacement = (placement: DockPlacement): DockPlacement => {
     lastPlacement = placement;
     const nextRight = `${placement.right}px`;
     const nextBottom = `${placement.bottom}px`;
+    const changed = dock.style.right !== nextRight || dock.style.bottom !== nextBottom;
     if (dock.style.right !== nextRight) {
       dock.style.right = nextRight;
     }
     if (dock.style.bottom !== nextBottom) {
       dock.style.bottom = nextBottom;
+    }
+    if (!firstAppliedPlacement) {
+      firstAppliedPlacement = { right: placement.right, bottom: placement.bottom };
+    } else if (changed) {
+      repositionCount++;
     }
     syncObservedObstacles(placement.obstacles);
     return placement;
@@ -1040,25 +1057,34 @@ export function mountScopeFilterInstrument(
     dock,
     update,
     diagnostics: (detailed = false) => {
-      const visible = !disposed && dock.isConnected && !dock.hidden;
-      if (!detailed && lastPlacement) {
+      const mounted = !disposed && dock.isConnected;
+      const visible = mounted && !dock.hidden;
+      const meta = {
+        tagPrefix,
+        visible,
+        mounted,
+        ...(firstAppliedPlacement ? { initialPlacement: firstAppliedPlacement } : {}),
+        appliedPlacement: readAppliedPlacement(),
+        repositionCount,
+      };
+      if (!detailed) {
         return {
-          tagPrefix,
-          visible,
-          placement: {
-            right: lastPlacement.right,
-            bottom: lastPlacement.bottom,
-            dockHeight: Math.round(lastPlacement.dockHeight),
-          },
-          resolveSteps: lastPlacement.resolveSteps,
-          hitMaxSteps: lastPlacement.hitMaxSteps,
+          ...meta,
+          placement: lastPlacement
+            ? {
+                right: lastPlacement.right,
+                bottom: lastPlacement.bottom,
+                dockHeight: Math.round(lastPlacement.dockHeight),
+              }
+            : { right: 0, bottom: 0, dockHeight: 0 },
+          resolveSteps: lastPlacement?.resolveSteps ?? 0,
+          hitMaxSteps: lastPlacement?.hitMaxSteps ?? false,
           matchedObstacles: [],
           cornerStackHits: [],
         };
       }
       return {
-        tagPrefix,
-        visible,
+        ...meta,
         ...diagnoseDockPlacement(doc, dock.hidden ? null : dock, obstacleCtx),
       };
     },

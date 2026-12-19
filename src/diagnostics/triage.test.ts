@@ -348,6 +348,170 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
     expect(summary).toContain('errred');
   });
 
+  it('catches Wave A blind-spot anomalies (silent network tap drift, DOM-only ads, dock overlap/stale, degraded locators, nested surfaces, late boot)', () => {
+    const { pageWorldTrace: _ignoredTrace, ...domOnlyEl } = makeProblematicElement();
+    const blindSpotReport = diagnosticsV2({
+      site: {
+        id: 'truthsocial',
+        displayName: 'Truth Social',
+        enabled: true,
+        attached: true,
+        pageType: 'home',
+      },
+      config: {
+        modifiedOptions: {},
+        customFilters: {
+          total: 2,
+          runnable: 1,
+          invalid: 1,
+          conditionKinds: ['keyword'],
+          actionKinds: ['hide'],
+          usesContentSignals: true,
+        },
+      },
+      health: {
+        badge: { count: 0, failed: false },
+        features: [],
+        bridge: {
+          state: 'not-used',
+          problem: null,
+          readers: [],
+          toggles: [],
+          actions: [],
+          mounts: [],
+          failures: { timeout: 0, detached: 0, failed: 0 },
+        },
+        domEnv: {
+          pierceShadow: false,
+          includeIframes: false,
+          shadowRootCount: 0,
+          iframeCount: 0,
+          directShadowHookActive: false,
+          mutationsPerSec10s: 2,
+          topMutatedTag: null,
+        },
+        mountedStyles: [],
+        htmlFlags: [],
+        boot: {
+          initialReadyState: 'complete',
+          featuresStartedMs: 420,
+          earlyThemeCacheHit: false,
+        },
+      },
+      filters: [
+        {
+          scope: 'feed',
+          active: true,
+          paused: false,
+          guardTripped: false,
+          itemStats: {
+            started: true,
+            tracked: 20,
+            withId: 16,
+            withoutId: 1,
+            identifying: 0,
+            unrecognised: 4,
+          },
+          ledger: { total: 1, items: 1, aux: 0, shields: 0, buckets: { ad: 1 } },
+        },
+      ],
+      networkTap: {
+        active: true,
+        totalMatched: 0,
+        totalTransformed: 0,
+        totalObserved: 0,
+        totalErrors: 0,
+        rules: [
+          {
+            id: 'ig-feed-metadata',
+            kind: 'observe',
+            matched: 4,
+            transformed: 0,
+            observed: 0,
+            errors: 0,
+          },
+        ],
+      },
+      docks: [
+        {
+          tagPrefix: 'fb-feed',
+          visible: true,
+          mounted: true,
+          placement: { right: 20, bottom: 96, dockHeight: 36 },
+          appliedPlacement: { right: 20, bottom: 20 },
+          resolveSteps: 2,
+          hitMaxSteps: false,
+          matchedObstacles: [],
+          cornerStackHits: [
+            {
+              desc: 'div[role="complementary"]',
+              rect: { x: 1000, y: 700, w: 320, h: 420 },
+              verdict: 'rejected:non-interactive',
+              position: 'fixed',
+              zIndex: '10',
+              overflowY: 'auto',
+            },
+          ],
+        },
+      ],
+      locators: [
+        {
+          name: 'feed-post',
+          mode: 'any',
+          optional: false,
+          overridden: true,
+          neverFound: false,
+          lookups: 25,
+          found: 15,
+          strategies: [
+            {
+              selector: '.old-primary',
+              seen: '2026-01',
+              state: 'ready',
+              lookups: 25,
+              found: 0,
+              errors: 0,
+              lastFoundAgoSec: null,
+            },
+            {
+              selector: '.fallback',
+              seen: '2026-01',
+              state: 'invalid',
+              lookups: 15,
+              found: 15,
+              errors: 1,
+              lastFoundAgoSec: 1,
+            },
+          ],
+        },
+      ],
+      inspectedElement: {
+        ...domOnlyEl,
+        matchedSurfaceSlots: ['leafCards'],
+        ancestorSurfaceSlots: ['leafCards'],
+        target: { tag: 'div', adAttrNames: ['data-ad-slot'] },
+      },
+    });
+
+    const codes = analyzeDiagnosticsBundle(blindSpotReport).map((a) => a.code);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        'late-content-script-boot',
+        'invalid-custom-filters',
+        'unrecognised-feed-slots',
+        'network-tap-zero-matches',
+        'network-tap-zero-effect',
+        'locator-fallback-degraded',
+        'locator-strategy-invalid',
+        'locator-overridden',
+        'dock-stale-placement',
+        'dock-corner-overlap',
+        'nested-surface-slot-collision',
+        'element-leaked-dom-ad',
+      ]),
+    );
+  });
+
   it('scaffolds valid Vitest/Happy DOM fixtures and neutralizes hostile tags, event handlers, keywords, and bare CRs', () => {
     const hostileCard = {
       ...makeProblematicElement(),

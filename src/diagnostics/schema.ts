@@ -6,6 +6,19 @@ import type { DiagnosticEventKind } from '../core/log';
 
 export const DIAG_SCHEMA_VERSION = 2 as const;
 
+/** Fixed static allowlist of generic ad-disclosure labels shared by Element Forensics and Triage. */
+export const DOM_AD_DISCLOSURE_KEYWORDS: ReadonlySet<string> = new Set([
+  'ad',
+  'ads',
+  'advertisement',
+  'sponsored',
+  'sponsored-content',
+  'promoted',
+  'paid partnership',
+  'boosted',
+  'why this ad',
+]);
+
 export interface CompactRect {
   readonly x: number;
   readonly y: number;
@@ -159,11 +172,15 @@ export type DockObstacleVerdict =
 export interface DockDiagnosticsSnapshot {
   readonly tagPrefix: string;
   readonly visible: boolean;
+  readonly mounted?: boolean;
   readonly placement: {
     readonly right: number;
     readonly bottom: number;
     readonly dockHeight: number;
   };
+  readonly initialPlacement?: { readonly right: number; readonly bottom: number };
+  readonly appliedPlacement?: { readonly right: number; readonly bottom: number } | null;
+  readonly repositionCount?: number;
   readonly resolveSteps: number;
   readonly hitMaxSteps: boolean;
   readonly matchedObstacles: readonly { readonly desc: string; readonly rect: CompactRect }[];
@@ -181,11 +198,14 @@ export interface NetworkTapDiagnosticsSnapshot {
   readonly active: boolean;
   readonly totalMatched: number;
   readonly totalTransformed: number;
+  readonly totalObserved?: number;
   readonly totalErrors: number;
   readonly rules: readonly {
     readonly id: string;
+    readonly kind?: 'transform' | 'observe';
     readonly matched: number;
     readonly transformed: number;
+    readonly observed?: number;
     readonly errors: number;
   }[];
   readonly lastError?: {
@@ -198,6 +218,7 @@ export interface NetworkTapDiagnosticsSnapshot {
 export interface SanitizedNode {
   readonly tag: string;
   readonly shadowBoundary?: 'open' | 'iframe';
+  readonly parentIdx?: number;
   readonly role?: string;
   readonly testId?: string;
   readonly pagelet?: string;
@@ -206,6 +227,8 @@ export interface SanitizedNode {
   readonly fsAttrs?: Readonly<Record<string, string>>;
   readonly ariaStates?: Readonly<Record<string, string>>;
   readonly safeAriaLabel?: string;
+  readonly safeTitle?: string;
+  readonly adAttrNames?: readonly string[];
   readonly inlineCssVarNames?: readonly string[];
   readonly safeClasses?: readonly string[];
   readonly textSummary?: string;
@@ -231,6 +254,8 @@ export interface ElementForensicCard {
     readonly pointerEvents: string;
     readonly color: string;
     readonly backgroundColor: string;
+    readonly borderColor?: string;
+    readonly backgroundImage?: string;
     readonly parentBackgroundColor: string | null;
     readonly bgDeltaL: number | null;
     readonly textContrastRatio: number | null;
@@ -240,6 +265,8 @@ export interface ElementForensicCard {
   readonly winningRules: readonly {
     readonly property:
       | 'background-color'
+      | 'background-image'
+      | 'border-color'
       | 'color'
       | 'box-shadow'
       | 'backdrop-filter'
@@ -252,6 +279,8 @@ export interface ElementForensicCard {
     readonly important: boolean;
   }[];
   readonly matchingLocators: readonly string[];
+  readonly matchedSurfaceSlots?: readonly string[];
+  readonly ancestorSurfaceSlots?: readonly string[];
   readonly trackedItemVerdict?: {
     readonly scope: string;
     readonly flags: Readonly<Record<string, boolean>>;
@@ -332,6 +361,11 @@ export interface DiagnosticsReportV2 {
     readonly domEnv: DomEnvDiagnosticsSnapshot;
     readonly mountedStyles: readonly string[];
     readonly htmlFlags: readonly string[];
+    readonly boot?: {
+      readonly initialReadyState: DocumentReadyState;
+      readonly featuresStartedMs: number | null;
+      readonly earlyThemeCacheHit: boolean;
+    };
   };
   readonly filters: readonly FilterScopeDiagnostics[];
   readonly theming?: ThemingDiagnosticsSnapshot;

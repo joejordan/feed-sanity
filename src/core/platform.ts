@@ -1,4 +1,5 @@
 import type { DiagnosticsEnvInfo, DiagnosticsReportV2 } from '../diagnostics/schema';
+import type { GetTabDiagnosticsOptions } from '../platform/diagnostics-ipc';
 import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
 import type { Store } from './storage';
@@ -73,7 +74,7 @@ export interface Platform {
    * standalone Settings so Diagnostics can pull live `fs-diag-v2` snapshots.
    */
   onDiagnosticsRequest?: (
-    handler: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>,
+    handler: (options: GetTabDiagnosticsOptions) => Promise<DiagnosticsReportV2 | null>,
   ) => (() => void) | void;
   /** Optional background probe returning site host-permission & script-registration status. */
   getDiagnosticsEnv?: (siteId: string) => Promise<DiagnosticsEnvInfo>;

@@ -5,11 +5,18 @@
 // `reddit-post-meta` reader over `PageBridge`.
 
 import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page-world';
+import type { PageWorldElementTrace } from '../../engines/react';
 import type { ShadowHookHost } from '../../engines/shadow';
+import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
 import { watchHydrationScripts } from '../../engines/hydration';
 import { walkJsonObject } from '../../engines/json-walk';
-import { isObject } from '../../engines/react';
+import {
+  AD_SCHEMA_KEY_ALLOWLIST,
+  collectAdSchemaKeys,
+  inspectCustomElementStructure,
+  isObject,
+} from '../../engines/react';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
 
 export interface RedditPostMeta {
@@ -104,6 +111,32 @@ function readPostMetaFromElement(
   return { id, isAd, isSuggested };
 }
 
+function inspectRedditElementStructure(
+  element: Element,
+  ads: ReadonlySet<string>,
+  suggested: ReadonlySet<string>,
+): PageWorldElementTrace | null {
+  return inspectCustomElementStructure(element, (cur, adKeys, walkState) => {
+    if (!cur.localName.includes('-')) {
+      return;
+    }
+    const meta = readPostMetaFromElement(cur, ads, suggested);
+    if (meta.isAd) {
+      adKeys.add('isPromoted');
+    }
+    const host = cur as unknown as Record<string, unknown>;
+    for (const key of Object.keys(host)) {
+      if (AD_SCHEMA_KEY_ALLOWLIST.has(key)) {
+        adKeys.add(key);
+      }
+      const val = host[key];
+      if (isObject(val) && !('nodeType' in val)) {
+        collectAdSchemaKeys(val, adKeys, 1, walkState);
+      }
+    }
+  });
+}
+
 export interface RedditPageWorldHandle {
   readonly emitter: PageWorldEmitter;
   readonly dispose: () => void;
@@ -172,6 +205,8 @@ export function startRedditPageWorld(
 
   const readers: PageReaders = {
     'reddit-post-meta': (element) => readPostMetaFromElement(element, indexedAds, indexedSuggested),
+    [INSPECT_ELEMENT_READER]: (element) =>
+      inspectRedditElementStructure(element, indexedAds, indexedSuggested),
   };
   const toggles: PageToggles = {
     'reddit-active': setActive,

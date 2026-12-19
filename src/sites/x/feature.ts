@@ -26,7 +26,8 @@ import {
 import { createLogger } from '../../core/log';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { readSiteEnabledHint } from '../../core/site-hint';
-import { parseNetworkTapDiagnostics } from '../../engines/network-tap';
+import { getDiagnosticsHub } from '../../diagnostics/hub';
+import { createZeroMatchTapSnapshot, parseNetworkTapDiagnostics } from '../../engines/network-tap';
 import { isObject } from '../../engines/react';
 import { XFeed } from './feed';
 import * as selectors from './selectors';
@@ -120,6 +121,22 @@ export function createXPage(
   const locate: Locate = (spec) => locators.locate(spec);
   const feed = new XFeed(env, locate, runtime.bridge, runtime.subscribeStats);
   const videos = new XVideos(env, locate);
+
+  const hub = getDiagnosticsHub(data);
+  if (hub) {
+    env.scope.add(
+      hub.registerNetworkTap(() => {
+        const tap = runtime.stats().tap;
+        if (tap) {
+          return tap;
+        }
+        if (!stripPromoted || runtime.bridge.status().state !== 'connected') {
+          return null;
+        }
+        return createZeroMatchTapSnapshot('x-strip-promoted', 'transform');
+      }),
+    );
+  }
 
   const factory: PageFactory<XPage> = (binder: Binder) => {
     runtime.bind(binder);

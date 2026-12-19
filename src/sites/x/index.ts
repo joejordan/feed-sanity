@@ -5,7 +5,6 @@ import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
 import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
-import { getDiagnosticsHub } from '../../diagnostics/hub';
 import customStylesheet from '../../features/custom-stylesheet';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
 import { X_CONTENT_SHIELDS_CONFIG } from './content-shields';
@@ -54,7 +53,6 @@ export const xSite: SiteAdapter<XPage, ReturnType<typeof createXPage>> = {
   createPanels({ options, data, page, runner, platform, siteSettings, themeLibrary }) {
     const { stats } = page;
     const overrides = data.value(X_LOCATOR_OVERRIDES, readLocatorOverrides);
-    getDiagnosticsHub(data)?.registerNetworkTap(() => stats.networkStats().tap ?? null);
     return [
       createFiltersPanel(data, X_FILTER_SCHEMA, { shields: X_CONTENT_SHIELDS_CONFIG }),
       siteDataPanel({

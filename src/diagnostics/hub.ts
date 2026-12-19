@@ -46,9 +46,13 @@ export type TrackedItemInspector = (element: Element) => TrackedItemVerdict | nu
 
 export type PageWorldElementProbe = (element: Element, signal?: AbortSignal) => Promise<unknown>;
 
+export type BootDiagnosticsInfo = NonNullable<DiagnosticsReportV2['health']['boot']>;
+
 export interface DiagnosticsHub {
   setRuntimeContext: (ctx: RuntimeDiagnosticsContext) => void;
   getRuntimeContext: () => RuntimeDiagnosticsContext | undefined;
+  setBootInfo: (boot: BootDiagnosticsInfo) => void;
+  getBootInfo: () => BootDiagnosticsInfo | undefined;
   setV2Collector: (
     collector: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2,
   ) => void;
@@ -89,6 +93,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
   let readNetworkTap: (() => NetworkTapDiagnosticsSnapshot | null) | undefined;
   let elementProbe: PageWorldElementProbe | undefined;
   let runtimeContext: RuntimeDiagnosticsContext | undefined;
+  let bootInfo: BootDiagnosticsInfo | undefined;
   let v2Collector: ((options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2) | undefined;
 
   return {
@@ -97,6 +102,12 @@ export function createDiagnosticsHub(): DiagnosticsHub {
     },
     getRuntimeContext() {
       return runtimeContext;
+    },
+    setBootInfo(boot) {
+      bootInfo = boot;
+    },
+    getBootInfo() {
+      return bootInfo;
     },
     setV2Collector(collector) {
       v2Collector = collector;
@@ -199,6 +210,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
       readNetworkTap = undefined;
       elementProbe = undefined;
       runtimeContext = undefined;
+      bootInfo = undefined;
       v2Collector = undefined;
     },
   };

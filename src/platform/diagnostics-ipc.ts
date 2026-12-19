@@ -15,9 +15,14 @@ export interface GetDiagnosticsEnvMessage {
   readonly siteId: string;
 }
 
-export interface GetTabDiagnosticsMessage {
-  readonly type: typeof GET_TAB_DIAGNOSTICS;
+export interface GetTabDiagnosticsOptions {
   readonly includeAudit?: boolean;
+  readonly detailedDocks?: boolean;
+  readonly includeEnvInfo?: boolean;
+}
+
+export interface GetTabDiagnosticsMessage extends GetTabDiagnosticsOptions {
+  readonly type: typeof GET_TAB_DIAGNOSTICS;
 }
 
 export function getDiagnosticsEnvMessage(siteId: string): GetDiagnosticsEnvMessage {
@@ -36,17 +41,34 @@ export function parseGetDiagnosticsEnvMessage(message: unknown): string | null {
   return null;
 }
 
-export function getTabDiagnosticsMessage(includeAudit = false): GetTabDiagnosticsMessage {
-  return includeAudit
-    ? { type: GET_TAB_DIAGNOSTICS, includeAudit: true }
-    : { type: GET_TAB_DIAGNOSTICS };
+export function getTabDiagnosticsMessage(
+  options: boolean | GetTabDiagnosticsOptions = false,
+): GetTabDiagnosticsMessage {
+  const normalized: GetTabDiagnosticsOptions =
+    typeof options === 'boolean' ? { includeAudit: options } : options;
+  return {
+    type: GET_TAB_DIAGNOSTICS,
+    ...(normalized.includeAudit ? { includeAudit: true } : {}),
+    ...(normalized.detailedDocks ? { detailedDocks: true } : {}),
+    ...(normalized.includeEnvInfo ? { includeEnvInfo: true } : {}),
+  };
 }
 
-export function parseGetTabDiagnosticsMessage(
-  message: unknown,
-): { readonly matched: true; readonly includeAudit: boolean } | { readonly matched: false } {
+export function parseGetTabDiagnosticsMessage(message: unknown):
+  | {
+      readonly matched: true;
+      readonly includeAudit: boolean;
+      readonly detailedDocks: boolean;
+      readonly includeEnvInfo: boolean;
+    }
+  | { readonly matched: false } {
   if (isRecord(message) && message.type === GET_TAB_DIAGNOSTICS) {
-    return { matched: true, includeAudit: message.includeAudit === true };
+    return {
+      matched: true,
+      includeAudit: message.includeAudit === true,
+      detailedDocks: message.detailedDocks === true,
+      includeEnvInfo: message.includeEnvInfo === true,
+    };
   }
   return { matched: false };
 }

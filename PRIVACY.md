@@ -14,7 +14,17 @@ All settings, filter rules, saved themes (`My Themes`), and read-post state are 
 
 - No external servers, analytics, telemetry, crash reporters, or remote config endpoints are contacted.
 - No personal data leaves your browser.
-- Exported backups (`.json`), themes (`.fstheme.json`), and Diagnostics reports are created locally only when you explicitly click Export or Copy, and Diagnostics reports automatically scrub URLs, handles, and numeric IDs.
+- Exported backups (`.json`), themes (`.fstheme.json`), and Diagnostics reports are created locally only when you explicitly click Export or Copy.
+
+## Diagnostics & Bug Reports
+
+Diagnostics reports (`fs-diag-v2`) are generated **100% locally in your browser** only when you open **Settings → Diagnostics** and click **Copy report** or **Download JSON** (nothing is ever uploaded automatically, and the **Open GitHub issue** link never includes report data in its URL).
+
+Every report applies a strict local privacy scrubber before you even preview or copy it:
+
+- **Stripped automatically**: URLs, query parameters, email addresses, IP addresses, usernames/handles, long numeric/post IDs, custom keyword/filter lists (replaced with character/line counts), custom CSS bodies (replaced with byte length), and custom theme names.
+- **Pinpoint Element forensics**: When you choose to pinpoint a broken element, Feed Sanity records only structural metadata (tag names, ARIA roles/states, allowlisted generic UI labels like `"sponsored"`, computed colors/contrast, CSS rules, and allowlisted ad-schema key names — **never** post text, messages, names, images, or link URLs).
+- **Preview before sharing**: You can inspect the exact scrubbed report before copying or pasting it into GitHub.
 
 ## Network requests
 
@@ -34,9 +44,9 @@ Feed Sanity requests only the minimal permissions required to run locally:
 - **`storage`**: Saves your preferences, filter rules, and themes locally in your browser.
 - **`scripting`** *(limited to the supported sites below)*: Starts Feed Sanity in supported tabs that are already open when the extension installs, updates or reloads, or when you allow it on a new site, so you don't have to reload them. Once you allow Instagram, Reddit or Gmail, it registers that site's packaged content scripts so they load on its pages. On Safari it also registers Feed Sanity's page-world scripts at `document_start`, because Safari does not support `world: "MAIN"` content scripts in `manifest.json`. It only runs files that ship with the extension.
 
-Feed Sanity only works on five sites: Facebook (`facebook.com`), X (`x.com` and `twitter.com`), Instagram (`www.instagram.com`), Reddit (`www.reddit.com`, `reddit.com` and `sh.reddit.com`) and Gmail (`mail.google.com`). It never asks for access to any other site.
+Feed Sanity only works on eight sites: Facebook (`facebook.com`), X (`x.com` and `twitter.com`), YouTube (`youtube.com`), Instagram (`www.instagram.com`), Reddit (`www.reddit.com`, `reddit.com` and `sh.reddit.com`), Gmail (`mail.google.com`), Hacker News (`news.ycombinator.com`), and Truth Social (`truthsocial.com`). It never asks for access to any other site.
 
-On Chrome, Edge and Firefox, installing Feed Sanity gives it access to Facebook and X only. Instagram, Reddit and Gmail are experimental sites that start paused, and their access is optional: your browser asks you for it when you turn one of them on under **Sites → Show experimental sites**. If you say no, the site stays off. You can take access away again in your browser's extension settings, and Feed Sanity stops loading on that site. On Safari, Safari asks you to allow each site.
+On Chrome, Edge and Firefox, installing Feed Sanity gives it access to its core sites while experimental/optional sites start paused and request host access only when you enable them under **Sites**. If you say no, the site stays off. You can take access away again in your browser's extension settings, and Feed Sanity stops loading on that site. On Safari, Safari asks you to allow each site.
 
 A paused experimental site gets no filtering, theming or other page changes until you turn it on.
 

@@ -8,7 +8,7 @@
 
 import type { DiagnosticsReportV2, ElementForensicCard, SanitizedNode } from './schema.ts';
 import { MIN_INSET_SURFACE_DELTA_L, WCAG_AA_TEXT_CONTRAST } from '../core/theming/color.ts';
-import { DIAG_SCHEMA_VERSION, sanitizeSiteId } from './schema.ts';
+import { DIAG_SCHEMA_VERSION, DOM_AD_DISCLOSURE_KEYWORDS, sanitizeSiteId } from './schema.ts';
 
 export const MAX_DIAG_INPUT_CHARS = 2 * 1024 * 1024;
 const MUTATION_STORM_THRESHOLD = 200;
@@ -38,6 +38,20 @@ const SAFE_ARIA_STATE_KEY = /^aria-[a-z-]+$/;
 const SAFE_ARIA_STATE_VALUE = /^[a-z0-9 _:-]{1,40}$/i;
 const SAFE_KEYWORD_TEXT = /^[a-z0-9 ]{1,40}$/i;
 const FENCE_OPEN = /^(`{3,})\s*([^\s`]*)(?:\s[^`]*)?$/;
+const NESTED_CARD_SURFACE_SLOTS = new Set(['leafCards', 'softSurfaces', 'feedCards']);
+const FEED_PAGE_TYPE_RE =
+  /(?:^|[^a-z])(feed|newsfeed|home|timeline|explore|for-you|following)(?:$|[^a-z])/i;
+
+function extractKeywordSummary(textSummary: unknown): string | null {
+  if (
+    typeof textSummary === 'string' &&
+    textSummary.startsWith('keyword:"') &&
+    textSummary.endsWith('"')
+  ) {
+    return textSummary.slice('keyword:"'.length, -1);
+  }
+  return null;
+}
 
 export type TriageSeverity = 'critical' | 'warning' | 'info';
 
@@ -360,12 +374,50 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
     );
   }
 
+  if (!report.site.attached) {
+    add(
+      'info',
+      'detached-report',
+      `Captured in standalone/detached mode (${siteId}); live DOM, filter, and theme telemetry are unavailable.`,
+      'src/entrypoints/options/main.tsx',
+    );
+  }
+
   if (report.site.permissionState === 'missing') {
     add(
       'critical',
       'missing-host-permission',
       `Optional site host permission for "${siteId}" is not granted; content scripts cannot attach.`,
       'src/platform/optional-sites.ts',
+    );
+  }
+
+  if (
+    isRecord(report.health.boot) &&
+    report.health.boot.initialReadyState === 'complete' &&
+    report.site.attached
+  ) {
+    const startMs = isFiniteNumber(report.health.boot.featuresStartedMs)
+      ? String(report.health.boot.featuresStartedMs)
+      : 'n/a';
+    add(
+      'warning',
+      'late-content-script-boot',
+      `Content script started after document readyState="complete" (featuresStartedMs=${startMs}, earlyThemeCacheHit=${Boolean(report.health.boot.earlyThemeCacheHit)}); explains first-load ad or theme flashes.`,
+      'src/core/site.ts & src/entrypoints/background.ts',
+    );
+  }
+
+  if (
+    isRecord(report.config.customFilters) &&
+    isFiniteNumber(report.config.customFilters.invalid) &&
+    report.config.customFilters.invalid > 0
+  ) {
+    add(
+      'warning',
+      'invalid-custom-filters',
+      `${report.config.customFilters.invalid} user custom filter rule(s) failed validation and are skipped.`,
+      'src/core/custom-filters.ts',
     );
   }
 
@@ -399,7 +451,22 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
     }
   }
 
+  let maxTrackedItems = 0;
   for (const scope of report.filters) {
+    if (isRecord(scope.itemStats)) {
+      if (isFiniteNumber(scope.itemStats.tracked) && scope.itemStats.tracked > maxTrackedItems) {
+        maxTrackedItems = scope.itemStats.tracked;
+      }
+      if (isFiniteNumber(scope.itemStats.unrecognised) && scope.itemStats.unrecognised >= 3) {
+        const tracked = isFiniteNumber(scope.itemStats.tracked) ? scope.itemStats.tracked : 0;
+        add(
+          'warning',
+          'unrecognised-feed-slots',
+          `Scope "${safeText(scope.scope, 'unknown')}" saw ${scope.itemStats.unrecognised} unrecognised feed slots (tracked=${tracked}); likely DOM wrapper or ad-slot drift.`,
+          selectorsPath,
+        );
+      }
+    }
     if (scope.guardTripped) {
       const burst = isRecord(scope.guardBurst)
         ? ` (${scope.guardBurst.hidden} hidden / ${scope.guardBurst.visible} visible in ${scope.guardBurst.windowMs}ms)`
@@ -413,20 +480,65 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
     }
   }
 
-  if (
-    report.networkTap &&
-    isFiniteNumber(report.networkTap.totalErrors) &&
-    report.networkTap.totalErrors > 0
-  ) {
-    const errDetail = report.networkTap.lastError
-      ? ` (${safeText(report.networkTap.lastError.ruleId)}/${safeText(report.networkTap.lastError.phase)}: ${safeText(report.networkTap.lastError.message)})`
-      : '';
-    add(
-      'critical',
-      'network-tap-errors',
-      `Network tap recorded ${report.networkTap.totalErrors} errors${errDetail}.`,
-      `src/sites/${siteId}/page-world.ts & src/engines/network-tap/index.ts`,
-    );
+  if (report.networkTap) {
+    const tap = report.networkTap;
+    const tapOwner = `src/sites/${siteId}/page-world.ts & src/engines/network-tap/index.ts`;
+    if (isFiniteNumber(tap.totalErrors) && tap.totalErrors > 0) {
+      const errDetail = tap.lastError
+        ? ` (${safeText(tap.lastError.ruleId)}/${safeText(tap.lastError.phase)}: ${safeText(tap.lastError.message)})`
+        : '';
+      add(
+        'critical',
+        'network-tap-errors',
+        `Network tap recorded ${tap.totalErrors} errors${errDetail}.`,
+        tapOwner,
+      );
+    }
+    if (
+      tap.active &&
+      isFiniteNumber(tap.totalMatched) &&
+      tap.totalMatched === 0 &&
+      (maxTrackedItems > 0 || FEED_PAGE_TYPE_RE.test(safeText(report.site.pageType)))
+    ) {
+      add(
+        'warning',
+        'network-tap-zero-matches',
+        `Network tap is active on ${siteId} (${safeText(report.site.pageType)}) but matched 0 API requests; URL pattern may have drifted.`,
+        tapOwner,
+      );
+    }
+    if (Array.isArray(tap.rules)) {
+      for (const rule of tap.rules) {
+        if (!isRecord(rule) || !isFiniteNumber(rule.matched)) {
+          continue;
+        }
+        const kind = rule.kind;
+        if (
+          kind === 'transform' &&
+          rule.matched >= 5 &&
+          isFiniteNumber(rule.transformed) &&
+          rule.transformed === 0
+        ) {
+          add(
+            'warning',
+            'network-tap-zero-effect',
+            `Transform rule "${safeText(rule.id, 'rule')}" matched ${rule.matched} responses but transformed 0; API payload schema may have changed.`,
+            tapOwner,
+          );
+        } else if (
+          kind === 'observe' &&
+          rule.matched >= 3 &&
+          (!isFiniteNumber(rule.observed) || rule.observed === 0)
+        ) {
+          add(
+            'warning',
+            'network-tap-zero-effect',
+            `Observe rule "${safeText(rule.id, 'rule')}" matched ${rule.matched} responses but indexed 0 items; API payload schema may have changed.`,
+            tapOwner,
+          );
+        }
+      }
+    }
   }
 
   if (report.env.conflictingExtensions.length > 0) {
@@ -439,9 +551,41 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
   }
 
   const brokenLocatorNames: string[] = [];
+  const degradedLocatorNames: string[] = [];
+  const invalidLocatorNames: string[] = [];
+  const overriddenLocatorNames: string[] = [];
   for (const loc of report.locators) {
-    if (loc.neverFound && !loc.optional && typeof loc.name === 'string') {
-      brokenLocatorNames.push(safeText(loc.name));
+    const locName = typeof loc.name === 'string' ? safeText(loc.name) : '';
+    if (!locName) {
+      continue;
+    }
+    if (loc.neverFound && !loc.optional) {
+      brokenLocatorNames.push(locName);
+    }
+    if (loc.overridden) {
+      overriddenLocatorNames.push(locName);
+    }
+    if (Array.isArray(loc.strategies)) {
+      const primary = loc.strategies[0];
+      if (
+        loc.strategies.length > 1 &&
+        isRecord(primary) &&
+        isFiniteNumber(primary.lookups) &&
+        primary.lookups >= 10 &&
+        primary.found === 0 &&
+        isFiniteNumber(loc.found) &&
+        loc.found > 0
+      ) {
+        degradedLocatorNames.push(locName);
+      }
+      if (
+        loc.strategies.some(
+          (s) =>
+            isRecord(s) && (s.state === 'invalid' || (isFiniteNumber(s.errors) && s.errors > 0)),
+        )
+      ) {
+        invalidLocatorNames.push(locName);
+      }
     }
   }
   if (brokenLocatorNames.length > 0) {
@@ -452,15 +596,84 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
       selectorsPath,
     );
   }
+  if (degradedLocatorNames.length > 0) {
+    add(
+      'warning',
+      'locator-fallback-degraded',
+      `Primary locator strategy failed (falling back to secondary): ${degradedLocatorNames.join(', ')}.`,
+      selectorsPath,
+    );
+  }
+  if (invalidLocatorNames.length > 0) {
+    add(
+      'warning',
+      'locator-strategy-invalid',
+      `Locator strategy syntax/runtime error recorded on: ${invalidLocatorNames.join(', ')}.`,
+      selectorsPath,
+    );
+  }
+  if (overriddenLocatorNames.length > 0) {
+    add(
+      'info',
+      'locator-overridden',
+      `User custom locator overrides active for: ${overriddenLocatorNames.join(', ')}.`,
+      'User Diagnostics → Locator overrides',
+    );
+  }
 
   for (const dock of report.docks) {
+    const dockTag = safeText(dock.tagPrefix, 'dock');
     if (dock.hitMaxSteps) {
       add(
         'warning',
         'dock-max-steps',
-        `Floating dock "${safeText(dock.tagPrefix, 'dock')}" hit MAX_RESOLVE_STEPS (${dock.resolveSteps}) at right=${dock.placement.right}px bottom=${dock.placement.bottom}px.`,
+        `Floating dock "${dockTag}" hit MAX_RESOLVE_STEPS (${dock.resolveSteps}) at right=${dock.placement.right}px bottom=${dock.placement.bottom}px.`,
         'src/features/shared/scope-filter/placement.ts',
       );
+    }
+    if (
+      dock.visible &&
+      isRecord(dock.appliedPlacement) &&
+      isFiniteNumber(dock.appliedPlacement.right) &&
+      isFiniteNumber(dock.appliedPlacement.bottom) &&
+      isFiniteNumber(dock.placement.right) &&
+      isFiniteNumber(dock.placement.bottom) &&
+      (Math.abs(dock.appliedPlacement.right - dock.placement.right) > 4 ||
+        Math.abs(dock.appliedPlacement.bottom - dock.placement.bottom) > 4)
+    ) {
+      add(
+        'warning',
+        'dock-stale-placement',
+        `Floating dock "${dockTag}" applied position (right=${dock.appliedPlacement.right}px, bottom=${dock.appliedPlacement.bottom}px) differs from freshly computed placement (right=${dock.placement.right}px, bottom=${dock.placement.bottom}px); missed obstacle mutation/resize trigger.`,
+        'src/features/shared/scope-filter/instrument.ts & placement.ts',
+      );
+    }
+    if (Array.isArray(dock.cornerStackHits)) {
+      const acceptedHit = dock.cornerStackHits.find((h) => isRecord(h) && h.verdict === 'accepted');
+      const unmatchedFixedHit =
+        Array.isArray(dock.matchedObstacles) && dock.matchedObstacles.length === 0
+          ? dock.cornerStackHits.find(
+              (h) =>
+                isRecord(h) &&
+                h.verdict === 'rejected:non-interactive' &&
+                (h.position === 'fixed' || h.position === 'sticky'),
+            )
+          : undefined;
+      if (acceptedHit) {
+        add(
+          'warning',
+          'dock-corner-overlap',
+          `Floating dock "${dockTag}" overlaps recognized obstacle (${safeText(acceptedHit.desc, 'element')}) at its current corner position.`,
+          'src/features/shared/scope-filter/placement.ts',
+        );
+      } else if (unmatchedFixedHit) {
+        add(
+          'warning',
+          'dock-corner-overlap',
+          `Floating dock "${dockTag}" sits over an unmatched ${safeText(unmatchedFixedHit.position)} element (${safeText(unmatchedFixedHit.desc, 'element')}, verdict=${safeText(unmatchedFixedHit.verdict)}); obstacle selector or classifier may be missing it.`,
+          'src/features/shared/scope-filter/placement.ts',
+        );
+      }
     }
   }
 
@@ -518,6 +731,15 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
         `src/sites/${siteId}/theme-mapping.ts & src/core/theming/`,
       );
     }
+    if ((isFiniteNumber(t.customCssBytes) && t.customCssBytes > 0) || t.hasExternalCssUrl) {
+      const bytes = isFiniteNumber(t.customCssBytes) ? t.customCssBytes : 0;
+      add(
+        'info',
+        'custom-css-active',
+        `User custom CSS is active (${bytes} bytes, externalUrl=${Boolean(t.hasExternalCssUrl)}).`,
+        'User Appearance → Custom CSS',
+      );
+    }
   }
 
   if (report.inspectedElement) {
@@ -542,17 +764,78 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
         themeElementOwner,
       );
     }
-    if (
-      el.pageWorldTrace &&
-      el.pageWorldTrace.adSchemaKeysPresent.length > 0 &&
-      (!el.trackedItemVerdict || el.trackedItemVerdict.hideReason === null)
-    ) {
+    if (Array.isArray(el.matchedSurfaceSlots) && Array.isArray(el.ancestorSurfaceSlots)) {
+      const nestedCollisions = el.matchedSurfaceSlots.filter(
+        (slot) =>
+          typeof slot === 'string' &&
+          NESTED_CARD_SURFACE_SLOTS.has(slot) &&
+          el.ancestorSurfaceSlots?.includes(slot),
+      );
+      if (nestedCollisions.length > 0) {
+        add(
+          'warning',
+          'nested-surface-slot-collision',
+          `Pinpointed <${tag}> AND an ancestor both match surface slot(s) [${nestedCollisions.join(', ')}]; double-applied finishes or hover effects likely.`,
+          `src/sites/${siteId}/theme-mapping.ts`,
+        );
+      }
+    }
+    const notHidden = !el.trackedItemVerdict || el.trackedItemVerdict.hideReason === null;
+    const hasPageWorldAdKeys = Boolean(
+      el.pageWorldTrace && el.pageWorldTrace.adSchemaKeysPresent.length > 0,
+    );
+    if (hasPageWorldAdKeys && notHidden && el.pageWorldTrace) {
       add(
         'critical',
         'element-leaked-ad',
         `Pinpointed <${tag}> carries page-world ad schema keys (${el.pageWorldTrace.adSchemaKeysPresent.map((k) => safeText(k)).join(', ')}) but was NOT hidden (tracked=${el.trackedItemVerdict ? 'yes' : 'no'}, locators=[${el.matchingLocators.map((l) => safeText(l)).join(', ')}]).`,
         `${selectorsPath} & src/sites/${siteId}/page-world.ts`,
       );
+    } else if (
+      notHidden &&
+      el.styles.display !== 'none' &&
+      isFiniteNumber(el.styles.rect.h) &&
+      el.styles.rect.h > 4
+    ) {
+      const domAdSignals: string[] = [];
+      const inspectDomNode = (node: SanitizedNode): void => {
+        const lowerAria =
+          typeof node.safeAriaLabel === 'string' ? node.safeAriaLabel.toLowerCase() : '';
+        if (lowerAria && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerAria)) {
+          domAdSignals.push(`aria-label="${lowerAria}"`);
+        }
+        const lowerTitle = typeof node.safeTitle === 'string' ? node.safeTitle.toLowerCase() : '';
+        if (lowerTitle && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerTitle)) {
+          domAdSignals.push(`title="${lowerTitle}"`);
+        }
+        const kw = extractKeywordSummary(node.textSummary)?.toLowerCase();
+        if (kw && DOM_AD_DISCLOSURE_KEYWORDS.has(kw)) {
+          domAdSignals.push(`text="${kw}"`);
+        }
+        if (Array.isArray(node.adAttrNames)) {
+          for (const attr of node.adAttrNames) {
+            if (typeof attr === 'string') {
+              const safeAttr = safeText(attr);
+              if (safeAttr) {
+                domAdSignals.push(safeAttr);
+              }
+            }
+          }
+        }
+      };
+      inspectDomNode(el.target);
+      for (const child of el.localSubtree) {
+        inspectDomNode(child);
+      }
+      if (domAdSignals.length > 0) {
+        const uniqueSignals = [...new Set(domAdSignals)].slice(0, 6);
+        add(
+          'critical',
+          'element-leaked-dom-ad',
+          `Visible pinpointed <${tag}> carries DOM ad markers (${uniqueSignals.join(', ')}) but was NOT hidden (tracked=${el.trackedItemVerdict ? 'yes' : 'no'}, locators=[${el.matchingLocators.map((l) => safeText(l)).join(', ')}]).`,
+          selectorsPath,
+        );
+      }
     }
   }
 
@@ -620,15 +903,9 @@ function emitNodeSetup(
       }
     }
   }
-  if (
-    typeof node.textSummary === 'string' &&
-    node.textSummary.startsWith('keyword:"') &&
-    node.textSummary.endsWith('"')
-  ) {
-    const keyword = node.textSummary.slice('keyword:"'.length, -1);
-    if (SAFE_KEYWORD_TEXT.test(keyword)) {
-      lines.push(`  ${varName}.textContent = '${escapeSingleQuoted(keyword)}';`);
-    }
+  const keyword = extractKeywordSummary(node.textSummary);
+  if (keyword && SAFE_KEYWORD_TEXT.test(keyword)) {
+    lines.push(`  ${varName}.textContent = '${escapeSingleQuoted(keyword)}';`);
   }
   if (typeof styles?.backgroundColor === 'string' && styles.backgroundColor) {
     lines.push(

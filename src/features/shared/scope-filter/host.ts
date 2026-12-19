@@ -17,6 +17,7 @@ import { watchOptionScope } from '../../../core/options';
 import { getDiagnosticsHubForDoc } from '../../../diagnostics/hub';
 import { createShieldPatchHandler } from '../content-shields';
 import { mountScopeFilterInstrument } from './instrument';
+import { createUnmountedDockDiagnostics } from './placement';
 
 export interface ScopeFilterObstacleEnv {
   readonly watch?: PageWatcher['watch'];
@@ -176,7 +177,9 @@ export function createScopeFilterHost(opts: {
     opts.scope.add(
       diagHub.registerDock(
         resolvedConfig.tagPrefix,
-        (detailed) => instrument?.diagnostics?.(detailed) ?? null,
+        (detailed) =>
+          instrument?.diagnostics?.(detailed) ??
+          createUnmountedDockDiagnostics(resolvedConfig.tagPrefix),
       ),
     );
   }

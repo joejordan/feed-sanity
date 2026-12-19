@@ -7,9 +7,9 @@ body:
     attributes:
       value: |
         ### How to attach diagnostics (privacy-safe)
-        1. Open **Feed Sanity → Diagnostics** (if Feed Sanity is not attached on the tab, open Settings from the toolbar popup).
+        1. Open **Feed Sanity → Diagnostics** (if Feed Sanity is not attached on the tab, open Settings from the toolbar popup; userscript users can open Options from their userscript manager menu).
         2. If a specific element is overlapping or broken, click **Pinpoint element** and click it.
-        3. Click **Copy report** and paste it below (scrubbed locally — no usernames, post text, or URLs are included).
+        3. Click **Copy report** and paste it below (scrubbed locally — no usernames, post text, or URLs are included). If Feed Sanity cannot attach at all, leave diagnostics blank and describe your browser/manager above.
   - type: dropdown
     id: site
     attributes:
@@ -39,4 +39,4 @@ body:
       description: Paste the output from Feed Sanity → Diagnostics → Copy report.
       placeholder: "### Feed Sanity Diagnostics (`fs-diag-v2`) ..."
     validations:
-      required: true
+      required: false

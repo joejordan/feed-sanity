@@ -138,7 +138,11 @@ export const extensionPlatform: Platform = {
       if (!parsed.matched) {
         return;
       }
-      void handler(parsed.includeAudit).then(
+      void handler({
+        includeAudit: parsed.includeAudit,
+        detailedDocks: parsed.detailedDocks,
+        includeEnvInfo: parsed.includeEnvInfo,
+      }).then(
         (report) => sendResponse(report),
         () => sendResponse(null),
       );

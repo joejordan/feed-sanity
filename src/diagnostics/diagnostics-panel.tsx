@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FeatureState } from '../core/app';
 import type { LocatorOverrides, LocatorStats } from '../core/locator';
 import type { SavedData, SavedValue } from '../core/saved';
+import type { GetTabDiagnosticsOptions } from '../platform/diagnostics-ipc';
 import type { OptionsPanel, PanelProps } from '../ui/options-dialog/panel';
 import type { Diagnostics } from './collect';
 import type { CollectDiagnosticsV2Options } from './hub';
@@ -40,6 +41,7 @@ import {
   formatDiagnosticsJsonV2,
   formatDiagnosticsMarkdownV2,
   formatFilterBuckets,
+  GITHUB_MARKDOWN_LIMIT_WARNING,
 } from './v2';
 
 /** How often the numbers are read again while the section is shown. */
@@ -853,7 +855,7 @@ interface DiagnosticsPanelProps extends PanelProps<string> {
   collect: () => Diagnostics;
   collectV2?: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2;
   loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
-  loadLiveReport?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
+  loadLiveReport?: (options?: GetTabDiagnosticsOptions) => Promise<DiagnosticsReportV2 | null>;
   pinpointElement?: (signal: AbortSignal) => Promise<ElementForensicCard | null>;
   check: Check;
   itemNoun?: string;
@@ -874,6 +876,28 @@ function mergePreservedAudit(
     return { ...nextV2, theming: { ...nextV2.theming, audit: prevAudit } };
   }
   return nextV2;
+}
+
+function mergeCachedEnvInfo(
+  report: DiagnosticsReportV2,
+  cached: DiagnosticsEnvInfo | undefined,
+): DiagnosticsReportV2 {
+  if (!cached) {
+    return report;
+  }
+  const needPerm = report.site.permissionState === undefined && cached.permissionState;
+  const needScripts = report.site.registeredScripts === undefined && cached.registeredScripts;
+  if (!needPerm && !needScripts) {
+    return report;
+  }
+  return {
+    ...report,
+    site: {
+      ...report.site,
+      ...(needPerm ? { permissionState: cached.permissionState } : {}),
+      ...(needScripts ? { registeredScripts: cached.registeredScripts } : {}),
+    },
+  };
 }
 
 function projectRemoteBase(remote: DiagnosticsReportV2, fallback: Diagnostics): Diagnostics {
@@ -970,6 +994,10 @@ export function DiagnosticsPanel({
   );
   const mountedRef = useRef(true);
   const liveSeqRef = useRef(0);
+  const includeAuditRef = useRef(includeAudit);
+  includeAuditRef.current = includeAudit;
+  const envInfoRef = useRef<DiagnosticsEnvInfo | undefined>(envInfo);
+  envInfoRef.current = envInfo;
   const inspectedElementRef = useRef<ElementForensicCard | undefined>(undefined);
   const pickAbortRef = useRef<AbortController | null>(null);
 
@@ -1003,9 +1031,10 @@ export function DiagnosticsPanel({
   }, [loadEnvInfo]);
 
   const applyLocalSnapshot = useCallback(
-    (audit: boolean, detailedDocks: boolean) => {
+    (audit: boolean, detailedDocks: boolean, preserveAudit = includeAuditRef.current) => {
       const nextBase = collect();
       const currentInspected = inspectedElementRef.current;
+      const cachedEnv = envInfoRef.current;
       setSnapshot((prev) => {
         if (!collectV2) {
           return { base: nextBase };
@@ -1014,46 +1043,52 @@ export function DiagnosticsPanel({
           base: nextBase,
           includeAudit: audit,
           detailedDocks,
-          ...(envInfo ? { envInfo } : {}),
+          ...(cachedEnv ? { envInfo: cachedEnv } : {}),
           ...(currentInspected ? { inspectedElement: currentInspected } : {}),
         });
         return {
           base: nextBase,
-          v2: mergePreservedAudit(nextV2, prev.v2, audit, includeAudit),
+          v2: mergePreservedAudit(nextV2, prev.v2, audit, preserveAudit),
         };
       });
     },
-    [collect, collectV2, envInfo, includeAudit],
+    [collect, collectV2],
   );
 
   const refreshNow = useCallback(
-    (audit = false, detailedDocks = false) => {
+    (
+      audit = false,
+      detailedDocks = false,
+      preserveAudit = includeAuditRef.current,
+      includeEnvInfo = detailedDocks,
+    ) => {
       if (loadLiveReport) {
         const seq = ++liveSeqRef.current;
-        void loadLiveReport(audit)
+        void loadLiveReport({ includeAudit: audit, detailedDocks, includeEnvInfo })
           .then((remote) => {
             if (!mountedRef.current || seq !== liveSeqRef.current) {
               return;
             }
             if (remote) {
+              const withEnv = mergeCachedEnvInfo(remote, envInfoRef.current);
               setSnapshot((prev) => ({
-                base: projectRemoteBase(remote, prev.base),
-                v2: mergePreservedAudit(remote, prev.v2, audit, includeAudit),
+                base: projectRemoteBase(withEnv, prev.base),
+                v2: mergePreservedAudit(withEnv, prev.v2, audit, preserveAudit),
               }));
               return;
             }
-            applyLocalSnapshot(audit, detailedDocks);
+            applyLocalSnapshot(audit, detailedDocks, preserveAudit);
           })
           .catch(() => {
             if (mountedRef.current && seq === liveSeqRef.current) {
-              applyLocalSnapshot(audit, detailedDocks);
+              applyLocalSnapshot(audit, detailedDocks, preserveAudit);
             }
           });
         return;
       }
-      applyLocalSnapshot(audit, detailedDocks);
+      applyLocalSnapshot(audit, detailedDocks, preserveAudit);
     },
-    [applyLocalSnapshot, includeAudit, loadLiveReport],
+    [applyLocalSnapshot, loadLiveReport],
   );
 
   useEffect(() => {
@@ -1095,7 +1130,7 @@ export function DiagnosticsPanel({
   }, [registerInspectorOpener]);
 
   useEffect(() => {
-    if (livePaused || picking) {
+    if (livePaused || picking || previewOpen) {
       return;
     }
     const timer = setInterval(() => {
@@ -1105,7 +1140,7 @@ export function DiagnosticsPanel({
       refreshNow(false, false);
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [livePaused, picking, refreshNow]);
+  }, [livePaused, picking, previewOpen, refreshNow]);
 
   const buildExportReport = async (): Promise<{
     readonly text: string;
@@ -1113,7 +1148,11 @@ export function DiagnosticsPanel({
   }> => {
     if (loadLiveReport) {
       const seq = ++liveSeqRef.current;
-      const remote = await loadLiveReport(includeAudit).catch(() => null);
+      const remote = await loadLiveReport({
+        includeAudit,
+        detailedDocks: true,
+        includeEnvInfo: true,
+      }).catch(() => null);
       if (remote) {
         if (mountedRef.current && seq === liveSeqRef.current) {
           setSnapshot((prev) => ({
@@ -1247,9 +1286,7 @@ export function DiagnosticsPanel({
               onChange={(event) => {
                 const next = event.target.checked;
                 setIncludeAudit(next);
-                if (next) {
-                  refreshNow(true);
-                }
+                refreshNow(next, previewOpen, next);
               }}
             />
             Include live theme &amp; contrast audit in report
@@ -1319,6 +1356,22 @@ export function DiagnosticsPanel({
             }}
           >
             <div className="diag-drawer-pad">
+              <div className="diag-export-bar" style={{ marginBottom: '8px' }}>
+                <span className="diag-help">
+                  {(previewText.length / 1024).toFixed(1)} KB / 64 KB GitHub limit · live refresh
+                  paused while reading
+                  {previewText.length > GITHUB_MARKDOWN_LIMIT_WARNING
+                    ? ' — use Download JSON and attach the file to the GitHub issue.'
+                    : ''}
+                </span>
+                <button
+                  className="button"
+                  type="button"
+                  onClick={() => refreshNow(includeAudit, true)}
+                >
+                  Refresh preview
+                </button>
+              </div>
               <textarea
                 className="field diag-code diag-preview"
                 rows={12}
@@ -1360,7 +1413,7 @@ export interface DiagnosticsPanelSource {
   /** Optional async loader for background permission/script-registration info. */
   loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
   /** Optional async loader pulling a live `fs-diag-v2` snapshot from an open tab (standalone Settings). */
-  loadLiveReport?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
+  loadLiveReport?: (options?: GetTabDiagnosticsOptions) => Promise<DiagnosticsReportV2 | null>;
   /** The user's locator overrides, the saved value `createPage` reads. */
   overrides: SavedValue<LocatorOverrides>;
   /** The name of every locator. A locator can become known after startup, when it is first used. */

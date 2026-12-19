@@ -414,6 +414,8 @@ export function collectDiagnosticsV2({
     lines: section.lines.map(safeScrub),
   }));
 
+  const boot = hub?.getBootInfo();
+
   return {
     schemaVersion: DIAG_SCHEMA_VERSION,
     capturedAtUtc: new Date(now).toISOString(),
@@ -470,6 +472,7 @@ export function collectDiagnosticsV2({
       domEnv: env ? env.diagnostics() : EMPTY_DOM_ENV,
       mountedStyles,
       htmlFlags,
+      ...(boot ? { boot } : {}),
     },
     filters,
     ...(theming ? { theming } : {}),
@@ -500,14 +503,40 @@ export function collectDiagnosticsV2({
   };
 }
 
+/** Soft target for GitHub's 65,536-char issue body limit (leaves room for user description). */
+export const GITHUB_MARKDOWN_SOFT_BUDGET = 55_000;
+/** Hard threshold above which users should upload the `.json` file instead of pasting. */
+export const GITHUB_MARKDOWN_LIMIT_WARNING = 60_000;
+
 /** Pretty-prints a `DiagnosticsReportV2` bundle as JSON for `.json` downloads. */
 export function formatDiagnosticsJsonV2(report: DiagnosticsReportV2): string {
   return `${JSON.stringify(report, null, 2)}\n`;
 }
 
+function trimReportForBudget(report: DiagnosticsReportV2, level: 1 | 2): DiagnosticsReportV2 {
+  const maxEvents = level === 1 ? 20 : 10;
+  const maxSubtree = level === 1 ? 12 : 6;
+  return {
+    ...report,
+    recentEvents: report.recentEvents.slice(-maxEvents),
+    locators:
+      level === 2
+        ? report.locators.filter((l) => l.lookups > 0 || l.overridden || l.neverFound)
+        : report.locators,
+    ...(report.inspectedElement
+      ? {
+          inspectedElement: {
+            ...report.inspectedElement,
+            localSubtree: report.inspectedElement.localSubtree.slice(0, maxSubtree),
+          },
+        }
+      : {}),
+  };
+}
+
 /**
  * Formats a `DiagnosticsReportV2` bundle for GitHub issues: concise human-readable
- * summary bullets at top + collapsible versioned JSON block underneath.
+ * summary bullets at top + collapsible compact versioned JSON block underneath.
  */
 export function formatDiagnosticsMarkdownV2(report: DiagnosticsReportV2): string {
   const alerts: string[] = [];
@@ -570,6 +599,17 @@ export function formatDiagnosticsMarkdownV2(report: DiagnosticsReportV2): string
     `- **Filters:** ${filterSummary} · Custom rules: ${report.config.customFilters.total} (${report.config.customFilters.runnable} runnable)`,
   );
 
+  if (report.networkTap) {
+    const tap = report.networkTap;
+    const obsPart =
+      typeof tap.totalObserved === 'number' && tap.totalObserved > 0
+        ? `, observed ${tap.totalObserved}`
+        : '';
+    lines.push(
+      `- **Network tap:** ${tap.active ? 'active' : 'inactive'} · matched ${tap.totalMatched}, transformed ${tap.totalTransformed}${obsPart}, errors ${tap.totalErrors}`,
+    );
+  }
+
   if (report.inspectedElement) {
     const el = report.inspectedElement;
     const label = formatSanitizedNodeLabel(el.target);
@@ -578,17 +618,31 @@ export function formatDiagnosticsMarkdownV2(report: DiagnosticsReportV2): string
     );
   }
 
-  lines.push(
+  const prefix = `${[
+    ...lines,
     '',
     '<details>',
     `<summary>Full diagnostic bundle (fs-diag-v${report.schemaVersion} JSON — scrubbed of personal data)</summary>`,
     '',
     '```json',
-    JSON.stringify(report, null, 2),
-    '```',
-    '</details>',
-    '',
-  );
+  ].join('\n')}\n`;
+  const suffix = '\n```\n</details>\n';
+  const maxJsonLen = GITHUB_MARKDOWN_SOFT_BUDGET - prefix.length - suffix.length;
 
-  return lines.join('\n');
+  let json = JSON.stringify(report);
+  if (
+    json.length > maxJsonLen &&
+    (report.recentEvents.length > 20 || (report.inspectedElement?.localSubtree.length ?? 0) > 12)
+  ) {
+    json = JSON.stringify(trimReportForBudget(report, 1));
+  }
+  if (
+    json.length > maxJsonLen &&
+    (report.recentEvents.length > 10 ||
+      (report.inspectedElement?.localSubtree.length ?? 0) > 6 ||
+      report.locators.some((l) => l.lookups === 0 && !l.overridden && !l.neverFound))
+  ) {
+    json = JSON.stringify(trimReportForBudget(report, 2));
+  }
+  return `${prefix}${json}${suffix}`;
 }

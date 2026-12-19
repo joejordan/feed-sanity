@@ -7,6 +7,7 @@ import type { CompiledGlslError } from '../theme-engine/webgl2';
 import type { AdaptiveCompileStats, RootCssomSnapshot } from './adaptive-compiler';
 import type { ThemeAuditReport } from './audit';
 import type { ThemeHealer } from './healer';
+import type { ConfirmedHostSchemeResult, HostSchemeProbeSource } from './host-scheme';
 import type { ThemeTransitionMode } from './transition';
 import type {
   ResolvedTheme,
@@ -47,7 +48,7 @@ import {
   THEME_STYLE_ID,
 } from './early-cache';
 import { createThemeHealer, HEALER_STYLE_ID } from './healer';
-import { detectConfirmedHostColorScheme, HOST_SCHEME_ATTRS } from './host-scheme';
+import { detectConfirmedHostColorSchemeWithSource, HOST_SCHEME_ATTRS } from './host-scheme';
 import { createThemeTransitionDriver, THEME_TRANSITION_STYLE_ID } from './transition';
 
 const ADAPTIVE_STYLE_ID = 'feed_sanity_adaptive_theme';
@@ -287,6 +288,7 @@ export function createThemeController(
     ...neutralMaxChromaOpt,
   };
   let detectedHostScheme: ThemeColorScheme | undefined;
+  let detectedHostSchemeSource: HostSchemeProbeSource = 'fallback';
   let lastSchemeAttrKey = '';
   let lastSchemeCssom: RootCssomSnapshot | undefined;
   let healerDeferred = false;
@@ -370,10 +372,10 @@ export function createThemeController(
     };
   };
 
-  const detectNativeHostScheme = (): ThemeColorScheme | null => {
+  const detectNativeHostScheme = (): ConfirmedHostSchemeResult | null => {
     const restore = disableThemeSheetsForMeasure(false, true);
     try {
-      return detectConfirmedHostColorScheme(env.doc, mapping.rootSelectors);
+      return detectConfirmedHostColorSchemeWithSource(env.doc, mapping.rootSelectors);
     } finally {
       restore();
     }
@@ -413,11 +415,12 @@ export function createThemeController(
   const refreshHostScheme = (): ThemeColorScheme | null => {
     const confirmed = detectNativeHostScheme();
     if (env.doc.body && confirmed !== null) {
-      detectedHostScheme = confirmed;
+      detectedHostScheme = confirmed.scheme;
+      detectedHostSchemeSource = confirmed.source;
       lastSchemeAttrKey = readHostSchemeAttrKey();
       lastSchemeCssom = captureCssomSnapshot(env.doc);
     }
-    return confirmed;
+    return confirmed?.scheme ?? null;
   };
 
   const getHostScheme = (): ThemeColorScheme =>
@@ -1016,6 +1019,7 @@ export function createThemeController(
     const adaptiveTarget = hasAdaptiveTarget(effective);
     if (!effective) {
       detectedHostScheme = undefined;
+      detectedHostSchemeSource = 'fallback';
       lastSchemeAttrKey = '';
       lastSchemeCssom = undefined;
     }
@@ -1486,7 +1490,7 @@ export function createThemeController(
         hostScheme: {
           detected: detectedHostScheme ?? 'unknown',
           confirmed: detectedHostScheme !== undefined,
-          source: lastSchemeAttrKey ? 'host-signal' : 'fallback',
+          source: detectedHostScheme === undefined ? 'fallback' : detectedHostSchemeSource,
         },
         effectsMode: controllerEffectsMode,
         backdrop: {

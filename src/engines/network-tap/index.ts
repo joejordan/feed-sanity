@@ -26,8 +26,12 @@ export interface NetworkRule {
   readonly id: string;
   /** Fast filter; return true only for requests this rule cares about. */
   readonly match: (url: string, method: string) => boolean;
-  /** Passive read-only observer invoked with response text off the critical path. */
-  readonly onResponse?: (info: NetworkResponseInfo) => void;
+  /**
+   * Passive read-only observer invoked with response text off the critical path.
+   * May optionally return a non-negative count of observed/indexed items for
+   * silent-drift diagnostics (`observed`).
+   */
+  readonly onResponse?: (info: NetworkResponseInfo) => number | undefined | void;
   /** Optional request body transformer (e.g., rewriting GraphQL variables). Return undefined to leave untouched. */
   readonly transformRequestBody?: (info: NetworkRequestInfo) => string | undefined;
   /** Optional response text transformer (e.g., stripping promoted entries before render). Return undefined to leave untouched. */
@@ -85,6 +89,21 @@ export interface NetworkTap {
 
 const MAX_DIAGNOSTIC_RULES = 32;
 
+/** Builds an active, zero-match `NetworkTapDiagnosticsSnapshot` so URL-pattern drift is never omitted. */
+export function createZeroMatchTapSnapshot(
+  ruleId: string,
+  kind: 'transform' | 'observe',
+): NetworkTapDiagnosticsSnapshot {
+  return {
+    active: true,
+    totalMatched: 0,
+    totalTransformed: 0,
+    totalObserved: 0,
+    totalErrors: 0,
+    rules: [{ id: ruleId, kind, matched: 0, transformed: 0, observed: 0, errors: 0 }],
+  };
+}
+
 const isFiniteNonNeg = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
@@ -105,12 +124,7 @@ export function parseNetworkTapDiagnostics(
   ) {
     return undefined;
   }
-  const rules: Array<{
-    readonly id: string;
-    readonly matched: number;
-    readonly transformed: number;
-    readonly errors: number;
-  }> = [];
+  const rules: Array<NetworkTapDiagnosticsSnapshot['rules'][number]> = [];
   for (const item of obj.rules.slice(0, MAX_DIAGNOSTIC_RULES)) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return undefined;
@@ -124,13 +138,18 @@ export function parseNetworkTapDiagnostics(
     ) {
       return undefined;
     }
+    const kind = r.kind === 'transform' || r.kind === 'observe' ? r.kind : undefined;
+    const observed = isFiniteNonNeg(r.observed) ? r.observed : undefined;
     rules.push({
       id: r.id.slice(0, 80),
+      ...(kind ? { kind } : {}),
       matched: r.matched,
       transformed: r.transformed,
+      ...(observed === undefined ? {} : { observed }),
       errors: r.errors,
     });
   }
+  const totalObserved = isFiniteNonNeg(obj.totalObserved) ? obj.totalObserved : undefined;
   let lastError: NetworkTapDiagnosticsSnapshot['lastError'];
   if (obj.lastError !== undefined) {
     if (!obj.lastError || typeof obj.lastError !== 'object' || Array.isArray(obj.lastError)) {
@@ -154,6 +173,7 @@ export function parseNetworkTapDiagnostics(
     active: obj.active,
     totalMatched: obj.totalMatched,
     totalTransformed: obj.totalTransformed,
+    ...(totalObserved === undefined ? {} : { totalObserved }),
     totalErrors: obj.totalErrors,
     rules,
     ...(lastError ? { lastError } : {}),
@@ -189,14 +209,17 @@ function resolveMethod(input: RequestInfo | URL, init?: RequestInit): string {
 }
 
 interface MutableRuleStats {
+  kind: 'transform' | 'observe';
   matched: number;
   transformed: number;
+  observed: number;
   errors: number;
 }
 
 interface TapAccounting {
   recordMatched: (ruleId: string) => void;
   recordTransformed: (ruleId: string) => void;
+  recordObserved: (ruleId: string, count: number) => void;
   recordError: (ruleId: string, phase: NetworkTapPhase, error: unknown) => void;
 }
 
@@ -237,7 +260,10 @@ function notifyObserver(
     return;
   }
   try {
-    rule.onResponse(info);
+    const observed = rule.onResponse(info);
+    if (typeof observed === 'number' && Number.isFinite(observed) && observed > 0) {
+      accounting.recordObserved(rule.id, Math.floor(observed));
+    }
   } catch (error) {
     // Ignore observer failures while recording telemetry.
     accounting.recordError(rule.id, 'onResponse', error);
@@ -307,11 +333,16 @@ export function createNetworkTap(
   let installed = false;
   let lastError: NetworkTapDiagnosticsSnapshot['lastError'];
 
-  const ensureStat = (ruleId: string): MutableRuleStats => {
+  const ensureStat = (
+    ruleId: string,
+    kind: 'transform' | 'observe' = 'observe',
+  ): MutableRuleStats => {
     let entry = ruleStats.get(ruleId);
     if (!entry) {
-      entry = { matched: 0, transformed: 0, errors: 0 };
+      entry = { kind, matched: 0, transformed: 0, observed: 0, errors: 0 };
       ruleStats.set(ruleId, entry);
+    } else if (kind === 'transform') {
+      entry.kind = 'transform';
     }
     return entry;
   };
@@ -321,7 +352,10 @@ export function createNetworkTap(
       ensureStat(ruleId).matched++;
     },
     recordTransformed(ruleId) {
-      ensureStat(ruleId).transformed++;
+      ensureStat(ruleId, 'transform').transformed++;
+    },
+    recordObserved(ruleId, count) {
+      ensureStat(ruleId).observed += count;
     },
     recordError(ruleId, phase, error) {
       ensureStat(ruleId).errors++;
@@ -706,7 +740,9 @@ export function createNetworkTap(
   return {
     addRule(rule) {
       rules.add(rule);
-      ensureStat(rule.id);
+      const kind =
+        rule.transformRequestBody || rule.transformResponseText ? 'transform' : 'observe';
+      ensureStat(rule.id, kind);
       install();
       let removed = false;
       return () => {
@@ -734,7 +770,11 @@ export function createNetworkTap(
         totalMatched += entry.matched;
         totalTransformed += entry.transformed;
         totalErrors += entry.errors;
-        snapshot[id] = { ...entry };
+        snapshot[id] = {
+          matched: entry.matched,
+          transformed: entry.transformed,
+          errors: entry.errors,
+        };
       }
       return {
         active: installed,
@@ -747,21 +787,20 @@ export function createNetworkTap(
     diagnostics() {
       let totalMatched = 0;
       let totalTransformed = 0;
+      let totalObserved = 0;
       let totalErrors = 0;
-      const rulesList: Array<{
-        readonly id: string;
-        readonly matched: number;
-        readonly transformed: number;
-        readonly errors: number;
-      }> = [];
+      const rulesList: Array<NetworkTapDiagnosticsSnapshot['rules'][number]> = [];
       for (const [id, entry] of ruleStats) {
         totalMatched += entry.matched;
         totalTransformed += entry.transformed;
+        totalObserved += entry.observed;
         totalErrors += entry.errors;
         rulesList.push({
           id,
+          kind: entry.kind,
           matched: entry.matched,
           transformed: entry.transformed,
+          observed: entry.observed,
           errors: entry.errors,
         });
       }
@@ -769,6 +808,7 @@ export function createNetworkTap(
         active: installed,
         totalMatched,
         totalTransformed,
+        totalObserved,
         totalErrors,
         rules: rulesList,
         ...(lastError ? { lastError } : {}),

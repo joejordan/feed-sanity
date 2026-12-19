@@ -387,6 +387,7 @@ export function startInstagramPageWorld(
 ): InstagramPageWorldHandle {
   const cache = new Map<string, CachedMediaMeta>();
   let matchedResponses = 0;
+  let observedFromApi = 0;
   let stopHydration: (() => void) | undefined;
   let removeRule: (() => void) | undefined;
   let active = false;
@@ -438,9 +439,13 @@ export function startInstagramPageWorld(
         onResponse: ({ text }) => {
           matchedResponses++;
           const updated = parseAndIndex(text);
-          if (updated > 0) {
-            emitStats();
+          observedFromApi += updated;
+          // Emit on every index update, or once at the 3rd match if live API responses
+          // never indexed anything (even if SSR hydration populated `cache`).
+          if (updated > 0 || (matchedResponses === 3 && observedFromApi === 0)) {
+            queueMicrotask(() => emitStats());
           }
+          return updated;
         },
       });
     } else {

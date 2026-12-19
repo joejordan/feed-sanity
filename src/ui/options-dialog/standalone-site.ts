@@ -12,6 +12,7 @@ import type {
 } from '../../core/theming';
 import type { DiagnosticsEnvInfo, DiagnosticsReportV2 } from '../../diagnostics/schema';
 import type { ReadHistory } from '../../facebook/read-history';
+import type { GetTabDiagnosticsOptions } from '../../platform/diagnostics-ipc';
 import type { SiteId } from '../../sites/manifest';
 import type { SavedVideoSpeed } from '../../sites/x/features/video-speed-model';
 import type { OptionsPanel } from './panel';
@@ -248,7 +249,9 @@ export interface CreateStandaloneSiteSessionArgs {
   readonly fetchThemeUrl?: ThemeUrlFetcher;
   readonly build?: string;
   readonly loadDiagnosticsEnv?: (siteId: SiteId) => Promise<DiagnosticsEnvInfo>;
-  readonly loadLiveDiagnostics?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
+  readonly loadLiveDiagnostics?: (
+    options?: GetTabDiagnosticsOptions,
+  ) => Promise<DiagnosticsReportV2 | null>;
   readonly onUiThemeCss?: (css: string) => void;
 }
 

@@ -229,7 +229,8 @@ export function startXPageWorld(
           if (result) {
             strippedPromoted += result.removed;
           }
-          emitNetworkStats();
+          // Defer one microtask so `NetworkTap` increments `totalTransformed` first.
+          queueMicrotask(() => emitNetworkStats());
           return result?.text;
         },
       });

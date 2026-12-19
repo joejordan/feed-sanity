@@ -63,17 +63,27 @@ function schemeFromRootAttributes(el: Element): ThemeColorScheme | null {
   return null;
 }
 
+export type HostSchemeProbeSource =
+  | 'computed-bg'
+  | 'color-scheme'
+  | 'root-attr'
+  | 'spa-container'
+  | 'fallback';
+
+export interface ConfirmedHostSchemeResult {
+  readonly scheme: ThemeColorScheme;
+  readonly source: Exclude<HostSchemeProbeSource, 'fallback'>;
+}
+
 /**
- * Detects the host document's native polarity (`'dark' | 'light'`) only when an
- * explicit signal exists (opaque root/app background, `color-scheme`, or root
- * theme attribute/class). Returns `null` when the document is still unstyled
- * (e.g. `document_start` before host stylesheets load) so callers never lock an
- * unconfirmed `'light'` fallback.
+ * Detects the host document's native polarity (`'dark' | 'light'`) together
+ * with the exact probe stage that confirmed it. Returns `null` when the
+ * document is still unstyled (e.g. `document_start` before host stylesheets load).
  */
-export function detectConfirmedHostColorScheme(
+export function detectConfirmedHostColorSchemeWithSource(
   doc: Document,
   extraRootSelectors?: readonly string[],
-): ThemeColorScheme | null {
+): ConfirmedHostSchemeResult | null {
   const view = doc.defaultView ?? globalThis;
   const roots = [doc.body, doc.documentElement].filter((el): el is HTMLElement => el !== null);
   for (const el of roots) {
@@ -81,14 +91,14 @@ export function detectConfirmedHostColorScheme(
       const style = view.getComputedStyle(el);
       const bgScheme = schemeFromBackground(style.backgroundColor);
       if (bgScheme) {
-        return bgScheme;
+        return { scheme: bgScheme, source: 'computed-bg' };
       }
       const scheme = style.colorScheme?.toLowerCase() ?? '';
       if (scheme.includes('dark') && !scheme.includes('light')) {
-        return 'dark';
+        return { scheme: 'dark', source: 'color-scheme' };
       }
       if (scheme.includes('light') && !scheme.includes('dark')) {
-        return 'light';
+        return { scheme: 'light', source: 'color-scheme' };
       }
     } catch {
       // Ignore detached or non-styled test documents.
@@ -100,7 +110,7 @@ export function detectConfirmedHostColorScheme(
     }
     const attrScheme = schemeFromRootAttributes(el);
     if (attrScheme) {
-      return attrScheme;
+      return { scheme: attrScheme, source: 'root-attr' };
     }
   }
   // Fallback probe for SPAs (e.g. X, Reddit `shreddit-app`, React/Next/Vue apps)
@@ -127,17 +137,31 @@ export function detectConfirmedHostColorScheme(
     try {
       const bgScheme = schemeFromBackground(view.getComputedStyle(container).backgroundColor);
       if (bgScheme) {
-        return bgScheme;
+        return { scheme: bgScheme, source: 'spa-container' };
       }
       const attrScheme = schemeFromRootAttributes(container);
       if (attrScheme) {
-        return attrScheme;
+        return { scheme: attrScheme, source: 'spa-container' };
       }
     } catch {
       // Ignore detached/non-styled containers.
     }
   }
   return null;
+}
+
+/**
+ * Detects the host document's native polarity (`'dark' | 'light'`) only when an
+ * explicit signal exists (opaque root/app background, `color-scheme`, or root
+ * theme attribute/class). Returns `null` when the document is still unstyled
+ * (e.g. `document_start` before host stylesheets load) so callers never lock an
+ * unconfirmed `'light'` fallback.
+ */
+export function detectConfirmedHostColorScheme(
+  doc: Document,
+  extraRootSelectors?: readonly string[],
+): ThemeColorScheme | null {
+  return detectConfirmedHostColorSchemeWithSource(doc, extraRootSelectors)?.scheme ?? null;
 }
 
 /**

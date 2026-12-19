@@ -485,3 +485,43 @@ export function inspectReactElementStructure(element: Element): PageWorldElement
     adSchemaKeysPresent: [...adKeys].sort(),
   };
 }
+
+/**
+ * Shared keys-only custom-element (Web Components / Polymer / Shreddit) ancestor
+ * inspector for Diagnostics Phase 2. Pierces open Shadow Roots safely across
+ * realms and lets each site inspect custom-element host properties via `visit`.
+ */
+export function inspectCustomElementStructure(
+  element: Element,
+  visit: (cur: Element, adKeys: Set<string>, walkState: AdSchemaWalkState) => void,
+): PageWorldElementTrace | null {
+  const componentChain: { readonly depth: number; readonly name: string }[] = [];
+  const adKeys = new Set<string>();
+  const walkState: AdSchemaWalkState = {
+    seen: new Set<object>(),
+    remaining: MAX_TRACE_OBJECTS_VISITED,
+  };
+  let cur: Element | null = element;
+  for (let depth = 0; depth <= MAX_TRACE_DEPTH && cur; depth++) {
+    const tag = cur.localName;
+    if (
+      tag.includes('-') &&
+      SAFE_COMPONENT_NAME.test(tag) &&
+      componentChain.length < MAX_TRACE_COMPONENTS
+    ) {
+      componentChain.push({ depth, name: tag });
+    }
+    visit(cur, adKeys, walkState);
+    const root = cur.getRootNode();
+    cur =
+      cur.parentElement ??
+      (root && root.nodeType === 11 && 'host' in root ? (root as ShadowRoot).host : null);
+  }
+  if (componentChain.length === 0 && adKeys.size === 0) {
+    return null;
+  }
+  return {
+    componentChain,
+    adSchemaKeysPresent: [...adKeys].sort(),
+  };
+}

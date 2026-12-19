@@ -24,19 +24,27 @@ import {
   MAX_TRACE_DEPTH,
   SAFE_COMPONENT_NAME,
 } from '../engines/react';
-import { toCompactRect } from './schema';
+import { DOM_AD_DISCLOSURE_KEYWORDS, toCompactRect } from './schema';
 
 const MAX_ANCESTORS = 12;
 const MAX_SUBTREE_DEPTH = 3;
 const MAX_SUBTREE_NODES = 24;
 const MAX_SAFE_CLASSES = 6;
 const MAX_INLINE_VAR_NAMES = 12;
-const MAX_CSS_VARS = 20;
+const MAX_AD_ATTR_NAMES = 6;
+const MAX_CSS_VARS = 32;
 const MAX_WINNING_RULES = 18;
 const MAX_RULES_WALKED = 2000;
 
+const AD_ATTR_NAME_RE =
+  /^(?:data-ad(?:$|[-_](?:slot|unit|id|client|type|format|layout|status|creative|campaign|placement|banner|label|break|pod|marker|network|provider|click|impression|container|wrapper|item|post|card)[a-z0-9_-]*)|data-gpt(?:$|[-_][a-z0-9_-]*)|data-sponsored(?:$|[-_][a-z0-9_-]*))$/i;
+const CSS_VAR_REF_RE = /var\(\s*(--[a-zA-Z0-9_-]{1,60})/g;
+const CSS_URL_RE = /url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)/gi;
+
 const TRACKED_CSS_PROPERTIES = [
   'background-color',
+  'background-image',
+  'border-color',
   'color',
   'box-shadow',
   'backdrop-filter',
@@ -44,17 +52,30 @@ const TRACKED_CSS_PROPERTIES = [
   'height',
 ] as const;
 
+const SHORTHAND_FALLBACKS: Readonly<
+  Partial<Record<(typeof TRACKED_CSS_PROPERTIES)[number], string>>
+> = {
+  'background-color': 'background',
+  'border-color': 'border',
+};
+
+const SURFACE_SLOT_KEYS = [
+  'transparentShell',
+  'columns',
+  'softSurfaces',
+  'leafCards',
+  'popups',
+  'primaryCtas',
+  'feedCards',
+  'searchContainers',
+  'overlayScopes',
+] as const;
+
 /** Fixed static allowlist of generic UI / ad-disclosure labels safe to emit verbatim. */
 const SAFE_UI_KEYWORDS = new Set<string>([
-  'ad',
-  'ads',
-  'advertisement',
-  'sponsored',
-  'promoted',
+  ...DOM_AD_DISCLOSURE_KEYWORDS,
   'suggested',
   'suggested for you',
-  'paid partnership',
-  'boosted',
   'close',
   'dismiss',
   'hide',
@@ -88,7 +109,6 @@ const SAFE_UI_KEYWORDS = new Set<string>([
   'show less',
   'see more',
   'loading',
-  'why this ad',
 ]);
 
 const ARIA_STATE_ATTRS = [
@@ -168,11 +188,36 @@ function extractInlineCssVarNames(el: Element): readonly string[] | undefined {
   return names.length > 0 ? names : undefined;
 }
 
+function scrubCssUrlValues(value: string): string {
+  return value.replaceAll(CSS_URL_RE, 'url(<redacted>)');
+}
+
+function scrubCssValue(value: string, scrubMessage: (message: string) => string): string {
+  const noUrls = scrubCssUrlValues(value);
+  return scrubMessage === scrubCommonPii
+    ? scrubCommonPii(noUrls)
+    : scrubCommonPii(scrubMessage(noUrls));
+}
+
+function readAllowlistedLabelAttr(el: Element, attrName: string): string | undefined {
+  const raw = el.getAttribute(attrName);
+  if (!raw) {
+    return undefined;
+  }
+  const norm = raw.replaceAll(/\s+/g, ' ').trim();
+  const lower = norm.toLowerCase();
+  if (SAFE_UI_KEYWORDS.has(lower)) {
+    return lower;
+  }
+  return norm.length > 0 ? `[redacted: ${norm.length} chars]` : undefined;
+}
+
 /** Builds a strictly allowlisted, PII-free `SanitizedNode` for a single DOM element. */
 export function sanitizeNode(
   el: Element,
   options: {
     readonly shadowBoundary?: 'open' | 'iframe';
+    readonly parentIdx?: number;
     readonly includeRect?: boolean;
     readonly scrubMessage?: (message: string) => string;
   } = {},
@@ -186,6 +231,7 @@ export function sanitizeNode(
   const dataType = readSafeDiagnosticAttr(el, 'data-type', 40);
 
   let fsAttrs: Record<string, string> | undefined;
+  let adAttrNames: string[] | undefined;
   for (const attr of el.attributes) {
     if (attr.name.startsWith('data-fs-') || attr.name.startsWith('data-feed-sanity')) {
       fsAttrs ??= {};
@@ -195,6 +241,15 @@ export function sanitizeNode(
       }
       const safeVal = sanitizeDiagnosticAttrToken(scrubAttr(attr.value), 60);
       fsAttrs[attr.name] = safeVal ?? (attr.value ? '<redacted>' : '');
+    } else if (
+      AD_ATTR_NAME_RE.test(attr.name) &&
+      (!adAttrNames || adAttrNames.length < MAX_AD_ATTR_NAMES)
+    ) {
+      const lower = attr.name.toLowerCase();
+      if (sanitizeDiagnosticAttrToken(lower, 60) === lower) {
+        adAttrNames ??= [];
+        adAttrNames.push(lower);
+      }
     }
   }
 
@@ -207,17 +262,8 @@ export function sanitizeNode(
     }
   }
 
-  let safeAriaLabel: string | undefined;
-  const ariaLabelRaw = el.getAttribute('aria-label');
-  if (ariaLabelRaw) {
-    const norm = ariaLabelRaw.replaceAll(/\s+/g, ' ').trim();
-    const lower = norm.toLowerCase();
-    if (SAFE_UI_KEYWORDS.has(lower)) {
-      safeAriaLabel = lower;
-    } else if (norm.length > 0) {
-      safeAriaLabel = `[redacted: ${norm.length} chars]`;
-    }
-  }
+  const safeAriaLabel = readAllowlistedLabelAttr(el, 'aria-label');
+  const safeTitle = readAllowlistedLabelAttr(el, 'title');
 
   const inlineCssVarNames = extractInlineCssVarNames(el);
   const safeClasses = extractSafeClasses(el);
@@ -227,6 +273,7 @@ export function sanitizeNode(
   return {
     tag: el.localName,
     ...(options.shadowBoundary ? { shadowBoundary: options.shadowBoundary } : {}),
+    ...(options.parentIdx === undefined ? {} : { parentIdx: options.parentIdx }),
     ...(role ? { role } : {}),
     ...(testId ? { testId } : {}),
     ...(pagelet ? { pagelet } : {}),
@@ -235,6 +282,8 @@ export function sanitizeNode(
     ...(fsAttrs ? { fsAttrs } : {}),
     ...(ariaStates ? { ariaStates } : {}),
     ...(safeAriaLabel ? { safeAriaLabel } : {}),
+    ...(safeTitle ? { safeTitle } : {}),
+    ...(adAttrNames ? { adAttrNames } : {}),
     ...(inlineCssVarNames ? { inlineCssVarNames } : {}),
     ...(safeClasses ? { safeClasses } : {}),
     ...(textSummary ? { textSummary } : {}),
@@ -302,16 +351,25 @@ function collectLocalSubtree(
   scrubMessage: (message: string) => string,
 ): SanitizedNode[] {
   const nodes: SanitizedNode[] = [];
-  const queue: Array<{ readonly el: Element; readonly depth: number; readonly inShadow: boolean }> =
-    [];
+  const queue: Array<{
+    readonly el: Element;
+    readonly depth: number;
+    readonly inShadow: boolean;
+    readonly parentIdx: number;
+  }> = [];
 
-  const enqueueChildren = (parent: Element, depth: number, inheritedShadow: boolean): void => {
+  const enqueueChildren = (
+    parent: Element,
+    depth: number,
+    inheritedShadow: boolean,
+    parentIdx: number,
+  ): void => {
     for (
       let child = parent.firstElementChild;
       child && queue.length < MAX_SUBTREE_NODES;
       child = child.nextElementSibling
     ) {
-      queue.push({ el: child, depth, inShadow: inheritedShadow });
+      queue.push({ el: child, depth, inShadow: inheritedShadow, parentIdx });
     }
     if (parent.shadowRoot) {
       for (
@@ -319,12 +377,12 @@ function collectLocalSubtree(
         child && queue.length < MAX_SUBTREE_NODES;
         child = child.nextElementSibling
       ) {
-        queue.push({ el: child, depth, inShadow: true });
+        queue.push({ el: child, depth, inShadow: true, parentIdx });
       }
     }
   };
 
-  enqueueChildren(root, 1, false);
+  enqueueChildren(root, 1, false, -1);
 
   let head = 0;
   while (head < queue.length && nodes.length < MAX_SUBTREE_NODES) {
@@ -332,14 +390,16 @@ function collectLocalSubtree(
     if (!next) {
       break;
     }
+    const myIdx = nodes.length;
     nodes.push(
       sanitizeNode(next.el, {
         ...(next.inShadow ? { shadowBoundary: 'open' } : {}),
+        parentIdx: next.parentIdx,
         scrubMessage,
       }),
     );
     if (next.depth < MAX_SUBTREE_DEPTH && queue.length < MAX_SUBTREE_NODES) {
-      enqueueChildren(next.el, next.depth + 1, next.inShadow);
+      enqueueChildren(next.el, next.depth + 1, next.inShadow, myIdx);
     }
   }
   return nodes;
@@ -349,10 +409,25 @@ function collectComputedCssVars(
   style: CSSStyleDeclaration,
   scrubMessage: (message: string) => string,
   themeMapping?: SiteThemeMapping,
+  winningRules: ElementForensicCard['winningRules'] = [],
 ): Readonly<Record<string, string>> {
-  // Strictly allowlist core `--fs-*`/`--tw-*` and site-mapped theme vars only (NEVER read
-  // arbitrary inline custom property values from the host element).
-  const candidates = new Set<string>(CORE_FS_VARS);
+  // Prioritize any `var(--...)` directly referenced in winning CSS rules so site tokens
+  // like Messenger bubble vars are never truncated before `CORE_FS_VARS` / `colorVars`.
+  const candidates = new Set<string>();
+  for (const rule of winningRules) {
+    CSS_VAR_REF_RE.lastIndex = 0;
+    let m: RegExpExecArray | null = CSS_VAR_REF_RE.exec(rule.value);
+    while (m) {
+      const token = m[1];
+      if (token) {
+        candidates.add(token);
+      }
+      m = CSS_VAR_REF_RE.exec(rule.value);
+    }
+  }
+  for (const coreVar of CORE_FS_VARS) {
+    candidates.add(coreVar);
+  }
   if (themeMapping?.colorVars) {
     for (const varName of Object.keys(themeMapping.colorVars)) {
       if (varName.startsWith('--')) {
@@ -368,11 +443,63 @@ function collectComputedCssVars(
     }
     const raw = style.getPropertyValue(name).trim();
     if (raw) {
-      out[name] = scrubCommonPii(scrubMessage(raw)).slice(0, 80);
+      out[name] = scrubCssValue(raw, scrubMessage).slice(0, 80);
       count++;
     }
   }
   return out;
+}
+
+function findMatchedSurfaceSlots(
+  element: Element,
+  parentEl: Element | null,
+  themeMapping?: SiteThemeMapping,
+): {
+  readonly matchedSurfaceSlots?: readonly string[];
+  readonly ancestorSurfaceSlots?: readonly string[];
+} {
+  const surfaces = themeMapping?.surfaces;
+  if (!surfaces) {
+    return {};
+  }
+  const targetSlots: string[] = [];
+  const ancestorSlots: string[] = [];
+  for (const slotName of SURFACE_SLOT_KEYS) {
+    const selectors = surfaces[slotName];
+    if (!Array.isArray(selectors) || selectors.length === 0) {
+      continue;
+    }
+    let matchedTarget = false;
+    let matchedAncestor = false;
+    for (const selector of selectors) {
+      if (typeof selector !== 'string' || !selector) {
+        continue;
+      }
+      try {
+        if (!matchedTarget && element.matches(selector)) {
+          matchedTarget = true;
+        }
+        if (!matchedAncestor && parentEl && closestAcrossShadows(parentEl, selector)) {
+          matchedAncestor = true;
+        }
+      } catch {
+        // Ignore unsupported/invalid selector in host or test environment.
+      }
+      if (matchedTarget && (matchedAncestor || !parentEl)) {
+        break;
+      }
+    }
+    if (matchedTarget) {
+      targetSlots.push(slotName);
+    }
+    if (matchedAncestor) {
+      ancestorSlots.push(slotName);
+    }
+  }
+  return {
+    ...(targetSlots.length > 0 ? { matchedSurfaceSlots: targetSlots } : {}),
+    ...(ancestorSlots.length > 0 ? { ancestorSurfaceSlots: ancestorSlots } : {}),
+  };
 }
 
 function collectStyleSheetsForElement(
@@ -464,12 +591,12 @@ function extractMatchingTrackedProps(
   for (const prop of TRACKED_CSS_PROPERTIES) {
     let val = styleDecl.getPropertyValue(prop).trim();
     let important = styleDecl.getPropertyPriority(prop) === 'important';
-    // Pending-substitution `background: var(--token)` shorthands leave `background-color` empty.
-    if (!val && prop === 'background-color') {
-      const bgShorthand = styleDecl.getPropertyValue('background').trim();
-      if (bgShorthand) {
-        val = bgShorthand;
-        important = styleDecl.getPropertyPriority('background') === 'important';
+    const fallbackProp = SHORTHAND_FALLBACKS[prop];
+    if (!val && fallbackProp) {
+      const shorthand = styleDecl.getPropertyValue(fallbackProp).trim();
+      if (shorthand) {
+        val = shorthand;
+        important = styleDecl.getPropertyPriority(fallbackProp) === 'important';
       }
     }
     if (val) {
@@ -497,7 +624,7 @@ function extractMatchingTrackedProps(
       source,
       layer,
       selector: safeSelector,
-      value: scrubCommonPii(value).slice(0, 100),
+      value: scrubCssValue(value, scrubMessage).slice(0, 100),
       important,
     });
   }
@@ -755,6 +882,12 @@ export function extractElementForensics(
 
   const target = sanitizeNode(element, { includeRect: true, scrubMessage });
   const trackedItemVerdict = hub?.inspectElementItem(element);
+  const winningRules = collectWinningRules(element, view, scrubMessage);
+  const surfaceSlots = findMatchedSurfaceSlots(element, parentEl, themeMapping);
+  const borderColor = style.borderColor || style.borderTopColor || '';
+  const backgroundImage = style.backgroundImage
+    ? scrubCssValue(style.backgroundImage, scrubMessage).slice(0, 120)
+    : '';
 
   return {
     pickedAtViewport: { x: Math.round(point.x), y: Math.round(point.y) },
@@ -777,14 +910,17 @@ export function extractElementForensics(
       pointerEvents: style.pointerEvents || 'auto',
       color: style.color || '',
       backgroundColor: style.backgroundColor || '',
+      ...(borderColor ? { borderColor } : {}),
+      ...(backgroundImage && backgroundImage !== 'none' ? { backgroundImage } : {}),
       parentBackgroundColor,
       bgDeltaL,
       textContrastRatio,
       boxShadow: scrubCommonPii(style.boxShadow || 'none').slice(0, 120),
-      cssVars: collectComputedCssVars(style, scrubMessage, themeMapping),
+      cssVars: collectComputedCssVars(style, scrubMessage, themeMapping, winningRules),
     },
-    winningRules: collectWinningRules(element, view, scrubMessage),
+    winningRules,
     matchingLocators: findMatchingLocators(element, locators),
+    ...surfaceSlots,
     ...(trackedItemVerdict ? { trackedItemVerdict } : {}),
     ...(pageWorldTrace ? { pageWorldTrace } : {}),
   };

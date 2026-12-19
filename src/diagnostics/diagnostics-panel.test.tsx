@@ -455,8 +455,13 @@ describe('DiagnosticsPanel', () => {
       name: 'Scrubbed diagnostics preview',
     });
     expect(preview.value).toContain('### Feed Sanity Diagnostics (`fs-diag-v2`)');
-    expect(preview.value).toContain('"schemaVersion": 2');
-    expect(preview.value).toContain('"score": 92');
+    expect(preview.value).toContain('"schemaVersion":2');
+    expect(preview.value).toContain('"score":92');
+
+    // Unchecking Theme contrast audit refreshes immediately and drops stale audit data.
+    await user.click(auditCheckbox);
+    expect(auditCalls.at(-1)).toBe(false);
+    expect(preview.value).not.toContain('"score":92');
 
     // Copy report copies the v2 markdown bundle.
     await user.click(button('Copy report'));
@@ -532,7 +537,7 @@ describe('DiagnosticsPanel', () => {
       name: 'Scrubbed diagnostics preview',
     });
     expect(preview.value).toContain('messenger-bubble');
-    expect(preview.value).toContain('"bgDeltaL": 0');
+    expect(preview.value).toContain('"bgDeltaL":0');
 
     // Even with an active pinpointed element, "Open GitHub issue" never puts report data in query params.
     const activeIssueLink = screen.getByRole<HTMLAnchorElement>('link', {
@@ -597,7 +602,11 @@ describe('DiagnosticsPanel', () => {
     expect(issueLink.rel).toBe('noopener noreferrer');
 
     await vi.waitFor(() => {
-      expect(loadLiveReport).toHaveBeenCalledOnce();
+      expect(loadLiveReport).toHaveBeenCalledWith({
+        includeAudit: false,
+        detailedDocks: false,
+        includeEnvInfo: false,
+      });
     });
   });
 });

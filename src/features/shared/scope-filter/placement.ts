@@ -614,3 +614,19 @@ export function diagnoseDockPlacement(
     cornerStackHits,
   };
 }
+
+/** Minimal `DockDiagnosticsSnapshot` for a registered dock that is not currently mounted or placed. */
+export function createUnmountedDockDiagnostics(tagPrefix: string): DockDiagnosticsSnapshot {
+  return {
+    tagPrefix,
+    visible: false,
+    mounted: false,
+    placement: { right: 0, bottom: 0, dockHeight: 0 },
+    appliedPlacement: null,
+    repositionCount: 0,
+    resolveSteps: 0,
+    hitMaxSteps: false,
+    matchedObstacles: [],
+    cornerStackHits: [],
+  };
+}

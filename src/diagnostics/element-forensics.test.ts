@@ -216,6 +216,61 @@ describe('Phase 2 Element Forensics & Picker', () => {
     expect(shadowCard.matchingLocators).toEqual(['reddit-post']);
   });
 
+  it('captures surface slot matches, prioritized winning-rule CSS vars, parentIdx, safeTitle, and adAttrNames', () => {
+    const style = document.createElement('style');
+    style.id = 'feed_sanity_theme';
+    style.textContent =
+      '.bubble { background-color: var(--chat-incoming-bubble-bg); border-color: rgb(60, 60, 65); }';
+    document.head.append(style);
+
+    const outerCard = document.createElement('div');
+    outerCard.className = 'fs-card';
+    const bubble = document.createElement('div');
+    bubble.className = 'fs-card bubble';
+    bubble.style.setProperty('--chat-incoming-bubble-bg', 'rgb(36, 37, 38)');
+    bubble.style.backgroundImage =
+      'linear-gradient(rgb(1,2,3), url("https://secret.example/x.png"))';
+    bubble.setAttribute('data-ad-slot', 'secret-value-not-collected');
+    bubble.setAttribute('data-ad-rendering-role', 'story_message');
+    bubble.setAttribute('data-slot', 'card-title');
+    bubble.setAttribute('data-address', '123-main');
+    bubble.setAttribute('data-ad-campaign-987654321', 'x');
+    bubble.setAttribute('title', 'sponsored-content');
+
+    const childWrap = document.createElement('div');
+    const grandChild = document.createElement('span');
+    grandChild.textContent = 'Sponsored';
+    childWrap.append(grandChild);
+    bubble.append(childWrap);
+    outerCard.append(bubble);
+    document.body.append(outerCard);
+
+    const card = extractElementForensics(bubble, {
+      point: { x: 10, y: 10 },
+      themeMapping: {
+        site: 'facebook',
+        rootSelectors: [':root'],
+        surfaces: {
+          leafCards: ['.fs-card'],
+          columnAlphaScale: 0.9,
+          feedHoverStyle: 'card',
+          extraRevealCss: () => '',
+        },
+      } as unknown as NonNullable<Parameters<typeof extractElementForensics>[1]['themeMapping']>,
+    });
+
+    expect(card.matchedSurfaceSlots).toEqual(['leafCards']);
+    expect(card.ancestorSurfaceSlots).toEqual(['leafCards']);
+    expect(card.styles.cssVars['--chat-incoming-bubble-bg']).toBe('rgb(36, 37, 38)');
+    expect(card.styles.backgroundImage).toContain('url(<redacted>)');
+    expect(card.styles.backgroundImage).not.toContain('secret.example');
+    expect(card.target.safeTitle).toBe('sponsored-content');
+    expect(card.target.adAttrNames).toEqual(['data-ad-slot']);
+    expect(JSON.stringify(card)).not.toContain('secret-value-not-collected');
+    expect(card.localSubtree[0]?.parentIdx).toBe(-1);
+    expect(card.localSubtree[1]?.parentIdx).toBe(0);
+  });
+
   it('extracts keys-only React fiber traces with zero prop values or PII', () => {
     const el = document.createElement('div');
     function FeedStoryCard() {

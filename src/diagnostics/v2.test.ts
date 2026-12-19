@@ -11,6 +11,7 @@ import { Options } from '../core/options';
 import { scrubCommonPii } from '../core/pii';
 import { SavedData } from '../core/saved';
 import { inMemoryStore } from '../core/testing';
+import { parseNetworkTapDiagnostics } from '../engines/network-tap';
 import {
   diagnosticsEnvListener,
   getDiagnosticsEnvMessage,
@@ -19,7 +20,13 @@ import {
 import { createDiagnosticsHub, registerDiagnosticsHub } from './hub';
 import { diagnosticsReport } from './report';
 import { diagnostics, locator, strategy } from './testing';
-import { collectDiagnosticsV2, formatDiagnosticsJsonV2, formatDiagnosticsMarkdownV2 } from './v2';
+import { parseDiagnosticsBundle } from './triage';
+import {
+  collectDiagnosticsV2,
+  formatDiagnosticsJsonV2,
+  formatDiagnosticsMarkdownV2,
+  GITHUB_MARKDOWN_SOFT_BUDGET,
+} from './v2';
 
 describe('fs-diag-v2 privacy, collection, formatting, and IPC', () => {
   afterEach(() => {
@@ -409,5 +416,111 @@ describe('fs-diag-v2 privacy, collection, formatting, and IPC', () => {
       unregHub();
       data.dispose();
     }
+  });
+
+  it('captures boot timing, network-tap observed stats, and compacts oversized Markdown reports for GitHub', () => {
+    const hub = createDiagnosticsHub();
+    hub.setBootInfo({
+      initialReadyState: 'loading',
+      featuresStartedMs: 42,
+      earlyThemeCacheHit: true,
+    });
+    const parsedTap = parseNetworkTapDiagnostics({
+      active: true,
+      totalMatched: 6,
+      totalTransformed: 0,
+      totalObserved: 14,
+      totalErrors: 0,
+      rules: [
+        {
+          id: 'ig-feed-metadata',
+          kind: 'observe',
+          matched: 6,
+          transformed: 0,
+          observed: 14,
+          errors: 0,
+        },
+      ],
+    });
+    expect(parsedTap?.totalObserved).toBe(14);
+    expect(parsedTap?.rules[0]?.kind).toBe('observe');
+    expect(parsedTap?.rules[0]?.observed).toBe(14);
+
+    hub.registerNetworkTap(() => parsedTap ?? null);
+    const report = collectDiagnosticsV2({
+      base: diagnostics({ site: 'instagram', pageType: 'home' }),
+      siteId: 'instagram',
+      displayName: 'Instagram',
+      attached: true,
+      siteEnabled: true,
+      hub,
+    });
+    expect(report.health.boot).toEqual({
+      initialReadyState: 'loading',
+      featuresStartedMs: 42,
+      earlyThemeCacheHit: true,
+    });
+    const md = formatDiagnosticsMarkdownV2(report);
+    expect(md).toContain(
+      '**Network tap:** active · matched 6, transformed 0, observed 14, errors 0',
+    );
+    expect(parseDiagnosticsBundle(md)?.health.boot?.earlyThemeCacheHit).toBe(true);
+
+    // Level-1 compaction trims recentEvents to 20 while preserving all locators.
+    const level1Report = {
+      ...report,
+      recentEvents: Array.from({ length: 45 }, (_, i) => ({
+        offsetSec: -i,
+        kind: 'error' as const,
+        scope: 'feed',
+        message: `${'x'.repeat(1200)}-${i}`,
+      })),
+    };
+    const level1Md = formatDiagnosticsMarkdownV2(level1Report);
+    expect(level1Md.length).toBeLessThan(GITHUB_MARKDOWN_SOFT_BUDGET);
+    expect(parseDiagnosticsBundle(level1Md)?.recentEvents).toHaveLength(20);
+
+    // Level-2 compaction drops zero-lookup unused locators and trims recentEvents to 10 when level-1 is still > budget.
+    const hugeReport = {
+      ...level1Report,
+      locators: [
+        ...Array.from({ length: 45 }, (_, i) => ({
+          name: `unused-${i}`,
+          mode: 'any' as const,
+          optional: true,
+          overridden: false,
+          neverFound: false,
+          lookups: 0,
+          found: 0,
+          strategies: [
+            {
+              selector: `.unused-${i}-${'a'.repeat(900)}`,
+              seen: '2026-01',
+              state: 'ready' as const,
+              lookups: 0,
+              found: 0,
+              errors: 0,
+              lastFoundAgoSec: null,
+            },
+          ],
+        })),
+        {
+          name: 'used-post',
+          mode: 'any' as const,
+          optional: false,
+          overridden: false,
+          neverFound: false,
+          lookups: 12,
+          found: 12,
+          strategies: [],
+        },
+      ],
+    };
+    const compactedMd = formatDiagnosticsMarkdownV2(hugeReport);
+    expect(compactedMd.length).toBeLessThan(GITHUB_MARKDOWN_SOFT_BUDGET);
+    const reparsed = parseDiagnosticsBundle(compactedMd);
+    expect(reparsed).not.toBeNull();
+    expect(reparsed!.recentEvents).toHaveLength(10);
+    expect(reparsed!.locators.map((l) => l.name)).toEqual(['used-post']);
   });
 });

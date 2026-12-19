@@ -292,10 +292,18 @@ export async function startSite<P, F extends PageFactory<P>>(
       !bootAccountId.includes('/'),
   );
 
+  const bootStartMs = performance.now();
+  const initialReadyState: DocumentReadyState =
+    typeof document === 'undefined' ? 'complete' : document.readyState;
+  let featuresStartedMs: number | null = null;
+
   setSiteThemeCss(site.themeCss);
-  if (site.themeMapping && hintedEnabled) {
-    applyEarlyThemeCss(bootPrefix);
-  }
+  const earlyThemeCacheHit = Boolean(
+    site.themeMapping && hintedEnabled && applyEarlyThemeCss(bootPrefix),
+  );
+  const syncBootInfo = (hub: DiagnosticsHub): void => {
+    hub.setBootInfo({ initialReadyState, featuresStartedMs, earlyThemeCacheHit });
+  };
 
   let lastBadge: Badge | undefined;
   const emitBadge = (badge: Badge): void => {
@@ -524,6 +532,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       scrubPii: site.scrubPii,
       ...(getDiagnosticsEnv ? { loadEnvInfo: () => getDiagnosticsEnv(site.id) } : {}),
     });
+    syncBootInfo(diagHub);
     const page = site.createPage(
       data,
       () => platform.installPageWorld(site.id),
@@ -709,11 +718,11 @@ export async function startSite<P, F extends PageFactory<P>>(
   registerCleanup(platform.onPopupStateRequest?.(async () => (await readPopupTabState()).state));
 
   registerCleanup(
-    platform.onDiagnosticsRequest?.(async (includeAudit) => {
+    platform.onDiagnosticsRequest?.(async (reqOpts) => {
       if (disposed) {
         return null;
       }
-      const getEnv = platform.getDiagnosticsEnv;
+      const getEnv = reqOpts.includeEnvInfo ? platform.getDiagnosticsEnv : undefined;
       const [settings, envInfo] = await Promise.all([
         resolveBootSettings(),
         getEnv ? getEnv(site.id).catch(() => undefined) : Promise.resolve(undefined),
@@ -758,8 +767,8 @@ export async function startSite<P, F extends PageFactory<P>>(
       }
       runtime.ensurePanels();
       return runtime.diagHub.collectV2({
-        includeAudit,
-        detailedDocks: true,
+        includeAudit: reqOpts.includeAudit === true,
+        detailedDocks: reqOpts.detailedDocks === true,
         ...(envInfo ? { envInfo } : {}),
       });
     }),
@@ -906,6 +915,10 @@ export async function startSite<P, F extends PageFactory<P>>(
       }
     }
     const failed = await current.runner.start();
+    if (featuresStartedMs === null) {
+      featuresStartedMs = Math.max(0, Math.round(performance.now() - bootStartMs));
+    }
+    syncBootInfo(current.diagHub);
     if (disposed) {
       return [];
     }
