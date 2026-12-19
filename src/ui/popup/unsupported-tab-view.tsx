@@ -326,6 +326,13 @@ export function UnsupportedTabView({
                     Reload tab
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="qp-btn"
+                  onClick={() => onOpenSettings('Diagnostics')}
+                >
+                  Diagnostics
+                </button>
               </div>
               <p className="qp-permission-hint">
                 In Safari, you can also enable access in Safari → Settings → Extensions.

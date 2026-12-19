@@ -370,8 +370,130 @@ describe('Phase 2 Element Forensics & Picker', () => {
       abortCtrl.abort();
       expect(await abortPromise).toBeNull();
       expect(document.querySelector(`[${OWN_ATTR}="element-picker"]`)).toBeNull();
+      expect(document.querySelector('#feed_sanity_picker_cursor')).toBeNull();
     } finally {
       document.elementsFromPoint = origEfp;
     }
+  });
+
+  it('supports ArrowUp/ArrowDown stepping, Enter confirm, [ / ] layer cycling, HUD top-edge auto-dodge, and 3s delayed capture', async () => {
+    const outer = document.createElement('section');
+    outer.setAttribute('role', 'article');
+    const middle = document.createElement('div');
+    const inner = document.createElement('span');
+    const behind = document.createElement('aside');
+    middle.append(inner);
+    outer.append(middle);
+    document.body.append(outer, behind);
+
+    const origEfp = document.elementsFromPoint;
+    const origRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    document.elementsFromPoint = () => [inner, behind, document.body];
+
+    try {
+      // Hover near top edge (y < 88) docks HUD to bottom; ArrowUp steps to parent; ArrowDown steps back; Enter confirms.
+      const stepPromise = pickElementForDiagnostics(document);
+      const overlay = document.querySelector(`[${OWN_ATTR}="element-picker"]`);
+      const hud = overlay?.shadowRoot?.querySelector('.fs-pick-hud');
+      expect(document.querySelector('#feed_sanity_picker_cursor')).not.toBeNull();
+
+      document.dispatchEvent(new MouseEvent('pointermove', { clientX: 40, clientY: 20 }));
+      expect(hud?.getAttribute('data-dock')).toBe('bottom');
+      // Moving across top center keeps HUD docked at bottom (no chase bug).
+      document.dispatchEvent(new MouseEvent('pointermove', { clientX: 500, clientY: 20 }));
+      expect(hud?.getAttribute('data-dock')).toBe('bottom');
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+      const stepped = await stepPromise;
+      expect(stepped?.element).toBe(middle);
+      expect(document.querySelector('#feed_sanity_picker_cursor')).toBeNull();
+
+      // Layer cycling (`]`) picks element behind the top hit.
+      const layerPromise = pickElementForDiagnostics(document);
+      document.dispatchEvent(new MouseEvent('pointermove', { clientX: 40, clientY: 200 }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+      document.dispatchEvent(new MouseEvent('click', { clientX: 40, clientY: 200, bubbles: true }));
+      const layered = await layerPromise;
+      expect(layered?.element).toBe(behind);
+
+      // 3s delay button yields clicks & non-Escape keys for 3 seconds, then captures target under last pointer.
+      vi.useFakeTimers();
+      try {
+        const delayPromise = pickElementForDiagnostics(document);
+        const delayOverlay = document.querySelector(`[${OWN_ATTR}="element-picker"]`);
+        const buttons = [...(delayOverlay?.shadowRoot?.querySelectorAll('button') ?? [])];
+        const delayBtn = buttons.find((b) => b.textContent === '3s delay');
+        expect(delayBtn).toBeTruthy();
+
+        document.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 220 }));
+        delayBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+        expect(delayBtn!.getAttribute('data-active')).toBe('true');
+
+        // Enter during 3s delay must NOT finish picker early so user can open keyboard menus.
+        let resolvedEarly = false;
+        void delayPromise.then(() => {
+          resolvedEarly = true;
+        });
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await Promise.resolve();
+        expect(resolvedEarly).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(3000);
+        const delayed = await delayPromise;
+        expect(delayed?.element).toBe(inner);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      document.elementsFromPoint = origEfp;
+      globalThis.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it('marks only direct shadow-boundary crossings in localSubtree so nested light children do not inherit shadowBoundary', () => {
+    const host = document.createElement('div');
+    const sr = host.attachShadow({ mode: 'open' });
+    const link = document.createElement('a');
+    const label = document.createElement('span');
+    label.textContent = 'Sponsored';
+    link.append(label);
+    sr.append(link);
+    document.body.append(host);
+
+    const card = extractElementForensics(host, { point: { x: 10, y: 10 } });
+    expect(card.localSubtree[0]?.tag).toBe('a');
+    expect(card.localSubtree[0]?.shadowBoundary).toBe('open');
+    expect(card.localSubtree[0]?.parentIdx).toBe(-1);
+    expect(card.localSubtree[1]?.tag).toBe('span');
+    expect(card.localSubtree[1]?.shadowBoundary).toBeUndefined();
+    expect(card.localSubtree[1]?.parentIdx).toBe(0);
+  });
+
+  it('climbs beyond 12 wrapper divs to include the nearest semantic landmark ancestor', () => {
+    const article = document.createElement('div');
+    article.setAttribute('role', 'article');
+    article.setAttribute('data-testid', 'deep-fb-post');
+    let cur: HTMLElement = article;
+    for (let i = 0; i < 16; i++) {
+      const wrapper = document.createElement('div');
+      cur.append(wrapper);
+      cur = wrapper;
+    }
+    const leaf = document.createElement('span');
+    cur.append(leaf);
+    document.body.append(article);
+
+    const card = extractElementForensics(leaf, { point: { x: 10, y: 10 } });
+    expect(card.ancestors.length).toBe(13);
+    expect(card.ancestors.at(-1)?.role).toBe('article');
+    expect(card.ancestors.at(-1)?.testId).toBe('deep-fb-post');
   });
 });

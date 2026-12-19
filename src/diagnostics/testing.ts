@@ -2,7 +2,14 @@
 
 import type { LocatorStats, StrategyStats } from '../core/locator';
 import type { Diagnostics } from './collect';
-import type { DiagnosticsReportV2 } from './schema';
+import type {
+  DiagnosticsReportV2,
+  DockDiagnosticsSnapshot,
+  ElementForensicCard,
+  FilterScopeDiagnostics,
+  NetworkTapDiagnosticsSnapshot,
+  ThemingDiagnosticsSnapshot,
+} from './schema';
 
 export const NOW = Date.UTC(2026, 10, 14, 12);
 
@@ -127,5 +134,124 @@ export const diagnosticsV2 = (
   docks: [],
   locators: [],
   recentEvents: [],
+  ...changes,
+});
+
+/** Composable `ElementForensicCard` builder for tests. */
+export const forensicCard = (
+  changes: Partial<Omit<ElementForensicCard, 'styles'>> & {
+    readonly styles?: Partial<ElementForensicCard['styles']>;
+  } = {},
+): ElementForensicCard => {
+  const { styles, ...rest } = changes;
+  return {
+    pickedAtViewport: { x: 400, y: 300 },
+    target: { tag: 'div', role: 'article' },
+    ancestors: [{ tag: 'main' }],
+    localSubtree: [],
+    styles: {
+      rect: { x: 100, y: 200, w: 500, h: 120 },
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      position: 'relative',
+      zIndex: 'auto',
+      overflow: 'visible',
+      backdropFilter: 'none',
+      transform: 'none',
+      isolation: 'auto',
+      pointerEvents: 'auto',
+      color: 'rgb(240, 240, 240)',
+      backgroundColor: 'rgb(24, 24, 27)',
+      parentBackgroundColor: 'rgb(15, 23, 42)',
+      bgDeltaL: 0.08,
+      textContrastRatio: 14.5,
+      boxShadow: 'none',
+      cssVars: {},
+      ...styles,
+    },
+    winningRules: [],
+    matchingLocators: [],
+    ...rest,
+  };
+};
+
+/** Composable `ThemingDiagnosticsSnapshot` builder for tests. */
+export const themingDiagnostics = (
+  changes: Partial<ThemingDiagnosticsSnapshot> = {},
+): ThemingDiagnosticsSnapshot => ({
+  mode: 'preset',
+  themeId: 'midnight-slate',
+  palette: {
+    colorScheme: 'dark',
+    background: '#111827',
+    surface: '#1f2937',
+    surfaceAlt: '#374151',
+    text: '#f9fafb',
+    accent: '#38bdf8',
+  },
+  hostScheme: { detected: 'dark', confirmed: true, source: 'computed' },
+  effectsMode: 'full',
+  backdrop: {
+    key: null,
+    surfaceFinish: 'solid',
+    connected: false,
+    renderer: 'none',
+    glslErrorCount: 0,
+    lastGlslError: null,
+  },
+  cssom: {
+    readableSheets: 4,
+    crossOriginSkippedSheets: 0,
+    adaptiveRulesGenerated: 6,
+    ruleCapHit: false,
+  },
+  healer: {
+    active: true,
+    deferred: false,
+    healedElements: 2,
+    pendingQueue: 0,
+    dynamicRings: 0,
+  },
+  customCssBytes: 0,
+  hasExternalCssUrl: false,
+  ...changes,
+});
+
+/** Composable `DockDiagnosticsSnapshot` builder for tests. */
+export const dockSnapshot = (
+  changes: Partial<DockDiagnosticsSnapshot> = {},
+): DockDiagnosticsSnapshot => ({
+  tagPrefix: 'fb-feed',
+  visible: true,
+  placement: { right: 16, bottom: 16, dockHeight: 40 },
+  resolveSteps: 1,
+  hitMaxSteps: false,
+  matchedObstacles: [],
+  cornerStackHits: [],
+  ...changes,
+});
+
+/** Composable `NetworkTapDiagnosticsSnapshot` builder for tests. */
+export const networkTapSnapshot = (
+  changes: Partial<NetworkTapDiagnosticsSnapshot> = {},
+): NetworkTapDiagnosticsSnapshot => ({
+  active: true,
+  rules: [],
+  totalMatched: 0,
+  totalTransformed: 0,
+  totalErrors: 0,
+  ...changes,
+});
+
+/** Composable `FilterScopeDiagnostics` builder for tests. */
+export const filterScopeDiagnostics = (
+  changes: Partial<FilterScopeDiagnostics> = {},
+): FilterScopeDiagnostics => ({
+  scope: 'feed',
+  active: true,
+  paused: false,
+  guardTripped: false,
+  ledger: { total: 0, items: 0, aux: 0, shields: 0, buckets: {} },
   ...changes,
 });

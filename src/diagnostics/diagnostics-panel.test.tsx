@@ -556,7 +556,7 @@ describe('DiagnosticsPanel', () => {
     expect(issueLink.rel).toBe('noopener noreferrer');
   });
 
-  it('renders standalone mode with blank GitHub issue link, no pinpoint button, and live-tab fallback', async () => {
+  it('renders standalone mode with offline banner, disabled pinpoint button, blank GitHub issue link, and live-tab fallback', async () => {
     const baseSnap = diagnostics({ site: 'reddit', pageType: 'detached' });
     const detachedReport = diagnosticsV2(
       {
@@ -595,7 +595,9 @@ describe('DiagnosticsPanel', () => {
       />,
     );
 
-    expect(screen.queryByRole('button', { name: 'Pinpoint element' })).toBeNull();
+    const pinpointBtn = button('Pinpoint element');
+    expect(pinpointBtn.disabled).toBe(true);
+    expect(screen.getByText(/Offline snapshot — open a Reddit tab/i)).toBeTruthy();
     const issueLink = screen.getByRole<HTMLAnchorElement>('link', { name: 'Open GitHub issue' });
     expect(issueLink.href).toBe(ISSUES_URL);
     expect(issueLink.target).toBe('_blank');
@@ -608,6 +610,52 @@ describe('DiagnosticsPanel', () => {
         includeEnvInfo: false,
       });
     });
+  });
+
+  it('auto-enables theme audit for Theme or visual issue type, flips Copy report to Copied ✓, and shows privacy summary', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const baseSnap = diagnostics({ locators: [locator('feed-slot')] });
+    const auditCalls: boolean[] = [];
+    const collectV2 = (opts?: { readonly includeAudit?: boolean }): DiagnosticsReportV2 => {
+      auditCalls.push(opts?.includeAudit === true);
+      return diagnosticsV2({}, baseSnap);
+    };
+
+    render(
+      <DiagnosticsPanel
+        value="{}"
+        onChange={() => undefined}
+        collect={() => baseSnap}
+        collectV2={collectV2}
+        check={(typed) => checkOverrides(typed, ['post'])}
+      />,
+    );
+
+    // Healthy state collapses Technical details by default until expanded.
+    expect(screen.queryByText('Environment & Page Bridge')).toBeNull();
+    await user.click(button(/Technical details/));
+    expect(screen.getByText('Environment & Page Bridge')).toBeTruthy();
+
+    // Selecting "Theme or visual" automatically enables the live theme & contrast audit checkbox.
+    const auditCheckbox = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: /Include live theme & contrast audit/i,
+    });
+    expect(auditCheckbox.checked).toBe(false);
+    await user.click(button('Theme or visual'));
+    expect(auditCheckbox.checked).toBe(true);
+    expect(auditCalls.at(-1)).toBe(true);
+
+    // Preview shows the explicit privacy summary strip.
+    await user.click(button(/Preview scrubbed bug report/));
+    expect(screen.getByText(/Included: .*Stripped: URLs, usernames/i)).toBeTruthy();
+
+    // Copying flips the button label to "Copied ✓" and promotes Open GitHub issue.
+    await user.click(button('Copy report'));
+    expect(await screen.findByRole('button', { name: 'Copied ✓' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open GitHub issue' }).className).toContain('primary');
   });
 });
 

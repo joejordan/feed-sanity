@@ -16,7 +16,7 @@ import css from './diagnostics-panel.css?inline';
 import { getDiagnosticsHub } from './hub';
 import { checkOverrides, overridesText } from './overrides';
 import { Locators, OverridesEditor } from './panel/locators';
-import { HealthOverview } from './panel/overview';
+import { HealthOverview, summarizeSnapshotAlerts } from './panel/overview';
 import { PinpointedElementCard } from './panel/pinpoint-card';
 import { ExtraSections, Facts, Features, Posts, RuntimeSummaryCards } from './panel/sections';
 import { diagnosticsReport, neverFound } from './report';
@@ -30,6 +30,57 @@ import {
 
 /** How often the numbers are read again while the section is shown. */
 export const REFRESH_MS = 2000;
+const COPIED_RESET_MS = 3000;
+
+type IssueKind = 'ad' | 'theme' | 'layout' | 'broken';
+
+const ISSUE_KINDS: ReadonlyArray<{
+  readonly id: IssueKind;
+  readonly label: string;
+  readonly tip: string;
+}> = [
+  {
+    id: 'ad',
+    label: 'Ad or filter',
+    tip: 'Tip: Click Pinpoint element on the leaked ad or post, then Copy report.',
+  },
+  {
+    id: 'theme',
+    label: 'Theme or visual',
+    tip: 'Live theme & contrast audit auto-enabled — click Pinpoint element on the misstyled element.',
+  },
+  {
+    id: 'layout',
+    label: 'Layout or dock',
+    tip: 'Tip: Open the overlapping chat/menu (use 3s delay inside Pinpoint if needed), then Copy report.',
+  },
+  {
+    id: 'broken',
+    label: 'Not working',
+    tip: 'Tip: Click Copy report below and paste it into a new GitHub issue.',
+  },
+];
+
+function summarizePreviewPrivacy(v2: DiagnosticsReportV2 | undefined): string {
+  const included = ['env', 'config', 'features'];
+  if (v2) {
+    if (v2.filters.length > 0) {
+      included.push('filter counts');
+    }
+    if (v2.theming) {
+      included.push(v2.theming.audit ? 'theme + contrast audit' : 'theme state');
+    }
+    if (v2.docks.length > 0) {
+      included.push('dock geometry');
+    }
+    if (v2.inspectedElement) {
+      included.push(
+        `pinpointed DOM (${v2.inspectedElement.ancestors.length} ancestors, ${v2.inspectedElement.localSubtree.length} children)`,
+      );
+    }
+  }
+  return `Included: ${included.join(', ')} · Stripped: URLs, usernames, emails, post/DM text, and mute keywords.`;
+}
 
 /** Whether the report was copied, or the report to copy by hand when it could not be. */
 type Copied = { copied: true } | { failed: string };
@@ -186,16 +237,33 @@ export function DiagnosticsPanel({
   const [inspectedElement, setInspectedElement] = useState<ElementForensicCard | undefined>();
   const [picking, setPicking] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const diagnostics = snapshot.base;
+  const v2Snapshot = snapshot.v2;
+  const auditDisabled = Boolean(
+    v2Snapshot && (!v2Snapshot.site.attached || v2Snapshot.theming?.mode === 'site-default'),
+  );
+  const effectiveIncludeAudit = includeAudit && !auditDisabled;
+  const healthAlerts = useMemo(
+    () => summarizeSnapshotAlerts(diagnostics, v2Snapshot, scrubMessage),
+    [diagnostics, v2Snapshot, scrubMessage],
+  );
+  const hasAlerts = healthAlerts.critical.length + healthAlerts.warnings.length > 0;
+
   const [copy, setCopy] = useState<Copied>();
+  const [copiedRecently, setCopiedRecently] = useState(false);
+  const [issueKind, setIssueKind] = useState<IssueKind>('ad');
   const [livePaused, setLivePaused] = useState(false);
   const trimmed = value.trim();
   const [inspectorOpen, setInspectorOpen] = useState(
     () => Boolean(consumePendingInspector?.()) || (trimmed !== '' && trimmed !== '{}'),
   );
+  const detailsToggledRef = useRef(false);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(hasAlerts);
   const mountedRef = useRef(true);
   const liveSeqRef = useRef(0);
-  const includeAuditRef = useRef(includeAudit);
-  includeAuditRef.current = includeAudit;
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const includeAuditRef = useRef(effectiveIncludeAudit);
+  includeAuditRef.current = effectiveIncludeAudit;
   const envInfoRef = useRef<DiagnosticsEnvInfo | undefined>(envInfo);
   envInfoRef.current = envInfo;
   const inspectedElementRef = useRef<ElementForensicCard | undefined>(undefined);
@@ -207,11 +275,34 @@ export function DiagnosticsPanel({
       mountedRef.current = false;
       pickAbortRef.current?.abort();
       pickAbortRef.current = null;
+      if (copyTimerRef.current !== undefined) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = undefined;
+      }
     };
   }, []);
 
-  const diagnostics = snapshot.base;
-  const v2Snapshot = snapshot.v2;
+  useEffect(() => {
+    if (hasAlerts && !detailsToggledRef.current) {
+      setDetailsOpen(true);
+    }
+  }, [hasAlerts]);
+
+  useEffect(() => {
+    if (auditDisabled && includeAudit) {
+      setIncludeAudit(false);
+      setSnapshot((prev) => {
+        if (!prev.v2?.theming?.audit) {
+          return prev;
+        }
+        const { audit: _staleAudit, ...restTheming } = prev.v2.theming;
+        return {
+          base: prev.base,
+          v2: { ...prev.v2, theming: restTheming },
+        };
+      });
+    }
+  }, [auditDisabled, includeAudit]);
 
   useEffect(() => {
     if (!loadEnvInfo) {
@@ -349,7 +440,7 @@ export function DiagnosticsPanel({
     if (loadLiveReport) {
       const seq = ++liveSeqRef.current;
       const remote = await loadLiveReport({
-        includeAudit,
+        includeAudit: effectiveIncludeAudit,
         detailedDocks: true,
         includeEnvInfo: true,
       }).catch(() => null);
@@ -368,7 +459,7 @@ export function DiagnosticsPanel({
       const nextBase = collect();
       const report = collectV2({
         base: nextBase,
-        includeAudit,
+        includeAudit: effectiveIncludeAudit,
         detailedDocks: true,
         ...(envInfo ? { envInfo } : {}),
         ...(inspectedElement ? { inspectedElement } : {}),
@@ -397,7 +488,7 @@ export function DiagnosticsPanel({
         inspectedElementRef.current = card;
         setInspectedElement(card);
         setPreviewOpen(true);
-        applyLocalSnapshot(includeAudit, true);
+        applyLocalSnapshot(effectiveIncludeAudit, true);
       }
     } catch {
       // Ignore lazy-chunk or picker errors (e.g. invalidated extension context).
@@ -414,13 +505,26 @@ export function DiagnosticsPanel({
   const clearInspectedElement = () => {
     inspectedElementRef.current = undefined;
     setInspectedElement(undefined);
-    applyLocalSnapshot(includeAudit, false);
+    applyLocalSnapshot(effectiveIncludeAudit, false);
   };
 
   const copyReport = async () => {
     const { text } = await buildExportReport();
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) {
+        return;
+      }
+      setCopiedRecently(true);
+      if (copyTimerRef.current !== undefined) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = undefined;
+        if (mountedRef.current) {
+          setCopiedRecently(false);
+        }
+      }, COPIED_RESET_MS);
       if (notify) {
         setCopy(undefined);
         notify('The report is copied. No names, post text, or page addresses are included.');
@@ -428,7 +532,9 @@ export function DiagnosticsPanel({
         setCopy({ copied: true });
       }
     } catch {
-      setCopy({ failed: text });
+      if (mountedRef.current) {
+        setCopy({ failed: text });
+      }
     }
   };
 
@@ -440,16 +546,27 @@ export function DiagnosticsPanel({
     });
   };
 
-  const brokenCount = diagnostics.locators.filter(neverFound).length;
-  const overriddenCount = diagnostics.locators.filter((l) => l.overridden).length;
-  let locatorBadge: ReturnType<typeof Badge> | undefined;
-  if (brokenCount > 0) {
-    locatorBadge = <Badge tone="warning">{brokenCount} never found</Badge>;
-  } else if (overriddenCount > 0) {
-    locatorBadge = <Badge tone="accent">{overriddenCount} custom</Badge>;
-  } else if (diagnostics.locators.length > 0) {
-    locatorBadge = <Badge>{diagnostics.locators.length}</Badge>;
-  }
+  const locatorBadge = useMemo(() => {
+    let brokenCount = 0;
+    let overriddenCount = 0;
+    for (const loc of diagnostics.locators) {
+      if (neverFound(loc)) {
+        brokenCount++;
+      }
+      if (loc.overridden) {
+        overriddenCount++;
+      }
+    }
+    if (brokenCount > 0) {
+      return <Badge tone="warning">{brokenCount} never found</Badge>;
+    }
+    if (overriddenCount > 0) {
+      return <Badge tone="accent">{overriddenCount} custom</Badge>;
+    }
+    if (diagnostics.locators.length > 0) {
+      return <Badge>{diagnostics.locators.length}</Badge>;
+    }
+  }, [diagnostics.locators]);
 
   const previewText = useMemo(() => {
     if (!previewOpen) {
@@ -460,19 +577,36 @@ export function DiagnosticsPanel({
       : diagnosticsReport(diagnostics, scrubMessage, scrubPageType);
   }, [previewOpen, v2Snapshot, diagnostics, scrubMessage, scrubPageType]);
 
+  const activeIssueMeta = ISSUE_KINDS.find((k) => k.id === issueKind) ?? ISSUE_KINDS[0]!;
+  const activeIssueTip =
+    issueKind === 'theme' && auditDisabled
+      ? 'Tip: Open a live tab with an active theme to run the contrast audit, or Copy report as-is.'
+      : activeIssueMeta.tip;
+  const privacySummary = useMemo(() => summarizePreviewPrivacy(v2Snapshot), [v2Snapshot]);
+
+  const selectIssueKind = (next: IssueKind) => {
+    setIssueKind(next);
+    if (next === 'theme' && !auditDisabled && !includeAudit) {
+      setIncludeAudit(true);
+      refreshNow(true, previewOpen, true);
+    }
+  };
+
   return (
     <section className="diag">
       <div data-fs-jump-id="copy-report">
         <HealthOverview
           diagnostics={diagnostics}
           {...(v2Snapshot ? { v2: v2Snapshot } : {})}
+          alerts={healthAlerts}
           scrubMessage={scrubMessage}
           itemNoun={itemNoun}
           refreshMs={REFRESH_MS}
           livePaused={livePaused}
           picking={picking}
+          copied={copiedRecently}
           onToggleLive={() => setLivePaused((paused) => !paused)}
-          onRefresh={() => refreshNow(includeAudit, true)}
+          onRefresh={() => refreshNow(effectiveIncludeAudit, true)}
           {...(pinpointElement ? { onPinpoint: () => void handlePinpoint() } : {})}
           onCopy={() => void copyReport()}
           {...(collectV2 ? { onDownload: downloadReport } : {})}
@@ -480,31 +614,51 @@ export function DiagnosticsPanel({
       </div>
 
       {collectV2 && (
-        <div className="diag-export-bar">
-          <label className="diag-check">
-            <input
-              type="checkbox"
-              checked={includeAudit}
-              onChange={(event) => {
-                const next = event.target.checked;
-                setIncludeAudit(next);
-                refreshNow(next, previewOpen, next);
-              }}
-            />
-            Include live theme &amp; contrast audit in report
-          </label>
-          <span className="diag-help">
-            Strictly scrubbed locally — no usernames, post text, keywords, or URLs.
-          </span>
-          <a
-            className="button"
-            href={ISSUES_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ textDecoration: 'none' }}
-          >
-            Open GitHub issue
-          </a>
+        <div className="diag-report-guide">
+          <div className="diag-issue-row">
+            <span className="diag-issue-label">What&apos;s broken?</span>
+            <div className="diag-issue-pills" role="group" aria-label="Issue type">
+              {ISSUE_KINDS.map((kind) => (
+                <button
+                  key={kind.id}
+                  type="button"
+                  className="diag-pill"
+                  aria-pressed={issueKind === kind.id}
+                  onClick={() => selectIssueKind(kind.id)}
+                >
+                  {kind.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="diag-help">{activeIssueTip}</p>
+          <div className="diag-export-row">
+            <label className="diag-check" data-disabled={auditDisabled ? 'true' : undefined}>
+              <input
+                type="checkbox"
+                checked={effectiveIncludeAudit}
+                disabled={auditDisabled}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setIncludeAudit(next);
+                  refreshNow(next, previewOpen, next);
+                }}
+              />
+              Include live theme &amp; contrast audit in report
+              {auditDisabled && (
+                <span className="diag-audit-note">(needs an active theme on a live tab)</span>
+              )}
+            </label>
+            <a
+              className={copiedRecently ? 'button primary' : 'button'}
+              href={ISSUES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open GitHub issue
+              <span aria-hidden="true"> →</span>
+            </a>
+          </div>
         </div>
       )}
 
@@ -534,18 +688,6 @@ export function DiagnosticsPanel({
         <PinpointedElementCard card={inspectedElement} onClear={clearInspectedElement} />
       )}
 
-      {v2Snapshot && <RuntimeSummaryCards v2={v2Snapshot} />}
-
-      <Features diagnostics={diagnostics} scrubMessage={scrubMessage} />
-      <Posts diagnostics={diagnostics} itemNoun={itemNoun} />
-      <ExtraSections diagnostics={diagnostics} scrubMessage={scrubMessage} />
-      <Facts
-        diagnostics={diagnostics}
-        {...(v2Snapshot ? { v2: v2Snapshot } : {})}
-        scrubMessage={scrubMessage}
-        scrubPageType={scrubPageType}
-      />
-
       {collectV2 && (
         <SettingCard>
           <Disclosure
@@ -555,12 +697,13 @@ export function DiagnosticsPanel({
               const next = !previewOpen;
               setPreviewOpen(next);
               if (next) {
-                refreshNow(includeAudit, true);
+                refreshNow(effectiveIncludeAudit, true);
               }
             }}
           >
             <div className="diag-drawer-pad">
-              <div className="diag-export-bar" style={{ marginBottom: '8px' }}>
+              <div className="diag-privacy-strip">{privacySummary}</div>
+              <div className="diag-export-bar">
                 <span className="diag-help">
                   {(previewText.length / 1024).toFixed(1)} KB / 64 KB GitHub limit · live refresh
                   paused while reading
@@ -571,7 +714,7 @@ export function DiagnosticsPanel({
                 <button
                   className="button"
                   type="button"
-                  onClick={() => refreshNow(includeAudit, true)}
+                  onClick={() => refreshNow(effectiveIncludeAudit, true)}
                 >
                   Refresh preview
                 </button>
@@ -587,6 +730,31 @@ export function DiagnosticsPanel({
           </Disclosure>
         </SettingCard>
       )}
+
+      <SettingCard>
+        <Disclosure
+          label="Technical details"
+          badge={hasAlerts ? <Badge tone="warning">Alerts</Badge> : undefined}
+          open={detailsOpen}
+          onToggle={() => {
+            detailsToggledRef.current = true;
+            setDetailsOpen((open) => !open);
+          }}
+        >
+          <div className="diag-details-stack">
+            {v2Snapshot && <RuntimeSummaryCards v2={v2Snapshot} />}
+            <Features diagnostics={diagnostics} scrubMessage={scrubMessage} />
+            <Posts diagnostics={diagnostics} itemNoun={itemNoun} />
+            <ExtraSections diagnostics={diagnostics} scrubMessage={scrubMessage} />
+            <Facts
+              diagnostics={diagnostics}
+              {...(v2Snapshot ? { v2: v2Snapshot } : {})}
+              scrubMessage={scrubMessage}
+              scrubPageType={scrubPageType}
+            />
+          </div>
+        </Disclosure>
+      </SettingCard>
 
       <SettingCard jumpId="locator-overrides">
         <Disclosure

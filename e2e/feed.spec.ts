@@ -288,6 +288,10 @@ test('shows the running features and the post counts under Diagnostics', async (
   await pressToolbarButton();
 
   await dialog(page).getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const detailsBtn = dialog(page).getByRole('button', { name: /Technical details/ });
+  if ((await detailsBtn.getAttribute('aria-expanded')) === 'false') {
+    await detailsBtn.click();
+  }
 
   const postFilters = dialog(page).getByRole('row', { name: /post_filters/ });
   await expect(postFilters.getByRole('cell', { name: 'running', exact: true })).toBeVisible();
@@ -321,6 +325,10 @@ test('says under Diagnostics when post detection has not started', async ({
   await pressToolbarButton();
 
   await dialog(page).getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const detailsBtn = dialog(page).getByRole('button', { name: /Technical details/ });
+  if ((await detailsBtn.getAttribute('aria-expanded')) === 'false') {
+    await detailsBtn.click();
+  }
 
   await expect(dialog(page).getByText(/^Post detection has not started/)).toBeVisible();
 });

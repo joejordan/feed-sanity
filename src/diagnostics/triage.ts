@@ -6,7 +6,12 @@
 // Uses explicit `.ts` imports of zero-DOM modules so Node's native TypeScript
 // runner can import this directly from `scripts/diag-inspect.mjs` with zero build step.
 
-import type { DiagnosticsReportV2, ElementForensicCard, SanitizedNode } from './schema.ts';
+import type {
+  CompactRect,
+  DiagnosticsReportV2,
+  ElementForensicCard,
+  SanitizedNode,
+} from './schema.ts';
 import { MIN_INSET_SURFACE_DELTA_L, WCAG_AA_TEXT_CONTRAST } from '../core/theming/color.ts';
 import { DOM_AD_DISCLOSURE_KEYWORDS, sanitizeSiteId } from './schema.ts';
 import { isPlainRecord as isRecord } from './schema-codec.ts';
@@ -15,10 +20,37 @@ import { validateDiagnosticsReportV2 } from './schema-validate.ts';
 export const MAX_DIAG_INPUT_CHARS = 2 * 1024 * 1024;
 const MUTATION_STORM_THRESHOLD = 200;
 const LOW_AUDIT_SCORE_THRESHOLD = 95;
-const MAX_FIXTURE_ANCESTORS = 12;
+// Matches `MAX_ANCESTORS` (12) + 1 trailing semantic landmark appended by deep-DOM climbing.
+const MAX_FIXTURE_ANCESTORS = 13;
 const MAX_FIXTURE_SUBTREE_NODES = 8;
 const MAX_FIXTURE_CLASSES = 12;
 const MAX_FIXTURE_ARIA_ATTRS = 16;
+
+// Built-in HTML tags allowed by the DOM spec to host an open ShadowRoot (plus custom elements with `-`).
+const SHADOW_HOSTABLE_TAGS = new Set([
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+]);
+
+function canHostShadowRoot(tag: string): boolean {
+  return tag.includes('-') || SHADOW_HOSTABLE_TAGS.has(tag);
+}
 
 const FORBIDDEN_FIXTURE_TAGS = new Set([
   'applet',
@@ -38,6 +70,8 @@ const FORBIDDEN_FIXTURE_TAGS = new Set([
 
 const SAFE_ARIA_STATE_KEY = /^aria-[a-z-]+$/;
 const SAFE_ARIA_STATE_VALUE = /^[a-z0-9 _:-]{1,40}$/i;
+const SAFE_FS_ATTR_KEY = /^data-(?:fs|feed-sanity)-[a-z0-9-]{1,40}$/;
+const SAFE_CSS_VAR_KEY = /^--[a-zA-Z0-9_-]{1,60}$/;
 const SAFE_KEYWORD_TEXT = /^[a-z0-9 ]{1,40}$/i;
 const FENCE_OPEN = /^(`{3,})\s*([^\s`]*)(?:\s[^`]*)?$/;
 const NESTED_CARD_SURFACE_SLOTS = new Set(['leafCards', 'softSurfaces', 'feedCards']);
@@ -64,9 +98,18 @@ export interface TriageAnomaly {
   readonly ownerHint: string;
 }
 
+export interface TriageFormatOptions {
+  readonly includeFixture?: boolean;
+  readonly includeConfig?: boolean;
+  readonly includeEvents?: boolean;
+  readonly includeAll?: boolean;
+}
+
 export interface TriagePayload {
   readonly site: DiagnosticsReportV2['site'];
   readonly anomalies: readonly TriageAnomaly[];
+  readonly config?: DiagnosticsReportV2['config'];
+  readonly recentEvents?: DiagnosticsReportV2['recentEvents'];
   readonly fixture?: string;
 }
 
@@ -117,22 +160,15 @@ function stripUnsafeChars(input: string): string {
       i += next === -1 ? 1 : 2;
       continue;
     }
-    // Line terminators (\r, \n, U+2028, U+2029) -> single space.
-    if (code === 0x0a || code === 0x0d || code === 0x20_28 || code === 0x20_29) {
+    // Line terminators (\r, \n, U+2028, U+2029) and tabs -> single space.
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20_28 || code === 0x20_29) {
       if (!out.endsWith(' ')) {
         out += ' ';
       }
       i++;
       continue;
     }
-    // Skip remaining C0/DEL/C1 control characters (keep tab as a space).
-    if (code === 0x09) {
-      if (!out.endsWith(' ')) {
-        out += ' ';
-      }
-      i++;
-      continue;
-    }
+    // Skip remaining C0/DEL/C1 control characters.
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       i++;
       continue;
@@ -149,6 +185,10 @@ function safeText(value: unknown, fallback = ''): string {
 
 export type ParseBundleResult =
   | { readonly ok: true; readonly report: DiagnosticsReportV2 }
+  | { readonly ok: false; readonly error: string };
+
+export type ParseAllBundlesResult =
+  | { readonly ok: true; readonly reports: readonly DiagnosticsReportV2[] }
   | { readonly ok: false; readonly error: string };
 
 function tryParseJsonV2WithError(raw: string): ParseBundleResult | null {
@@ -175,11 +215,41 @@ function tryParseJsonV2WithError(raw: string): ParseBundleResult | null {
 }
 
 /**
- * Extracts a `DiagnosticsReportV2` payload from a raw `.json` file or pasted
- * Markdown / GitHub issue body, returning a path-exact validation error if found
- * JSON fails schema validation.
+ * Unwraps `gh issue view <n> --json body,comments` JSON envelopes into plain
+ * Markdown text so piped GitHub CLI output works without a manual `-q` filter.
  */
-export function parseDiagnosticsBundleWithError(input: string): ParseBundleResult {
+function unwrapGhIssueJsonEnvelope(trimmed: string): string | null {
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || Object.hasOwn(parsed, 'schemaVersion')) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (typeof parsed.body === 'string' && parsed.body.trim()) {
+    parts.push(parsed.body);
+  }
+  if (Array.isArray(parsed.comments)) {
+    for (const comment of parsed.comments) {
+      if (isRecord(comment) && typeof comment.body === 'string' && comment.body.trim()) {
+        parts.push(comment.body);
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join('\n\n') : null;
+}
+
+function scanDiagnosticsBundles(
+  input: string,
+  firstOnly: boolean,
+  depth = 0,
+): ParseAllBundlesResult {
   if (!input) {
     return { ok: false, error: 'Input is empty.' };
   }
@@ -195,27 +265,45 @@ export function parseDiagnosticsBundleWithError(input: string): ParseBundleResul
   }
   const direct = tryParseJsonV2WithError(trimmed);
   if (direct?.ok) {
-    return direct;
+    return { ok: true, reports: [direct.report] };
   }
   let lastError = direct?.error;
   if (!trimmed.includes('```')) {
+    if (depth === 0) {
+      const unwrapped = unwrapGhIssueJsonEnvelope(trimmed);
+      if (unwrapped) {
+        return scanDiagnosticsBundles(unwrapped, firstOnly, 1);
+      }
+    }
     return {
       ok: false,
       error: lastError ?? 'Could not find a valid fs-diag-v2 JSON bundle in the input.',
     };
   }
 
+  const reports: DiagnosticsReportV2[] = [];
   let pos = 0;
   const len = trimmed.length;
   let openFenceLen = 0;
   let acceptFence = false;
   let bodyStart = -1;
 
+  const inspectCandidate = (candidate: string): boolean => {
+    const res = tryParseJsonV2WithError(candidate);
+    if (res?.ok) {
+      reports.push(res.report);
+      return firstOnly;
+    }
+    if (res) {
+      lastError = res.error;
+    }
+    return false;
+  };
+
   while (pos < len) {
     const nl = trimmed.indexOf('\n', pos);
     const lineEnd = nl === -1 ? len : nl;
-    const rawLine = trimmed.slice(pos, lineEnd);
-    const stripped = rawLine.trim();
+    const stripped = trimmed.slice(pos, lineEnd).trim();
 
     if (openFenceLen === 0) {
       const m = FENCE_OPEN.exec(stripped);
@@ -230,15 +318,12 @@ export function parseDiagnosticsBundleWithError(input: string): ParseBundleResul
       stripped.startsWith('`'.repeat(openFenceLen)) &&
       /^`+$/.test(stripped)
     ) {
-      if (acceptFence && bodyStart <= pos) {
-        const candidate = trimmed.slice(bodyStart, pos).trim();
-        const res = tryParseJsonV2WithError(candidate);
-        if (res?.ok) {
-          return res;
-        }
-        if (res) {
-          lastError = res.error;
-        }
+      if (
+        acceptFence &&
+        bodyStart <= pos &&
+        inspectCandidate(trimmed.slice(bodyStart, pos).trim())
+      ) {
+        return { ok: true, reports };
       }
       openFenceLen = 0;
       acceptFence = false;
@@ -253,15 +338,18 @@ export function parseDiagnosticsBundleWithError(input: string): ParseBundleResul
 
   // Per CommonMark 4.5, an unclosed fenced block runs to EOF; recover if the JSON body is complete.
   if (openFenceLen > 0 && acceptFence && bodyStart >= 0 && bodyStart < len) {
-    const res = tryParseJsonV2WithError(trimmed.slice(bodyStart).trim());
-    if (res?.ok) {
-      return res;
-    }
-    if (res) {
-      lastError = res.error;
-    }
+    inspectCandidate(trimmed.slice(bodyStart).trim());
   }
 
+  if (reports.length > 0) {
+    return { ok: true, reports };
+  }
+  if (depth === 0) {
+    const unwrapped = unwrapGhIssueJsonEnvelope(trimmed);
+    if (unwrapped) {
+      return scanDiagnosticsBundles(unwrapped, firstOnly, 1);
+    }
+  }
   return {
     ok: false,
     error: lastError ?? 'Could not find a valid fs-diag-v2 JSON bundle in the input.',
@@ -269,12 +357,79 @@ export function parseDiagnosticsBundleWithError(input: string): ParseBundleResul
 }
 
 /**
+ * Extracts a `DiagnosticsReportV2` payload from a raw `.json` file or pasted
+ * Markdown / GitHub issue body, returning a path-exact validation error if found
+ * JSON fails schema validation.
+ */
+export function parseDiagnosticsBundleWithError(input: string): ParseBundleResult {
+  const res = scanDiagnosticsBundles(input, true);
+  return res.ok ? { ok: true, report: res.reports[0]! } : res;
+}
+
+/**
  * Extracts a `DiagnosticsReportV2` payload from either a raw `.json` file or
  * pasted Markdown / GitHub issue body containing a fenced JSON block.
  */
 export function parseDiagnosticsBundle(input: string): DiagnosticsReportV2 | null {
-  const res = parseDiagnosticsBundleWithError(input);
-  return res.ok ? res.report : null;
+  const res = scanDiagnosticsBundles(input, true);
+  return res.ok ? res.reports[0]! : null;
+}
+
+/**
+ * Extracts all valid `DiagnosticsReportV2` bundles from a raw `.json` payload
+ * or a multi-comment Markdown / GitHub issue thread, returning a path-exact
+ * validation error when none succeed.
+ */
+export function parseAllDiagnosticsBundlesWithError(input: string): ParseAllBundlesResult {
+  return scanDiagnosticsBundles(input, false);
+}
+
+/**
+ * Extracts all valid `DiagnosticsReportV2` bundles from a raw `.json` payload
+ * or a multi-comment Markdown / GitHub issue thread.
+ */
+export function parseAllDiagnosticsBundles(input: string): readonly DiagnosticsReportV2[] {
+  const res = scanDiagnosticsBundles(input, false);
+  return res.ok ? res.reports : [];
+}
+
+function collectDomAdSignals(el: ElementForensicCard): readonly string[] {
+  const domAdSignals: string[] = [];
+  const inspectDomNode = (node: SanitizedNode): void => {
+    const lowerAria =
+      typeof node.safeAriaLabel === 'string' ? node.safeAriaLabel.toLowerCase() : '';
+    if (lowerAria && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerAria)) {
+      domAdSignals.push(`aria-label="${lowerAria}"`);
+    }
+    const lowerTitle = typeof node.safeTitle === 'string' ? node.safeTitle.toLowerCase() : '';
+    if (lowerTitle && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerTitle)) {
+      domAdSignals.push(`title="${lowerTitle}"`);
+    }
+    const kw = extractKeywordSummary(node.textSummary)?.toLowerCase();
+    if (kw && DOM_AD_DISCLOSURE_KEYWORDS.has(kw)) {
+      domAdSignals.push(`text="${kw}"`);
+    }
+    if (Array.isArray(node.adAttrNames)) {
+      for (const attr of node.adAttrNames) {
+        if (typeof attr === 'string') {
+          const safeAttr = safeText(attr);
+          if (safeAttr) {
+            domAdSignals.push(safeAttr);
+          }
+        }
+      }
+    }
+  };
+  inspectDomNode(el.target);
+  for (const child of el.localSubtree) {
+    inspectDomNode(child);
+  }
+  return [...new Set(domAdSignals)].slice(0, 6);
+}
+
+function formatWinningRule(r: ElementForensicCard['winningRules'][number]): string {
+  const layerPart = typeof r.layer === 'string' && r.layer ? ` @layer ${safeText(r.layer)}` : '';
+  return `[${safeText(r.source, 'unknown')}${layerPart}] ${safeText(r.selector)} { ${safeText(r.property)}: ${safeText(r.value)}${r.important ? ' !important' : ''} }`;
 }
 
 /** Runs automated root-cause anomaly checks against a `DiagnosticsReportV2` bundle. */
@@ -575,7 +730,7 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
         'warning',
         'dock-stale-placement',
         `Floating dock "${dockTag}" applied position (right=${dock.appliedPlacement.right}px, bottom=${dock.appliedPlacement.bottom}px) differs from freshly computed placement (right=${dock.placement.right}px, bottom=${dock.placement.bottom}px); missed obstacle mutation/resize trigger.`,
-        'src/features/shared/scope-filter/instrument.ts & placement.ts',
+        'src/features/shared/scope-filter/instrument.ts & src/features/shared/scope-filter/placement.ts',
       );
     }
     if (Array.isArray(dock.cornerStackHits)) {
@@ -727,38 +882,8 @@ export function analyzeDiagnosticsBundle(report: DiagnosticsReportV2): readonly 
       isFiniteNumber(el.styles.rect.h) &&
       el.styles.rect.h > 4
     ) {
-      const domAdSignals: string[] = [];
-      const inspectDomNode = (node: SanitizedNode): void => {
-        const lowerAria =
-          typeof node.safeAriaLabel === 'string' ? node.safeAriaLabel.toLowerCase() : '';
-        if (lowerAria && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerAria)) {
-          domAdSignals.push(`aria-label="${lowerAria}"`);
-        }
-        const lowerTitle = typeof node.safeTitle === 'string' ? node.safeTitle.toLowerCase() : '';
-        if (lowerTitle && DOM_AD_DISCLOSURE_KEYWORDS.has(lowerTitle)) {
-          domAdSignals.push(`title="${lowerTitle}"`);
-        }
-        const kw = extractKeywordSummary(node.textSummary)?.toLowerCase();
-        if (kw && DOM_AD_DISCLOSURE_KEYWORDS.has(kw)) {
-          domAdSignals.push(`text="${kw}"`);
-        }
-        if (Array.isArray(node.adAttrNames)) {
-          for (const attr of node.adAttrNames) {
-            if (typeof attr === 'string') {
-              const safeAttr = safeText(attr);
-              if (safeAttr) {
-                domAdSignals.push(safeAttr);
-              }
-            }
-          }
-        }
-      };
-      inspectDomNode(el.target);
-      for (const child of el.localSubtree) {
-        inspectDomNode(child);
-      }
-      if (domAdSignals.length > 0) {
-        const uniqueSignals = [...new Set(domAdSignals)].slice(0, 6);
+      const uniqueSignals = collectDomAdSignals(el);
+      if (uniqueSignals.length > 0) {
         add(
           'critical',
           'element-leaked-dom-ad',
@@ -787,11 +912,37 @@ function safeFixtureTag(tag: unknown): string {
   return normalized;
 }
 
+interface FixtureNodeStyles {
+  readonly backgroundColor?: unknown;
+  readonly color?: unknown;
+  readonly display?: unknown;
+  readonly position?: unknown;
+  readonly zIndex?: unknown;
+  readonly opacity?: unknown;
+  readonly backdropFilter?: unknown;
+  readonly boxShadow?: unknown;
+  readonly borderColor?: unknown;
+  readonly backgroundImage?: unknown;
+}
+
+const DEFAULT_STYLE_VALUES: Readonly<Record<keyof FixtureNodeStyles, ReadonlySet<string>>> = {
+  backgroundColor: new Set(['']),
+  color: new Set(['']),
+  display: new Set(['', 'block', 'inline']),
+  position: new Set(['', 'static']),
+  zIndex: new Set(['', 'auto', '0']),
+  opacity: new Set(['', '1']),
+  backdropFilter: new Set(['', 'none']),
+  boxShadow: new Set(['', 'none']),
+  borderColor: new Set(['', 'rgba(0, 0, 0, 0)', 'transparent']),
+  backgroundImage: new Set(['', 'none']),
+};
+
 function emitNodeSetup(
   varName: string,
   node: SanitizedNode,
   lines: string[],
-  styles?: { readonly backgroundColor?: unknown; readonly color?: unknown },
+  styles?: FixtureNodeStyles,
 ): void {
   const safeTag = safeFixtureTag(node.tag);
   lines.push(`  const ${varName} = document.createElement('${safeTag}');`);
@@ -806,6 +957,10 @@ function emitNodeSetup(
     typeof node.safeAriaLabel === 'string' && !node.safeAriaLabel.startsWith('[redacted:')
       ? node.safeAriaLabel
       : undefined;
+  const safeTitle =
+    typeof node.safeTitle === 'string' && !node.safeTitle.startsWith('[redacted:')
+      ? node.safeTitle
+      : undefined;
   const scalarAttrs: readonly (readonly [string, unknown])[] = [
     ['role', node.role],
     ['data-testid', node.testId],
@@ -813,6 +968,7 @@ function emitNodeSetup(
     ['data-index', node.dataIndex],
     ['data-type', node.dataType],
     ['aria-label', safeAriaLabel],
+    ['title', safeTitle],
   ];
   for (const [attr, val] of scalarAttrs) {
     setAttr(attr, val);
@@ -833,32 +989,118 @@ function emitNodeSetup(
       }
     }
   }
+  if (isRecord(node.fsAttrs)) {
+    for (const [k, v] of Object.entries(node.fsAttrs).slice(0, MAX_FIXTURE_ARIA_ATTRS)) {
+      if (
+        SAFE_FS_ATTR_KEY.test(k) &&
+        typeof v === 'string' &&
+        v !== '<redacted>' &&
+        v !== '<present>'
+      ) {
+        lines.push(
+          `  ${varName}.setAttribute('${escapeSingleQuoted(k)}', '${escapeSingleQuoted(v)}');`,
+        );
+      }
+    }
+  }
   const keyword = extractKeywordSummary(node.textSummary);
   if (keyword && SAFE_KEYWORD_TEXT.test(keyword)) {
     lines.push(`  ${varName}.textContent = '${escapeSingleQuoted(keyword)}';`);
   }
-  if (typeof styles?.backgroundColor === 'string' && styles.backgroundColor) {
-    lines.push(
-      `  ${varName}.style.backgroundColor = '${escapeSingleQuoted(styles.backgroundColor)}';`,
-    );
+  if (styles) {
+    for (const key of Object.keys(DEFAULT_STYLE_VALUES) as Array<keyof FixtureNodeStyles>) {
+      const val = styles[key];
+      if (typeof val === 'string' && !DEFAULT_STYLE_VALUES[key].has(val)) {
+        lines.push(`  ${varName}.style.${key} = '${escapeSingleQuoted(val)}';`);
+      }
+    }
   }
-  if (typeof styles?.color === 'string' && styles.color) {
-    lines.push(`  ${varName}.style.color = '${escapeSingleQuoted(styles.color)}';`);
-  }
+}
+
+function hasNonZeroRect(rect: unknown): rect is CompactRect {
+  return (
+    isRecord(rect) &&
+    isFiniteNumber(rect.x) &&
+    isFiniteNumber(rect.y) &&
+    isFiniteNumber(rect.w) &&
+    isFiniteNumber(rect.h) &&
+    (rect.w > 0 || rect.h > 0)
+  );
+}
+
+export interface ScaffoldFixtureOptions {
+  /** Emit Vitest `import` and `afterEach` preamble (default `true`; `false` for extra cases in a multi-fixture file). */
+  readonly includePreamble?: boolean;
+  /** Optional suffix appended to the `it(...)` test title so multiple cases have distinct names. */
+  readonly titleSuffix?: string;
 }
 
 /**
  * Generates a copy-pasteable Happy DOM / Vitest regression test fixture from a
- * pinpointed `ElementForensicCard`'s sanitized ancestor chain and local subtree.
+ * pinpointed `ElementForensicCard`'s sanitized ancestor chain, local subtree,
+ * CSS variables, non-default styles, and bounding rect.
  */
-export function scaffoldHappyDomFixture(card: ElementForensicCard, siteId: string): string {
+export function scaffoldHappyDomFixture(
+  card: ElementForensicCard,
+  siteId: string,
+  options: ScaffoldFixtureOptions = {},
+): string {
   const safeSite = sanitizeSiteId(siteId);
-  const lines: string[] = [
-    `// Auto-scaffolded from fs-diag-v2 inspectedElement (${safeSite})`,
-    "import { expect, it } from 'vitest';",
-    '',
-    `it('reproduces ${safeSite} pinpointed element regression', () => {`,
-  ];
+  const includePreamble = options.includePreamble ?? true;
+  const suffix = options.titleSuffix ? ` ${escapeSingleQuoted(options.titleSuffix)}` : '';
+  const lines: string[] = [`// Auto-scaffolded from fs-diag-v2 inspectedElement (${safeSite})`];
+
+  // Forensics context header so maintainers have full signal inside the fixture file.
+  const deltaText = isFiniteNumber(card.styles.bgDeltaL) ? card.styles.bgDeltaL.toFixed(3) : 'n/a';
+  const contrastText = isFiniteNumber(card.styles.textContrastRatio)
+    ? `${card.styles.textContrastRatio}:1`
+    : 'n/a';
+  lines.push(`// Visual: bgDeltaL=${deltaText}, textContrast=${contrastText}`);
+  if (card.matchingLocators.length > 0) {
+    lines.push(`// Locators: ${card.matchingLocators.map((l) => safeText(l)).join(', ')}`);
+  }
+  if (card.matchedSurfaceSlots && card.matchedSurfaceSlots.length > 0) {
+    lines.push(`// Surface slots: ${card.matchedSurfaceSlots.map((s) => safeText(s)).join(', ')}`);
+  }
+  if (card.trackedItemVerdict) {
+    lines.push(
+      `// Filter verdict: scope=${safeText(card.trackedItemVerdict.scope)}, hideReason=${safeText(card.trackedItemVerdict.hideReason, 'none')}, customMatches=${card.trackedItemVerdict.matchedCustomRuleCount}`,
+    );
+  }
+  if (card.pageWorldTrace && card.pageWorldTrace.adSchemaKeysPresent.length > 0) {
+    lines.push(
+      `// Page-world ad keys: ${card.pageWorldTrace.adSchemaKeysPresent.map((k) => safeText(k)).join(', ')}`,
+    );
+  }
+  for (const r of card.winningRules.slice(-4)) {
+    lines.push(`// Winning rule: ${formatWinningRule(r)}`);
+  }
+
+  if (includePreamble) {
+    lines.push(
+      "import { afterEach, expect, it } from 'vitest';",
+      '',
+      'afterEach(() => {',
+      '  document.body.replaceChildren();',
+      "  document.documentElement.removeAttribute('style');",
+      '});',
+      '',
+    );
+  }
+  lines.push(`it('reproduces ${safeSite} pinpointed element regression${suffix}', () => {`);
+
+  // Restore captured CSS custom properties on :root so theme tokens match.
+  if (isRecord(card.styles.cssVars)) {
+    for (const [key, val] of Object.entries(card.styles.cssVars)) {
+      if (SAFE_CSS_VAR_KEY.test(key) && typeof val === 'string' && val) {
+        lines.push(
+          `  document.documentElement.style.setProperty('${escapeSingleQuoted(key)}', '${escapeSingleQuoted(val)}');`,
+        );
+      }
+    }
+  }
+
+  const rectStubs: Array<readonly [string, CompactRect]> = [];
 
   // Walk outermost -> innermost bounded ancestor chain without copying/reversing.
   const ancCount = Math.min(card.ancestors.length, MAX_FIXTURE_ANCESTORS);
@@ -898,7 +1140,10 @@ export function scaffoldHappyDomFixture(card: ElementForensicCard, siteId: strin
         : undefined,
     );
     lines.push(`  ${parentVar}.append(${varName});`);
-    if (anc.shadowBoundary === 'open') {
+    if (hasNonZeroRect(anc.rect)) {
+      rectStubs.push([varName, anc.rect]);
+    }
+    if (anc.shadowBoundary === 'open' && canHostShadowRoot(safeFixtureTag(anc.tag))) {
       const srVar = `sr${outIdx}`;
       lines.push(`  const ${srVar} = ${varName}.attachShadow({ mode: 'open' });`);
       parentVar = srVar;
@@ -910,22 +1155,57 @@ export function scaffoldHappyDomFixture(card: ElementForensicCard, siteId: strin
   emitNodeSetup('target', card.target, lines, {
     backgroundColor: card.styles.backgroundColor,
     color: card.styles.color,
+    display: card.styles.display,
+    position: card.styles.position,
+    zIndex: card.styles.zIndex,
+    opacity: card.styles.opacity,
+    backdropFilter: card.styles.backdropFilter,
+    boxShadow: card.styles.boxShadow,
+    borderColor: card.styles.borderColor,
+    backgroundImage: card.styles.backgroundImage,
   });
   lines.push(`  ${parentVar}.append(target);`);
+  if (hasNonZeroRect(card.styles.rect)) {
+    rectStubs.push(['target', card.styles.rect]);
+  }
 
-  let shadowTargetVar: string | undefined;
+  // Reconstruct localSubtree parent/child nesting via `parentIdx` (-1 = direct child of target).
+  const shadowContainers = new Map<string, string>();
+  const hostTags = new Map<string, string>([['target', safeFixtureTag(card.target.tag)]]);
+  const getAppendParent = (hostVar: string, acrossShadow: boolean): string => {
+    if (!acrossShadow || !canHostShadowRoot(hostTags.get(hostVar) ?? 'div')) {
+      return hostVar;
+    }
+    let shadowVar = shadowContainers.get(hostVar);
+    if (!shadowVar) {
+      shadowVar = `${hostVar}Shadow`;
+      shadowContainers.set(hostVar, shadowVar);
+      lines.push(`  const ${shadowVar} = ${hostVar}.attachShadow({ mode: 'open' });`);
+    }
+    return shadowVar;
+  };
+
   for (const [i, child] of card.localSubtree.slice(0, MAX_FIXTURE_SUBTREE_NODES).entries()) {
     const childVar = `child${i}`;
+    hostTags.set(childVar, safeFixtureTag(child.tag));
     emitNodeSetup(childVar, child, lines);
-    if (child.shadowBoundary === 'open') {
-      if (!shadowTargetVar) {
-        shadowTargetVar = 'targetShadow';
-        lines.push(`  const ${shadowTargetVar} = target.attachShadow({ mode: 'open' });`);
-      }
-      lines.push(`  ${shadowTargetVar}.append(${childVar});`);
-    } else {
-      lines.push(`  target.append(${childVar});`);
-    }
+    const parentHost =
+      typeof child.parentIdx === 'number' &&
+      Number.isInteger(child.parentIdx) &&
+      child.parentIdx >= 0 &&
+      child.parentIdx < i
+        ? `child${child.parentIdx}`
+        : 'target';
+    const appendTarget = getAppendParent(parentHost, child.shadowBoundary === 'open');
+    lines.push(`  ${appendTarget}.append(${childVar});`);
+  }
+
+  for (const [varName, rect] of rectStubs) {
+    lines.push(
+      `  Object.defineProperty(${varName}, 'getBoundingClientRect', {`,
+      `    value: () => ({ left: ${rect.x}, top: ${rect.y}, right: ${rect.x + rect.w}, bottom: ${rect.y + rect.h}, width: ${rect.w}, height: ${rect.h}, x: ${rect.x}, y: ${rect.y}, toJSON: () => ({}) }),`,
+      '  });',
+    );
   }
 
   lines.push(
@@ -940,16 +1220,21 @@ export function scaffoldHappyDomFixture(card: ElementForensicCard, siteId: strin
 /** Builds the structured JSON triage payload shared by `scripts/diag-inspect.mjs --json` and tests. */
 export function buildTriagePayload(
   report: DiagnosticsReportV2,
-  options: { readonly includeFixture?: boolean } = {},
+  options: TriageFormatOptions = {},
 ): TriagePayload {
   const anomalies = analyzeDiagnosticsBundle(report);
+  const wantFixture = Boolean(options.includeFixture || options.includeAll);
+  const wantConfig = Boolean(options.includeConfig || options.includeAll);
+  const wantEvents = Boolean(options.includeEvents || options.includeAll);
   const fixture =
-    options.includeFixture && report.inspectedElement
+    wantFixture && report.inspectedElement
       ? scaffoldHappyDomFixture(report.inspectedElement, report.site.id)
       : undefined;
   return {
     site: report.site,
     anomalies,
+    ...(wantConfig ? { config: report.config } : {}),
+    ...(wantEvents ? { recentEvents: report.recentEvents } : {}),
     ...(fixture ? { fixture } : {}),
   };
 }
@@ -957,9 +1242,10 @@ export function buildTriagePayload(
 /** Formats a concise terminal triage summary (and optional Happy DOM fixture) for maintainers. */
 export function formatTriageSummary(
   report: DiagnosticsReportV2,
-  options: { readonly includeFixture?: boolean } = {},
+  options: TriageFormatOptions = {},
 ): string {
-  const { anomalies, fixture } = buildTriagePayload(report, options);
+  const wantFixture = Boolean(options.includeFixture || options.includeAll);
+  const { anomalies, config, recentEvents, fixture } = buildTriagePayload(report, options);
   const lines: string[] = [
     `Feed Sanity Triage Summary (fs-diag-v${report.schemaVersion})`,
     `Site: ${safeText(report.site.displayName, 'Unknown')} (${sanitizeSiteId(report.site.id)}) | Page: ${safeText(report.site.pageType, 'unknown')} | Enabled: ${Boolean(report.site.enabled)} | Attached: ${Boolean(report.site.attached)}`,
@@ -978,6 +1264,69 @@ export function formatTriageSummary(
     }
   }
 
+  if (config) {
+    const entries = Object.entries(config.modifiedOptions);
+    lines.push('', `Config (${entries.length} modified options):`);
+    if (entries.length === 0) {
+      lines.push('  (all options at defaults)');
+    } else {
+      for (const [key, val] of entries) {
+        let formatted: string;
+        if (isRecord(val) && isFiniteNumber(val.redactedChars)) {
+          const linePart = isFiniteNumber(val.lines) ? `, ${val.lines} lines` : '';
+          formatted = `[redacted: ${val.redactedChars} chars${linePart}]`;
+        } else if (typeof val === 'object' && val !== null) {
+          formatted = safeText(JSON.stringify(val));
+        } else {
+          formatted = safeText(String(val));
+        }
+        lines.push(`  ${safeText(key)}: ${formatted}`);
+      }
+    }
+    const cf = config.customFilters;
+    lines.push(
+      `  Custom filters: ${cf.total} total (${cf.runnable} runnable, ${cf.invalid} invalid)`,
+    );
+  }
+
+  if (options.includeAll) {
+    if (report.docks.length > 0) {
+      lines.push('', `Docks (${report.docks.length}):`);
+      for (const dock of report.docks) {
+        lines.push(
+          `  - ${safeText(dock.tagPrefix)}: visible=${Boolean(dock.visible)}, right=${dock.placement.right}px, bottom=${dock.placement.bottom}px, steps=${dock.resolveSteps}, obstacles=${dock.matchedObstacles.length}`,
+        );
+      }
+    }
+    if (report.networkTap) {
+      const tap = report.networkTap;
+      lines.push(
+        '',
+        `Network Tap: active=${Boolean(tap.active)}, matched=${tap.totalMatched}, transformed=${tap.totalTransformed}, errors=${tap.totalErrors}`,
+      );
+    }
+    if (report.theming) {
+      const t = report.theming;
+      lines.push(
+        '',
+        `Theming: ${safeText(t.themeId ?? t.mode)} (${safeText(t.mode)}), host=${safeText(t.hostScheme.detected)} (${t.hostScheme.confirmed ? 'confirmed' : 'unconfirmed'}), adaptiveRules=${t.cssom.adaptiveRulesGenerated}, healed=${t.healer.healedElements}, renderer=${safeText(t.backdrop.renderer)}`,
+      );
+    }
+  }
+
+  if (recentEvents) {
+    lines.push('', `Recent Events (${recentEvents.length}):`);
+    if (recentEvents.length === 0) {
+      lines.push('  (none)');
+    } else {
+      for (const ev of recentEvents) {
+        lines.push(
+          `  ${ev.offsetSec}s [${safeText(ev.kind)}:${safeText(ev.scope)}] ${safeText(ev.message)}`,
+        );
+      }
+    }
+  }
+
   if (report.inspectedElement) {
     const el = report.inspectedElement;
     const deltaText = isFiniteNumber(el.styles.bgDeltaL) ? el.styles.bgDeltaL.toFixed(3) : 'n/a';
@@ -991,16 +1340,12 @@ export function formatTriageSummary(
       `  Winning CSS rules: ${el.winningRules.length}`,
     );
     for (const r of el.winningRules.slice(-5)) {
-      const layerPart =
-        typeof r.layer === 'string' && r.layer ? ` @layer ${safeText(r.layer)}` : '';
-      lines.push(
-        `    - [${safeText(r.source, 'unknown')}${layerPart}] ${safeText(r.selector)} { ${safeText(r.property)}: ${safeText(r.value)}${r.important ? ' !important' : ''} }`,
-      );
+      lines.push(`    - ${formatWinningRule(r)}`);
     }
     if (fixture) {
       lines.push('', '--- Happy DOM Fixture Scaffold ---', fixture);
     }
-  } else if (options.includeFixture) {
+  } else if (wantFixture) {
     lines.push('', 'No `inspectedElement` present in this bundle — skipping fixture scaffold.');
   }
 

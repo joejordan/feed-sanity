@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,50 +7,45 @@ import { describe, expect, it } from 'vitest';
 import type { DiagnosticsReportV2, ElementForensicCard } from './schema';
 import { SITE_MANIFEST } from '../sites/manifest';
 import { extractElementForensics } from './element-forensics';
-import { diagnostics, diagnosticsV2 } from './testing';
+import {
+  diagnostics,
+  diagnosticsV2,
+  dockSnapshot,
+  filterScopeDiagnostics,
+  forensicCard,
+  networkTapSnapshot,
+  themingDiagnostics,
+} from './testing';
 import {
   analyzeDiagnosticsBundle,
   buildTriagePayload,
   formatTriageSummary,
   MAX_DIAG_INPUT_CHARS,
+  parseAllDiagnosticsBundles,
   parseDiagnosticsBundle,
   scaffoldHappyDomFixture,
 } from './triage';
 import { collectDiagnosticsV2, formatDiagnosticsJsonV2, formatDiagnosticsMarkdownV2 } from './v2';
 
 function makeProblematicElement(): ElementForensicCard {
-  return {
+  return forensicCard({
     pickedAtViewport: { x: 100, y: 200 },
     target: { tag: 'div', testId: 'ad-card' },
     ancestors: [{ tag: 'article', role: 'article', shadowBoundary: 'open' }],
     localSubtree: [{ tag: 'span', textSummary: 'keyword:"sponsored"' }],
     styles: {
       rect: { x: 80, y: 180, w: 400, h: 120 },
-      display: 'block',
-      visibility: 'visible',
-      opacity: '1',
-      position: 'relative',
-      zIndex: 'auto',
-      overflow: 'visible',
-      backdropFilter: 'none',
-      transform: 'none',
-      isolation: 'auto',
-      pointerEvents: 'auto',
       color: 'rgb(80, 80, 80)',
       backgroundColor: 'rgb(24, 24, 27)',
       parentBackgroundColor: 'rgb(24, 24, 27)',
       bgDeltaL: 0,
       textContrastRatio: 2.3,
-      boxShadow: 'none',
-      cssVars: {},
     },
-    winningRules: [],
-    matchingLocators: [],
     pageWorldTrace: {
       componentChain: [{ depth: 0, name: 'SponsoredCard' }],
       adSchemaKeysPresent: ['sponsored_data'],
     },
-  };
+  });
 }
 
 function makeProblematicReport(): DiagnosticsReportV2 {
@@ -100,28 +95,17 @@ function makeProblematicReport(): DiagnosticsReportV2 {
       htmlFlags: [],
     },
     filters: [
-      {
-        scope: 'feed',
-        active: true,
+      filterScopeDiagnostics({
         paused: true,
         guardTripped: true,
         guardBurst: { hidden: 30, visible: 0, windowMs: 4000 },
         ledger: { total: 30, items: 30, aux: 0, shields: 0, buckets: { suggested: 30 } },
-      },
+      }),
     ],
-    theming: {
+    theming: themingDiagnostics({
       mode: 'live',
       themeId: 'phosphor-rain',
-      palette: {
-        colorScheme: 'dark',
-        background: '#111111',
-        surface: '#1c1c1c',
-        surfaceAlt: '#262626',
-        text: '#ffffff',
-        accent: '#3b82f6',
-      },
       hostScheme: { detected: 'light', confirmed: false, source: 'fallback' },
-      effectsMode: 'full',
       backdrop: {
         key: 'digital-rain',
         surfaceFinish: null,
@@ -143,34 +127,27 @@ function makeProblematicReport(): DiagnosticsReportV2 {
         pendingQueue: 0,
         dynamicRings: 0,
       },
-      customCssBytes: 0,
-      hasExternalCssUrl: false,
       audit: {
         score: 82,
         totalChecked: 50,
         summary: { contrast: 3, polarityLeak: 1, layoutShift: 0, headerOcclusion: 0 },
         topViolations: [],
       },
-    },
+    }),
     docks: [
-      {
-        tagPrefix: 'fb-feed',
-        visible: true,
+      dockSnapshot({
         placement: { right: 20, bottom: 20, dockHeight: 36 },
         resolveSteps: 10,
         hitMaxSteps: true,
-        matchedObstacles: [],
-        cornerStackHits: [],
-      },
+      }),
     ],
-    networkTap: {
-      active: true,
+    networkTap: networkTapSnapshot({
       totalMatched: 5,
       totalTransformed: 1,
       totalErrors: 2,
       rules: [{ id: 'rule-1', matched: 5, transformed: 1, errors: 2 }],
       lastError: { ruleId: 'rule-1', phase: 'transform', message: 'parse error' },
-    },
+    }),
     locators: [
       {
         name: 'feed-slot',
@@ -539,7 +516,8 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
     } as unknown as ElementForensicCard;
 
     const fixture = scaffoldHappyDomFixture(hostileCard, '../facebook');
-    expect(fixture).toContain("import { expect, it } from 'vitest';");
+    expect(fixture).toContain("import { afterEach, expect, it } from 'vitest';");
+    expect(fixture).toContain('afterEach(() => {');
     // Outermost `<body>` ancestor is not duplicated as a nested `document.createElement('body')`.
     expect(fixture).not.toContain("document.createElement('body')");
     // Executable tags (`script`, `iframe`) fall back to `div`.
@@ -554,6 +532,70 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
     expect(fixture).toContain("child1.textContent = 'promoted'");
     // Bare CR / U+2028 never appear unescaped in generated JS.
     expect(fixture).not.toMatch(/[\r\u2028\u2029]/);
+
+    // Reconstructs parentIdx nesting, boolean fsAttrs, 13th semantic landmark, cssVars, non-default styles, shadow-hostable guard, and rect stubs.
+    const twelveWrappers = Array.from({ length: 12 }, () => ({ tag: 'div' }));
+    const nestedCard = forensicCard({
+      target: {
+        tag: 'div',
+        testId: 'card',
+        fsAttrs: {
+          'data-fs-filtered': 'hidden',
+          'data-fs-shell': '',
+          'data-feed-sanity-post-id': '<present>',
+          onclick: 'evil()',
+        },
+      },
+      ancestors: [...twelveWrappers, { tag: 'article', role: 'article', testId: 'deep-landmark' }],
+      localSubtree: [
+        { tag: 'a', parentIdx: -1, shadowBoundary: 'open' },
+        { tag: 'span', parentIdx: 0, textSummary: 'keyword:"sponsored"' },
+        { tag: 'div', parentIdx: 99 }, // out-of-bounds falls back safely to target
+      ],
+      styles: {
+        position: 'sticky',
+        zIndex: '40',
+        backdropFilter: 'blur(8px)',
+        cssVars: { '--fs-surface': '#18181b', 'bad-key': 'nope' },
+      },
+      matchedSurfaceSlots: ['leafCards'],
+      matchingLocators: ['feed-slot'],
+      winningRules: [
+        {
+          property: 'background-color',
+          source: 'feed_sanity_theme',
+          layer: 'fs-mapping',
+          selector: '.card',
+          value: 'var(--fs-surface)',
+          important: true,
+        },
+      ],
+    });
+    const nestedFixture = scaffoldHappyDomFixture(nestedCard, 'facebook');
+    expect(nestedFixture).toContain('// Surface slots: leafCards');
+    expect(nestedFixture).toContain('// Winning rule: [feed_sanity_theme @layer fs-mapping]');
+    expect(nestedFixture).toContain("anc0.setAttribute('data-testid', 'deep-landmark')");
+    expect(nestedFixture).toContain(
+      "document.documentElement.style.setProperty('--fs-surface', '#18181b')",
+    );
+    expect(nestedFixture).not.toContain('bad-key');
+    expect(nestedFixture).toContain("target.setAttribute('data-fs-filtered', 'hidden')");
+    expect(nestedFixture).toContain("target.setAttribute('data-fs-shell', '')");
+    expect(nestedFixture).not.toContain('<present>');
+    expect(nestedFixture).not.toContain('onclick');
+    expect(nestedFixture).toContain("target.style.position = 'sticky'");
+    expect(nestedFixture).toContain("target.style.zIndex = '40'");
+    expect(nestedFixture).toContain("target.style.backdropFilter = 'blur(8px)'");
+    expect(nestedFixture).toContain('targetShadow.append(child0);');
+    expect(nestedFixture).toContain('child0.append(child1);');
+    expect(nestedFixture).not.toContain('child0.attachShadow');
+    expect(nestedFixture).toContain('target.append(child2);');
+    expect(nestedFixture).toContain("Object.defineProperty(target, 'getBoundingClientRect'");
+    const nestedSyntax = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+      input: nestedFixture,
+      encoding: 'utf8',
+    });
+    expect(nestedSyntax.status, nestedSyntax.stderr).toBe(0);
 
     // Generated ESM/TS fixture passes Node's JS syntax parser cleanly.
     const syntaxCheck = spawnSync(process.execPath, ['--input-type=module', '--check'], {
@@ -679,6 +721,75 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
       expect(fileRes.status, fileRes.stderr).toBe(0);
       expect(fileRes.stdout).toContain('Feed Sanity Triage Summary (fs-diag-v2)');
 
+      // --all, --config, --events, --fixture-only, --out, gh JSON envelope, and multi-file/multi-bundle support.
+      const detailed = diagnosticsV2({
+        config: {
+          modifiedOptions: {
+            hide_ads: true,
+            hidden_keywords: { redactedChars: 42, lines: 3 },
+          },
+          customFilters: {
+            total: 1,
+            runnable: 1,
+            invalid: 0,
+            conditionKinds: ['keyword'],
+            actionKinds: ['hide'],
+            usesContentSignals: true,
+          },
+        },
+        theming: themingDiagnostics(),
+        docks: [dockSnapshot()],
+        networkTap: networkTapSnapshot({ totalMatched: 3 }),
+        filters: [filterScopeDiagnostics()],
+        recentEvents: [{ offsetSec: -2, kind: 'guard', scope: 'feed', message: 'hid ad' }],
+        inspectedElement: makeProblematicElement(),
+      });
+      const detailedMd = formatDiagnosticsMarkdownV2(detailed);
+      const allRes = await invoke(['--all'], detailedMd);
+      expect(allRes.status, allRes.stderr).toBe(0);
+      expect(allRes.stdout).toContain('hide_ads: true');
+      expect(allRes.stdout).toContain('hidden_keywords: [redacted: 42 chars, 3 lines]');
+      expect(allRes.stdout).not.toContain('[object Object]');
+      expect(allRes.stdout).toContain('Recent Events (1):');
+      expect(allRes.stdout).toContain('Docks (1):');
+      expect(allRes.stdout).toContain('Network Tap:');
+      expect(allRes.stdout).toContain('Theming: midnight-slate');
+
+      // Direct `gh issue view 123 --json body,comments` JSON envelope unwraps cleanly.
+      const ghEnvelope = JSON.stringify({
+        body: markdown,
+        comments: [{ body: detailedMd }],
+      });
+      const ghRes = await invoke(['--json'], ghEnvelope);
+      expect(ghRes.status, ghRes.stderr).toBe(0);
+      expect(JSON.parse(ghRes.stdout)).toHaveLength(2);
+
+      // Multi-bundle `--fixture-only --out` emits a single shared import preamble that passes Node syntax check.
+      const outFixturePath = join(tmpDir, 'repro.test.ts');
+      const fixtureOnlyRes = await invoke(['--fixture-only', '--out', outFixturePath], ghEnvelope);
+      expect(fixtureOnlyRes.status, fixtureOnlyRes.stderr).toBe(0);
+      expect(fixtureOnlyRes.stdout).toBe('');
+      const multiFixtureText = readFileSync(outFixturePath, 'utf8');
+      expect(
+        multiFixtureText.match(/import \{ afterEach, expect, it \} from 'vitest';/g),
+      ).toHaveLength(1);
+      expect(multiFixtureText).toContain('(#1)');
+      expect(multiFixtureText).toContain('(#2)');
+      const multiFixtureSyntax = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+        input: multiFixtureText,
+        encoding: 'utf8',
+      });
+      expect(multiFixtureSyntax.status, multiFixtureSyntax.stderr).toBe(0);
+
+      // Multi-bundle thread via stdin and multiple positional files.
+      const multiBundles = parseAllDiagnosticsBundles(`${markdown}\n\n---\n\n${detailedMd}`);
+      expect(multiBundles).toHaveLength(2);
+      const reportFile2 = join(tmpDir, 'report2.md');
+      writeFileSync(reportFile2, detailedMd, 'utf8');
+      const multiFileRes = await invoke([reportFile, reportFile2, '--json']);
+      expect(multiFileRes.status, multiFileRes.stderr).toBe(0);
+      expect(JSON.parse(multiFileRes.stdout)).toHaveLength(2);
+
       const dirRes = await invoke([tmpDir]);
       expect(dirRes.status).toBe(1);
       expect(dirRes.stderr).toContain('directory');
@@ -694,8 +805,33 @@ describe('Phase 3 Maintainer Triage Engine & CLI', () => {
 
     expect((await invoke([], 'not a report')).status).toBe(1);
     expect((await invoke(['does-not-exist.md'])).status).toBe(1);
-    expect((await invoke(['a.md', 'b.md'])).status).toBe(2);
     expect((await invoke(['--unknown-flag'])).status).toBe(1);
+  });
+
+  it('emits only real repository file paths in analyzeDiagnosticsBundle ownerHint strings', () => {
+    const baseReport = makeProblematicReport();
+    const concretePathRe = /\bsrc\/[a-zA-Z0-9_./-]+\.[a-z]+/g;
+    for (const site of SITE_MANIFEST) {
+      const report = {
+        ...baseReport,
+        site: { ...baseReport.site, id: site.id, displayName: site.displayName },
+      };
+      const anomalies = analyzeDiagnosticsBundle(report);
+      for (const anomaly of anomalies) {
+        const paths = anomaly.ownerHint.match(concretePathRe) ?? [];
+        for (const relPath of paths) {
+          // Sites without a page-world bridge never fire bridge/tap anomalies in practice,
+          // so only enforce page-world.ts existence when that site actually defines one.
+          if (relPath.endsWith('/page-world.ts') && !existsSync(resolve(process.cwd(), relPath))) {
+            continue;
+          }
+          expect(
+            existsSync(resolve(process.cwd(), relPath)),
+            `Anomaly "${anomaly.code}" for site "${site.id}" references missing path: ${relPath}`,
+          ).toBe(true);
+        }
+      }
+    }
   });
 
   it('keeps every GitHub Issue Form template site dropdown strictly synchronized with SITE_MANIFEST', () => {

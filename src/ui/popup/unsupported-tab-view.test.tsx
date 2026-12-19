@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SiteAccessClient } from '../../core/site-access';
 import type { SiteStatus } from '../../core/site-settings';
+import type { UnattachedSupportedTab } from './unsupported-tab-view';
 import { UnsupportedTabView } from './unsupported-tab-view';
 
 // Stable snapshots: `useSyncExternalStore` re-renders only when the set itself changes.
@@ -47,24 +48,30 @@ function gmailAccess(granted: boolean, answer: boolean) {
   return { access, request };
 }
 
-function renderView(sites: SiteStatus[], siteAccess: SiteAccessClient | null) {
+function renderView(
+  sites: SiteStatus[],
+  siteAccess: SiteAccessClient | null,
+  extra?: { readonly unattachedTab?: UnattachedSupportedTab | null },
+) {
   const onSetSiteEnabled = vi.fn();
+  const onOpenSettings = vi.fn();
   const view = render(
     <UnsupportedTabView
       sites={sites}
       experimentalUnlocked
+      {...(extra?.unattachedTab === undefined ? {} : { unattachedTab: extra.unattachedTab })}
       savedThemes={[]}
       globalTheme={undefined}
       headerActions={null}
       toastEl={null}
       onSetSiteEnabled={onSetSiteEnabled}
       onApplyAllSites={() => undefined}
-      onOpenSettings={() => undefined}
+      onOpenSettings={onOpenSettings}
       onOpenSiteUrl={() => undefined}
       siteAccess={siteAccess}
     />,
   );
-  return { ...view, onSetSiteEnabled };
+  return { ...view, onSetSiteEnabled, onOpenSettings };
 }
 
 describe('UnsupportedTabView site access', () => {
@@ -120,5 +127,14 @@ describe('UnsupportedTabView site access', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Enable Feed Sanity on Gmail' }));
 
     expect(onSetSiteEnabled).toHaveBeenCalledWith('gmail', true);
+  });
+
+  it('offers a Diagnostics shortcut inside the unattached-tab Connect card', async () => {
+    const { onOpenSettings } = renderView([FACEBOOK], null, {
+      unattachedTab: { siteId: 'facebook', displayName: 'Facebook', origins: [] },
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Diagnostics' }));
+    expect(onOpenSettings).toHaveBeenCalledWith('Diagnostics');
   });
 });

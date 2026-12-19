@@ -147,6 +147,10 @@ test('shows stop_feed_refresh running and the bridge toggle under Diagnostics', 
 
   const dialog = page.getByRole('dialog', { name: OPTIONS_TITLE });
   await dialog.getByRole('button', { name: 'Diagnostics', exact: true }).click();
+  const detailsBtn = dialog.getByRole('button', { name: /Technical details/ });
+  if ((await detailsBtn.getAttribute('aria-expanded')) === 'false') {
+    await detailsBtn.click();
+  }
 
   const row = dialog.getByRole('row', { name: /stop_feed_refresh/ });
   await expect(row.getByRole('cell', { name: 'running', exact: true })).toBeVisible();

@@ -326,21 +326,45 @@ function stepParentAcrossBoundaries(el: Element): {
   return frame ? { parent: frame, boundary: 'iframe' } : { parent: null };
 }
 
+const MAX_LANDMARK_CLIMB = 32;
+const LANDMARK_TAGS = new Set(['article', 'dialog', 'main', 'nav', 'aside']);
+const LANDMARK_ROLES = new Set(['article', 'dialog', 'main', 'complementary', 'navigation']);
+
+function isSemanticLandmark(el: Element): boolean {
+  if (LANDMARK_TAGS.has(el.localName)) {
+    return true;
+  }
+  const role = el.getAttribute('role')?.toLowerCase();
+  return Boolean(role && LANDMARK_ROLES.has(role));
+}
+
 function collectAncestors(el: Element, scrubMessage: (message: string) => string): SanitizedNode[] {
   const ancestors: SanitizedNode[] = [];
   let cur: Element = el;
-  for (let i = 0; i < MAX_ANCESTORS; i++) {
+  let sawLandmark = isSemanticLandmark(el);
+  // Capture the nearest MAX_ANCESTORS wrappers; on deep DOMs (e.g. Facebook Comet),
+  // keep climbing up to MAX_LANDMARK_CLIMB to include the enclosing semantic landmark.
+  for (let i = 0; i < MAX_LANDMARK_CLIMB; i++) {
+    if (i >= MAX_ANCESTORS && sawLandmark) {
+      break;
+    }
     const { parent, boundary } = stepParentAcrossBoundaries(cur);
     if (!parent) {
       break;
     }
-    ancestors.push(
-      sanitizeNode(parent, {
-        ...(boundary ? { shadowBoundary: boundary } : {}),
-        includeRect: i < 4,
-        scrubMessage,
-      }),
-    );
+    const landmark = isSemanticLandmark(parent);
+    if (landmark) {
+      sawLandmark = true;
+    }
+    if (i < MAX_ANCESTORS || landmark) {
+      ancestors.push(
+        sanitizeNode(parent, {
+          ...(boundary ? { shadowBoundary: boundary } : {}),
+          includeRect: i < 4 || landmark,
+          scrubMessage,
+        }),
+      );
+    }
     cur = parent;
   }
   return ancestors;
@@ -358,18 +382,13 @@ function collectLocalSubtree(
     readonly parentIdx: number;
   }> = [];
 
-  const enqueueChildren = (
-    parent: Element,
-    depth: number,
-    inheritedShadow: boolean,
-    parentIdx: number,
-  ): void => {
+  const enqueueChildren = (parent: Element, depth: number, parentIdx: number): void => {
     for (
       let child = parent.firstElementChild;
       child && queue.length < MAX_SUBTREE_NODES;
       child = child.nextElementSibling
     ) {
-      queue.push({ el: child, depth, inShadow: inheritedShadow, parentIdx });
+      queue.push({ el: child, depth, inShadow: false, parentIdx });
     }
     if (parent.shadowRoot) {
       for (
@@ -382,7 +401,7 @@ function collectLocalSubtree(
     }
   };
 
-  enqueueChildren(root, 1, false, -1);
+  enqueueChildren(root, 1, -1);
 
   let head = 0;
   while (head < queue.length && nodes.length < MAX_SUBTREE_NODES) {
@@ -399,7 +418,7 @@ function collectLocalSubtree(
       }),
     );
     if (next.depth < MAX_SUBTREE_DEPTH && queue.length < MAX_SUBTREE_NODES) {
-      enqueueChildren(next.el, next.depth + 1, next.inShadow, myIdx);
+      enqueueChildren(next.el, next.depth + 1, myIdx);
     }
   }
   return nodes;
@@ -590,13 +609,17 @@ function extractMatchingTrackedProps(
     | undefined;
   for (const prop of TRACKED_CSS_PROPERTIES) {
     let val = styleDecl.getPropertyValue(prop).trim();
-    let important = styleDecl.getPropertyPriority(prop) === 'important';
-    const fallbackProp = SHORTHAND_FALLBACKS[prop];
-    if (!val && fallbackProp) {
-      const shorthand = styleDecl.getPropertyValue(fallbackProp).trim();
-      if (shorthand) {
-        val = shorthand;
-        important = styleDecl.getPropertyPriority(fallbackProp) === 'important';
+    let important = false;
+    if (val) {
+      important = styleDecl.getPropertyPriority(prop) === 'important';
+    } else {
+      const fallbackProp = SHORTHAND_FALLBACKS[prop];
+      if (fallbackProp) {
+        const shorthand = styleDecl.getPropertyValue(fallbackProp).trim();
+        if (shorthand) {
+          val = shorthand;
+          important = styleDecl.getPropertyPriority(fallbackProp) === 'important';
+        }
       }
     }
     if (val) {

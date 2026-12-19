@@ -373,6 +373,10 @@
   align-self: flex-start;
 }
 
+.diag a.button {
+  text-decoration: none;
+}
+
 .diag code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -426,4 +430,101 @@
 .diag-preview {
   min-height: 160px;
   max-height: 360px;
+}
+
+.diag-offline-banner {
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--fs-accent) 42%, var(--fs-divider));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fs-accent) 10%, var(--fs-card-bg));
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fs-text);
+}
+
+.diag-report-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 10px;
+  background: var(--fs-card-bg);
+}
+
+.diag-issue-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.diag-issue-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fs-text);
+}
+
+.diag-issue-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diag-pill {
+  appearance: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--fs-divider);
+  background: var(--fs-control-bg);
+  color: var(--fs-text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.diag-pill:hover {
+  border-color: var(--fs-accent);
+  color: var(--fs-text);
+}
+
+.diag-pill[aria-pressed="true"] {
+  background: var(--fs-accent);
+  border-color: var(--fs-accent);
+  color: var(--fs-accent-text);
+}
+
+.diag-export-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--fs-divider-subtle);
+}
+
+.diag-check[data-disabled="true"] {
+  opacity: 0.65;
+}
+
+.diag-audit-note {
+  font-size: 11.5px;
+  color: var(--fs-text-secondary);
+}
+
+.diag-privacy-strip {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--fs-control-bg);
+  font-size: 12px;
+  color: var(--fs-text-secondary);
+  line-height: 1.4;
+}
+
+.diag-details-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
 }
