@@ -988,7 +988,22 @@ describe('truthSocialSite adapter', () => {
     expect(lightCss).toContain('button[title="Close"]');
     expect(lightCss).toContain('box-shadow: inset 0 0 0 1px');
     expect(lightCss).toContain('[role="switch"], [role="switch"] *');
-    expect(truthSocialThemeMapping.surfaces?.leafCards).toContain('[data-testid="quoted-status"]');
+    // Keep in-feed status and quoted-status cards out of `leafCards` so single-column timeline
+    // posts never wear inconsistent Snowcap/Glaze trims or virtualized Glass blur on scroll.
+    expect(truthSocialThemeMapping.surfaces?.leafCards).not.toContain(
+      '[data-testid="quoted-status"]',
+    );
+    expect(truthSocialThemeMapping.surfaces?.leafCards).not.toContain('div[data-testid="status"]');
+    expect(truthSocialThemeMapping.surfaces?.feedCards).toContain('div[data-testid="status"]');
+    const christmasEve = LIVE_THEMES.find((vibe) => vibe.id === 'christmas-eve')!;
+    const snowcapCss = compileHostThemeCss(
+      resolveTheme(applyLiveTheme(DEFAULT_THEME_DOCUMENT, christmasEve))!,
+      truthSocialThemeMapping,
+    );
+    const finishLayer = snowcapCss.slice(snowcapCss.indexOf('@layer fs-finish'));
+    expect(finishLayer).toContain('[data-testid="truth-plus-panel"]');
+    expect(finishLayer).toContain('div[data-testid="status"]:hover');
+    expect(finishLayer).not.toContain('[data-testid="quoted-status"]');
     const rightRailLeafCardSel = truthSocialThemeMapping.surfaces?.leafCards?.find((s) =>
       s.includes('main + aside'),
     );

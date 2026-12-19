@@ -344,9 +344,12 @@ em-emoji-picker {
     transparentShell: ['aside.sticky', 'nav.sticky'],
     columns: ['main'],
     softSurfaces: [TS_ANNOUNCEMENT_SELECTOR, TS_SIGN_UP_PANEL_SELECTOR],
+    // Keep `leafCards` strictly to standalone right-rail panels (matching X/Facebook/Reddit):
+    // putting in-feed `[data-testid="quoted-status"]` cards here gives only quote posts full
+    // Snowcap/Glaze top trims inside a flat single-column feed, attaches virtualized Glass blur
+    // on scroll, and triggers backdrop-shell rescans as quote posts mount/unmount.
     leafCards: [
       TS_TRUTH_PLUS_PANEL_SELECTOR,
-      TS_QUOTED_STATUS_SELECTOR,
       `${TS_RIGHT_RAIL_SELECTOR} section:not(:has(${TS_TRUTH_PLUS_PANEL_SELECTOR}, ${TS_ANNOUNCEMENT_SELECTOR}, ${TS_SIGN_UP_PANEL_SELECTOR}, section))`,
     ],
     overlayScopes: [
