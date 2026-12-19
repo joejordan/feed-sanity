@@ -1,6 +1,11 @@
 import { browser } from 'wxt/browser';
 import type { Badge, Platform } from '../core/platform';
 import { isRecord } from '../core/storage';
+import {
+  getDiagnosticsEnvMessage,
+  isDiagnosticsEnvInfo,
+  parseGetTabDiagnosticsMessage,
+} from './diagnostics-ipc';
 import { extensionStore, isExtensionContextAlive, subscribeBrowserEvent } from './extension-store';
 import {
   badgeMessage,
@@ -122,6 +127,32 @@ export const extensionPlatform: Platform = {
       return true;
     };
     return subscribeBrowserEvent(() => browser.runtime?.onMessage, onMessage);
+  },
+  onDiagnosticsRequest(handler) {
+    const onMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (
+      message,
+      _sender,
+      sendResponse,
+    ) => {
+      const parsed = parseGetTabDiagnosticsMessage(message);
+      if (!parsed.matched) {
+        return;
+      }
+      void handler(parsed.includeAudit).then(
+        (report) => sendResponse(report),
+        () => sendResponse(null),
+      );
+      return true;
+    };
+    return subscribeBrowserEvent(() => browser.runtime?.onMessage, onMessage);
+  },
+  async getDiagnosticsEnv(siteId) {
+    try {
+      const reply: unknown = await browser.runtime.sendMessage(getDiagnosticsEnvMessage(siteId));
+      return isDiagnosticsEnvInfo(reply) ? reply : { permissionState: 'unknown' };
+    } catch {
+      return { permissionState: 'unknown' };
+    }
   },
   onThemePreview(listener) {
     const onConnect: Parameters<typeof browser.runtime.onConnect.addListener>[0] = (port) => {

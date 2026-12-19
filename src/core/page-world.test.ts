@@ -115,7 +115,7 @@ describe('servePageWorld', () => {
     ask(element, { id: 3, reader: 'nothing' }, channel);
 
     expect(answers).toEqual([
-      { id: 1, error: 'the reader failed' },
+      { id: 1, error: 'the reader failed: a getter threw' },
       { id: 2, error: 'the reader failed' },
       { id: 3, value: null },
     ]);
@@ -190,7 +190,7 @@ describe('servePageWorld', () => {
       { id: 2, value: { enabled: false } },
       { id: 3, error: 'there is no such toggle' },
       { id: 4, error: 'enabled must be a boolean' },
-      { id: 5, error: 'the toggle failed' },
+      { id: 5, error: 'the toggle failed: boom' },
     ]);
     expect(toggle).toHaveBeenNthCalledWith(1, true);
     expect(toggle).toHaveBeenNthCalledWith(2, false);

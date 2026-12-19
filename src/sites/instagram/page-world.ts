@@ -4,6 +4,7 @@
 // over the PageBridge without touching personal text or mutating host requests.
 
 import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page-world';
+import type { NetworkTapDiagnosticsSnapshot } from '../../diagnostics/schema';
 import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { Loose } from '../../engines/react';
 import { servePageWorld } from '../../core/page-world';
@@ -28,6 +29,7 @@ export interface InstagramNetworkStats {
   readonly matchedResponses: number;
   readonly cachedItems: number;
   readonly errors?: number;
+  readonly tap?: NetworkTapDiagnosticsSnapshot;
 }
 
 interface CachedMediaMeta {
@@ -391,11 +393,12 @@ export function startInstagramPageWorld(
   let emitter!: PageWorldEmitter;
 
   const emitStats = (): void => {
-    const totalErrors = tap.stats().totalErrors;
+    const tapDiag = tap.diagnostics();
     emitter.emit('ig:network-stats', {
       matchedResponses,
       cachedItems: cache.size,
-      ...(totalErrors > 0 ? { errors: totalErrors } : {}),
+      ...(tapDiag.totalErrors > 0 ? { errors: tapDiag.totalErrors } : {}),
+      tap: tapDiag,
     } satisfies InstagramNetworkStats);
   };
 

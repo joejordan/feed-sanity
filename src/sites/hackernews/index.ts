@@ -70,6 +70,7 @@ export const hackernewsSite: SiteAdapter<
           items: stats.stories,
           locators: stats.locators,
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         itemNoun: 'Stories',

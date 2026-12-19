@@ -1,9 +1,10 @@
+import type { ThemingDiagnosticsSnapshot } from '../../diagnostics/schema';
 import type { DomEnvironment } from '../dom-env';
 import type { Scope } from '../scope';
 import type { EffectsMode, ThemeEffectsConfig } from '../theme-effects/model';
 import type { CompiledTheme, LayoutTokens } from '../theme-engine/types';
 import type { CompiledGlslError } from '../theme-engine/webgl2';
-import type { RootCssomSnapshot } from './adaptive-compiler';
+import type { AdaptiveCompileStats, RootCssomSnapshot } from './adaptive-compiler';
 import type { ThemeAuditReport } from './audit';
 import type { ThemeHealer } from './healer';
 import type { ThemeTransitionMode } from './transition';
@@ -18,7 +19,7 @@ import type {
 } from './types';
 import { notifyManagedStyleChange } from '../dom';
 import { Listeners } from '../listeners';
-import { createLogger } from '../log';
+import { createLogger, recordDiagnosticEvent } from '../log';
 import { isOwnUiElement } from '../surface';
 import { createEffectsLayerController } from '../theme-effects/controller';
 import { DEFAULT_EFFECTS_MODE, sameEffectParams } from '../theme-effects/model';
@@ -240,6 +241,13 @@ export interface ThemeController {
   healNow?: () => number;
   /** Subscribes to runtime WebGL shader compile/link errors (for Workbench live diagnostics). */
   onGlslError?: (listener: (err: CompiledGlslError) => void) => () => void;
+  /** Returns a PII-free runtime snapshot of theming, adaptive CSSOM, healer, and effects state. */
+  diagnostics?: (options?: {
+    readonly includeAudit?: boolean;
+    readonly mode?: ThemingDiagnosticsSnapshot['mode'];
+    readonly themeId?: string | null;
+    readonly hasExternalCssUrl?: boolean;
+  }) => ThemingDiagnosticsSnapshot;
   /**
    * Subscribes to the effective theme's polarity (`palette.colorScheme`, or `null` for
    * Site Default / no palette), called whenever it changes, including previews.
@@ -596,7 +604,13 @@ export function createThemeController(
     createLogger('theme-controller'),
   );
   let lastPaletteScheme: ThemeColorScheme | null = null;
+  let lastGlslError: string | null = null;
+  let glslErrorCount = 0;
+  const adaptiveStatsByRoot = new Map<Document | ShadowRoot, AdaptiveCompileStats>();
   effectsLayer.setGlslErrorListener((err) => {
+    glslErrorCount++;
+    lastGlslError = `${err.stage}: ${err.message}`;
+    recordDiagnosticEvent('webgl', 'theme-effects', lastGlslError);
     for (const listener of glslErrorListeners) {
       listener(err);
     }
@@ -614,6 +628,7 @@ export function createThemeController(
     cssomWatcher?.clearPending(root);
     if (!hasAdaptiveTarget(effective)) {
       cssomWatcher?.deleteSnapshot(root);
+      adaptiveStatsByRoot.delete(root);
       return '';
     }
     const palette = effective?.palette ?? null;
@@ -626,6 +641,9 @@ export function createThemeController(
       ...(fontFamily ? { fontFamily } : {}),
       onCssomSnapshot: (snapshot) => {
         cssomWatcher?.recordSnapshot(root, snapshot);
+      },
+      onStats: (stats) => {
+        adaptiveStatsByRoot.set(root, stats);
       },
       ...sharedAdaptiveOpts,
     });
@@ -1234,6 +1252,7 @@ export function createThemeController(
 
   const cleanupRootStyles = (root: Document | ShadowRoot): void => {
     dirtyRoots.delete(root);
+    adaptiveStatsByRoot.delete(root);
     for (const store of [styles, adaptiveStyles, layerOrderStyles]) {
       store.get(root)?.remove();
       store.delete(root);
@@ -1326,6 +1345,36 @@ export function createThemeController(
     cleanups.push(stopBody);
   }
 
+  const runAudit = (): ThemeAuditReport | null => {
+    if (disposed) {
+      return null;
+    }
+    const effective = effectiveTheme();
+    if (!effective?.palette) {
+      return null;
+    }
+    // Cancel any active transition (and flush pending DOM/healer updates) before measuring
+    // so A/B style toggling never measures stale styles or triggers a mid-audit transition.
+    themeTransition.flush();
+    // Perform a synchronous zero-flicker A/B snapshot on the exact current DOM:
+    // disable Feed Sanity's theme stylesheets within one JS turn (before any paint),
+    // measure true host geometry & opacity, re-enable them, then run the full audit.
+    const restore = disableThemeSheetsForMeasure(true);
+    let beforeSnapshot: ReturnType<typeof captureLayoutSnapshot>;
+    try {
+      beforeSnapshot = captureLayoutSnapshot(env.doc, mediaOpt);
+    } finally {
+      restore();
+    }
+    return auditThemeCoverage(env.doc, effective.palette, {
+      beforeSnapshot,
+      ignoreLayoutShift: Boolean(effective.fontFamily),
+      hostScheme: getHostScheme(),
+      ...mediaOpt,
+      ...neutralMaxChromaOpt,
+    });
+  };
+
   return {
     apply(theme, options) {
       savedTheme = theme;
@@ -1365,33 +1414,7 @@ export function createThemeController(
       return savedTheme ? compileHostThemeCss(savedTheme, mapping, getHostScheme()) : '';
     },
     audit() {
-      if (disposed) {
-        return null;
-      }
-      const effective = effectiveTheme();
-      if (!effective?.palette) {
-        return null;
-      }
-      // Cancel any active transition (and flush pending DOM/healer updates) before measuring
-      // so A/B style toggling never measures stale styles or triggers a mid-audit transition.
-      themeTransition.flush();
-      // Perform a synchronous zero-flicker A/B snapshot on the exact current DOM:
-      // disable Feed Sanity's theme stylesheets within one JS turn (before any paint),
-      // measure true host geometry & opacity, re-enable them, then run the full audit.
-      const restore = disableThemeSheetsForMeasure(true);
-      let beforeSnapshot: ReturnType<typeof captureLayoutSnapshot>;
-      try {
-        beforeSnapshot = captureLayoutSnapshot(env.doc, mediaOpt);
-      } finally {
-        restore();
-      }
-      return auditThemeCoverage(env.doc, effective.palette, {
-        beforeSnapshot,
-        ignoreLayoutShift: Boolean(effective.fontFamily),
-        hostScheme: getHostScheme(),
-        ...mediaOpt,
-        ...neutralMaxChromaOpt,
-      });
+      return runAudit();
     },
     ...(adaptiveConfig
       ? {
@@ -1412,6 +1435,95 @@ export function createThemeController(
         glslErrorListeners.delete(listener);
       };
     },
+    diagnostics(diagOpts) {
+      const effective = effectiveTheme();
+      const palette = effective?.palette ?? null;
+      const fx = effectsLayer.diagnostics();
+      let readableSheets = 0;
+      let crossOriginSkippedSheets = 0;
+      let adaptiveRulesGenerated = 0;
+      let ruleCapHit = false;
+      for (const s of adaptiveStatsByRoot.values()) {
+        readableSheets += s.readableSheets;
+        crossOriginSkippedSheets += s.crossOriginSkippedSheets;
+        adaptiveRulesGenerated += s.adaptiveRulesGenerated;
+        if (s.ruleCapHit) {
+          ruleCapHit = true;
+        }
+      }
+      const healerStats = healer?.stats() ?? {
+        active: false,
+        healedElements: 0,
+        pendingQueue: 0,
+        dynamicRings: 0,
+      };
+      const auditReport = diagOpts?.includeAudit && palette ? runAudit() : null;
+      let resolvedMode: ThemingDiagnosticsSnapshot['mode'] = diagOpts?.mode ?? 'site-default';
+      if (!diagOpts?.mode) {
+        if (effective?.engineTheme) {
+          resolvedMode = 'v2';
+        } else if (palette) {
+          resolvedMode = 'custom';
+        }
+      }
+      const surfaceFinish =
+        effective?.effects?.surface && effective.effects.surface !== 'default'
+          ? effective.effects.surface
+          : null;
+      return {
+        mode: resolvedMode,
+        themeId: diagOpts?.themeId ?? null,
+        palette: palette
+          ? {
+              colorScheme: palette.colorScheme,
+              background: palette.background,
+              surface: palette.surface,
+              surfaceAlt: palette.surfaceAlt,
+              text: palette.text,
+              accent: palette.accent,
+            }
+          : null,
+        hostScheme: {
+          detected: detectedHostScheme ?? 'unknown',
+          confirmed: detectedHostScheme !== undefined,
+          source: lastSchemeAttrKey ? 'host-signal' : 'fallback',
+        },
+        effectsMode: controllerEffectsMode,
+        backdrop: {
+          key: fx.key,
+          surfaceFinish,
+          connected: fx.connected,
+          renderer: fx.renderer,
+          glslErrorCount,
+          lastGlslError,
+        },
+        cssom: {
+          readableSheets,
+          crossOriginSkippedSheets,
+          adaptiveRulesGenerated,
+          ruleCapHit,
+        },
+        healer: {
+          active: healerStats.active,
+          deferred: healerDeferred,
+          healedElements: healerStats.healedElements,
+          pendingQueue: healerStats.pendingQueue,
+          dynamicRings: healerStats.dynamicRings,
+        },
+        customCssBytes: effective?.customCss ? effective.customCss.length : 0,
+        hasExternalCssUrl: diagOpts?.hasExternalCssUrl === true,
+        ...(auditReport
+          ? {
+              audit: {
+                score: auditReport.score,
+                totalChecked: auditReport.totalChecked,
+                summary: auditReport.summary,
+                topViolations: auditReport.violations.slice(0, 8),
+              },
+            }
+          : {}),
+      };
+    },
     onPaletteSchemeChange: (listener) => paletteSchemeListeners.add(listener),
     dispose() {
       if (disposed) {
@@ -1420,6 +1532,7 @@ export function createThemeController(
       disposed = true;
       glslErrorListeners.clear();
       paletteSchemeListeners.clear();
+      adaptiveStatsByRoot.clear();
       healerDeferred = false;
       hostCss = '';
       shadowCss = undefined;

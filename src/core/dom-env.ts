@@ -1,3 +1,4 @@
+import type { DomEnvDiagnosticsSnapshot } from '../diagnostics/schema';
 import type { Logger } from './log';
 import type { UrlChangeOptions, Watch, WatchHandlers } from './page-watcher';
 import type { SlotPlacement } from './surface';
@@ -66,6 +67,8 @@ export interface DomEnvironment {
   onUrlChange: (listener: () => void, options?: UrlChangeOptions) => () => void;
   /** Pauses or resumes background shadow/iframe discovery without disposing listeners. */
   setActive: (active: boolean) => void;
+  /** Returns lightweight runtime diagnostics for this environment (Shadow DOM, iframes, mutations). */
+  diagnostics: () => DomEnvDiagnosticsSnapshot;
   dispose: () => void;
 }
 
@@ -624,6 +627,18 @@ export function createDomEnvironment({
           attachIframe(frame);
         }
       }
+    },
+    diagnostics(): DomEnvDiagnosticsSnapshot {
+      const { mutationsPerSec10s, topMutatedTag } = watcher.mutationStats();
+      return {
+        pierceShadow,
+        includeIframes,
+        shadowRootCount: shadowRoots.size,
+        iframeCount: iframeEnvs.size,
+        directShadowHookActive,
+        mutationsPerSec10s,
+        topMutatedTag,
+      };
     },
     dispose() {
       envScope.dispose();

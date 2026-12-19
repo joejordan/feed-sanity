@@ -3,7 +3,13 @@
 // host chrome such as New Chat / Messenger FABs, Grok / DM drawers, Messages pills,
 // Live Chat input bars, and open Compose / Miniplayer panels.
 
+import type {
+  CompactRect,
+  DockDiagnosticsSnapshot,
+  DockObstacleVerdict,
+} from '../../../diagnostics/schema';
 import { closestAcrossShadows, parentAcrossShadows } from '../../../core/dom';
+import { describeDiagnosticElement } from '../../../core/pii';
 import { isOwnUiElement, OWN_ATTR, OWN_UI_TAG } from '../../../core/surface';
 import { clampNumber } from './dom-controls';
 
@@ -62,6 +68,10 @@ export interface DockPlacement {
   readonly dockHeight: number;
   /** Host obstacle elements cleared by this placement (suitable for `ResizeObserver`). */
   readonly obstacles: readonly Element[];
+  /** Number of obstacle-avoidance iterations executed for this placement. */
+  readonly resolveSteps: number;
+  /** True when the solver stopped because it reached `MAX_RESOLVE_STEPS`. */
+  readonly hitMaxSteps: boolean;
 }
 
 export interface DockObstacleContext {
@@ -394,19 +404,31 @@ function findPointObstacles(
  * - Tall right-anchored drawers (expanded DM/Messenger popups, Compose boxes, YouTube
  *   Miniplayer) shift the dock cleanly to the left of `rect.left + 12px`.
  */
+function createPlacementCache(): PlacementCache {
+  return {
+    styles: new Map(),
+    rects: new Map(),
+    classifiedHits: new Map(),
+  };
+}
+
 export function computeDockPlacement(
   doc: Document,
   dock?: Element | null,
   ctx?: DockObstacleContext,
 ): DockPlacement {
+  return computeDockPlacementWithCache(doc, dock ?? null, ctx, createPlacementCache());
+}
+
+function computeDockPlacementWithCache(
+  doc: Document,
+  dock: Element | null,
+  ctx: DockObstacleContext | undefined,
+  cache: PlacementCache,
+): DockPlacement {
   const view = (doc.defaultView ?? globalThis) as Window & typeof globalThis;
   const vw = view.innerWidth || 0;
   const vh = view.innerHeight || 0;
-  const cache: PlacementCache = {
-    styles: new Map(),
-    rects: new Map(),
-    classifiedHits: new Map(),
-  };
   const selectorObstacles = collectSelectorObstacles(doc, cache, ctx);
 
   // Synthetic DOM / unit tests without viewport dimensions: keep backward-compatible lift math.
@@ -430,6 +452,8 @@ export function computeDockPlacement(
       bottom: bestBottom,
       dockHeight: FALLBACK_DOCK_HEIGHT,
       obstacles,
+      resolveSteps: 0,
+      hitMaxSteps: false,
     };
   }
 
@@ -441,6 +465,7 @@ export function computeDockPlacement(
   let right = BASE_DOCK_OFFSET;
   let bottom = BASE_DOCK_OFFSET;
   let shiftedLeft = false;
+  let resolveSteps = 0;
   const encountered = new Set<Element>();
 
   const shiftLeftRightFor = (obs: MeasuredObstacle): number | null => {
@@ -465,7 +490,9 @@ export function computeDockPlacement(
     return true;
   };
 
-  for (let step = 0; step < MAX_RESOLVE_STEPS; step++) {
+  let step = 0;
+  for (; step < MAX_RESOLVE_STEPS; step++) {
+    resolveSteps = step + 1;
     const cand: ViewportBox = {
       left: vw - right - dockW,
       right: vw - right,
@@ -537,5 +564,99 @@ export function computeDockPlacement(
     bottom: clampNumber(bottom, MIN_VIEWPORT_MARGIN, maxBottom),
     dockHeight: dockH,
     obstacles: [...encountered],
+    resolveSteps,
+    hitMaxSteps: step === MAX_RESOLVE_STEPS,
+  };
+}
+
+function toCompactRect(rect: DOMRectReadOnly): CompactRect {
+  return {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    w: Math.round(rect.width),
+    h: Math.round(rect.height),
+  };
+}
+
+/**
+ * Pull-based diagnostic snapshot for a mounted floating dock: captures final
+ * placement, solver step budget, matched obstacle rects, and shadow-piercing
+ * `elementsFromPoint` corner stack hits with classifier verdicts.
+ */
+export function diagnoseDockPlacement(
+  doc: Document,
+  dock: HTMLElement | null,
+  context?: DockObstacleContext,
+): Omit<DockDiagnosticsSnapshot, 'tagPrefix' | 'visible'> {
+  const cache = createPlacementCache();
+  const placement = computeDockPlacementWithCache(doc, dock, context, cache);
+  const view = (doc.defaultView ?? globalThis) as Window & typeof globalThis;
+  const vw = view.innerWidth || doc.documentElement?.clientWidth || 0;
+  const vh = view.innerHeight || doc.documentElement?.clientHeight || 0;
+
+  const matchedObstacles = placement.obstacles.slice(0, 10).map((el) => ({
+    desc: describeDiagnosticElement(el),
+    rect: toCompactRect(getCachedRect(el, cache)),
+  }));
+
+  const cornerStackHits: DockDiagnosticsSnapshot['cornerStackHits'][number][] = [];
+  if (dock && vw > 0 && vh > 0 && typeof doc.elementsFromPoint === 'function') {
+    const dockRect = getCachedRect(dock, cache);
+    const points: Array<readonly [number, number]> =
+      dockRect.width > 0 && dockRect.height > 0
+        ? [
+            [dockRect.left + 4, dockRect.top + 4],
+            [dockRect.right - 4, dockRect.bottom - 4],
+            [dockRect.left + dockRect.width / 2, dockRect.top + dockRect.height / 2],
+          ]
+        : [[vw - placement.right - 20, vh - placement.bottom - 16]];
+    const seen = new Set<Element>();
+    for (const [px, py] of points) {
+      if (px < 0 || py < 0 || px >= vw || py >= vh) {
+        continue;
+      }
+      for (const hit of pierceElementsFromPoint(doc, px, py).slice(0, 8)) {
+        if (seen.has(hit) || cornerStackHits.length >= 12) {
+          continue;
+        }
+        seen.add(hit);
+        const rect = getCachedRect(hit, cache);
+        const style = getCachedStyle(hit, view, cache);
+        let verdict: DockObstacleVerdict = 'rejected:non-interactive';
+        if (isOwnUiElement(hit)) {
+          verdict = 'own';
+        } else if (isFullHeightSidebar(rect, vh)) {
+          verdict = 'rejected:full-height-sidebar';
+        } else if (classifyHitAsFloatingObstacle(hit, doc, view, vw, vh, cache) !== null) {
+          verdict = 'accepted';
+        } else if (
+          style?.pointerEvents === 'none' ||
+          !isVisibleRect(rect) ||
+          (rect.width >= vw * 0.9 && rect.height >= vh * 0.9)
+        ) {
+          verdict = 'rejected:portal';
+        }
+        cornerStackHits.push({
+          desc: describeDiagnosticElement(hit),
+          rect: toCompactRect(rect),
+          verdict,
+          position: style?.position ?? 'static',
+          zIndex: style?.zIndex ?? 'auto',
+          overflowY: style?.overflowY ?? 'visible',
+        });
+      }
+    }
+  }
+
+  return {
+    placement: {
+      right: placement.right,
+      bottom: placement.bottom,
+      dockHeight: Math.round(placement.dockHeight),
+    },
+    resolveSteps: placement.resolveSteps,
+    hitMaxSteps: placement.hitMaxSteps,
+    matchedObstacles,
+    cornerStackHits,
   };
 }

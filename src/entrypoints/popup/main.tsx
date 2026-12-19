@@ -113,7 +113,9 @@ function samePopupTabState(a: PopupTabState, b: PopupTabState): boolean {
     a.displayName === b.displayName &&
     a.storagePrefix === b.storagePrefix &&
     a.enabled === b.enabled &&
-    a.hiddenCount === b.hiddenCount
+    a.hiddenCount === b.hiddenCount &&
+    a.failed === b.failed &&
+    a.guardTripped === b.guardTripped
   );
 }
 

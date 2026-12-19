@@ -1,19 +1,23 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FeatureState } from '../core/app';
 import type { LocatorOverrides, LocatorStats } from '../core/locator';
-import type { SavedValue } from '../core/saved';
+import type { SavedData, SavedValue } from '../core/saved';
 import type { OptionsPanel, PanelProps } from '../ui/options-dialog/panel';
 import type { Diagnostics } from './collect';
+import type { CollectDiagnosticsV2Options } from './hub';
 import type { CheckedOverrides } from './overrides';
+import type { DiagnosticsEnvInfo, DiagnosticsReportV2, DockDiagnosticsSnapshot } from './schema';
 import { NAME } from '../../project';
 import { definePanel } from '../ui/options-dialog/panel';
-import { Badge, Disclosure, SettingCard, UiIcon } from '../ui/primitives';
+import { Badge, Disclosure, downloadJsonFile, SettingCard, UiIcon } from '../ui/primitives';
 import css from './diagnostics-panel.css?inline';
+import { getDiagnosticsHub } from './hub';
 import { checkOverrides, OVERRIDES_EXAMPLE, overridesText } from './overrides';
 import {
   ago,
   badgeSummary,
   bridgeSummary,
+  scrub as defaultScrub,
   diagnosticsReport,
   NEVER_FOUND_AFTER,
   NOT_STARTED,
@@ -23,6 +27,12 @@ import {
   STRATEGY_STATES,
   slotSummary,
 } from './report';
+import {
+  collectDiagnosticsV2,
+  formatDiagnosticsJsonV2,
+  formatDiagnosticsMarkdownV2,
+  formatFilterBuckets,
+} from './v2';
 
 /** How often the numbers are read again while the section is shown. */
 export const REFRESH_MS = 2000;
@@ -78,6 +88,8 @@ function bridgeShortLabel(state: Diagnostics['bridge']['state']): {
       return { label: 'Connected', tone: 'success' };
     case 'connecting':
       return { label: 'Connecting…', tone: 'neutral' };
+    case 'not-used':
+      return { label: 'Not used', tone: 'neutral' };
     case 'not started':
       return { label: 'Standby', tone: 'neutral' };
     default:
@@ -85,25 +97,51 @@ function bridgeShortLabel(state: Diagnostics['bridge']['state']): {
   }
 }
 
+function downloadDiagnosticsJson(report: DiagnosticsReportV2): void {
+  const date = report.capturedAtUtc.slice(0, 10);
+  const safeSite = report.site.id.replaceAll(/[^a-z0-9_-]/gi, '') || 'site';
+  downloadJsonFile(
+    `feed-sanity-diagnostics-${safeSite}-${date}.json`,
+    formatDiagnosticsJsonV2(report),
+  );
+}
+
+function formatDockSummary(dock: DockDiagnosticsSnapshot): string {
+  if (!dock.visible) {
+    return `${dock.tagPrefix} (hidden)`;
+  }
+  const maxFlag = dock.hitMaxSteps ? ' MAX' : '';
+  return `${dock.tagPrefix} (right ${dock.placement.right}px, bottom ${dock.placement.bottom}px, ${dock.resolveSteps} steps${maxFlag})`;
+}
+
 function HealthOverview({
   diagnostics,
+  v2,
+  scrubMessage,
   itemNoun,
   livePaused,
   onToggleLive,
   onRefresh,
   onCopy,
+  onDownload,
 }: {
   diagnostics: Diagnostics;
+  v2?: DiagnosticsReportV2;
+  scrubMessage: (msg: string) => string;
   itemNoun: string;
   livePaused: boolean;
   onToggleLive: () => void;
   onRefresh: () => void;
   onCopy: () => void;
+  onDownload?: () => void;
 }) {
   const failed = diagnostics.features.filter((f) => f.state === 'failed');
   const running = diagnostics.features.filter((f) => f.state === 'running');
   const brokenLocators = diagnostics.locators.filter(neverFound);
   const bridgeDown = diagnostics.bridge.state === 'unavailable';
+  const guardedScopes = v2?.filters.filter((f) => f.guardTripped) ?? [];
+  const conflictingExt = v2?.env.conflictingExtensions ?? [];
+  const missingPerm = v2?.site.permissionState === 'missing';
   const issues: string[] = [];
   if (failed.length > 0) {
     issues.push(
@@ -112,8 +150,19 @@ function HealthOverview({
   }
   if (bridgeDown) {
     issues.push(
-      `Page bridge unavailable (${diagnostics.bridge.problem ?? 'page script did not answer'})`,
+      `Page bridge unavailable (${diagnostics.bridge.problem ? scrubMessage(diagnostics.bridge.problem) : 'page script did not answer'})`,
     );
+  }
+  if (missingPerm) {
+    issues.push('Optional site host permission has not been granted');
+  }
+  if (guardedScopes.length > 0) {
+    issues.push(
+      `Runaway filter guard auto-paused: ${guardedScopes.map((s) => s.scope).join(', ')} (ads stay blocked)`,
+    );
+  }
+  if (conflictingExt.length > 0) {
+    issues.push(`Conflicting styling extension detected: ${conflictingExt.join(', ')}`);
   }
   if (brokenLocators.length > 0) {
     issues.push(
@@ -123,10 +172,13 @@ function HealthOverview({
 
   let healthState: 'healthy' | 'warning' | 'error' = 'healthy';
   let headline = 'All systems healthy';
-  if (failed.length > 0 || bridgeDown) {
+  if (failed.length > 0 || bridgeDown || missingPerm) {
     healthState = 'error';
     headline =
       issues.length === 1 ? '1 issue needs attention' : `${issues.length} issues need attention`;
+  } else if (guardedScopes.length > 0 || conflictingExt.length > 0) {
+    healthState = 'warning';
+    headline = issues.length === 1 ? '1 warning detected' : `${issues.length} warnings detected`;
   } else if (brokenLocators.length > 0) {
     healthState = 'warning';
     headline = `${plural(brokenLocators.length, 'selector', 'selectors')} stopped matching`;
@@ -172,6 +224,11 @@ function HealthOverview({
             <UiIcon name="refresh" size={13} />
             Refresh
           </button>
+          {onDownload && (
+            <button className="button" type="button" onClick={onDownload}>
+              Download JSON
+            </button>
+          )}
           <button className="button primary" type="button" onClick={onCopy}>
             Copy report
           </button>
@@ -212,8 +269,23 @@ function HealthOverview({
   );
 }
 
-function Facts({ diagnostics }: { diagnostics: Diagnostics }) {
-  const { version, build, pageType, badge, bridge } = diagnostics;
+function Facts({
+  diagnostics,
+  v2,
+  scrubMessage,
+  scrubPageType,
+}: {
+  diagnostics: Diagnostics;
+  v2?: DiagnosticsReportV2;
+  scrubMessage: (msg: string) => string;
+  scrubPageType: (type: string) => string;
+}) {
+  const { version, build, site, pageType, badge, bridge } = diagnostics;
+  const safeBridge = {
+    ...bridge,
+    problem: bridge.problem ? scrubMessage(bridge.problem) : null,
+  };
+  const domEnv = v2?.health.domEnv;
   return (
     <SettingCard title="Environment & Page Bridge">
       <dl className="diag-facts">
@@ -223,12 +295,25 @@ function Facts({ diagnostics }: { diagnostics: Diagnostics }) {
         </div>
         <div className="diag-fact-row">
           <dt>Build</dt>
-          <dd>{build}</dd>
+          <dd>
+            {build}
+            {v2 ? ` · ${v2.env.browserFamily} / ${v2.env.osFamily}` : ''}
+          </dd>
         </div>
+        {site && (
+          <div className="diag-fact-row">
+            <dt>Site</dt>
+            <dd>
+              <code>{site}</code>
+              {v2?.site.permissionState ? ` · permissions: ${v2.site.permissionState}` : ''}
+              {v2 && !v2.site.attached ? ' · detached (standalone)' : ''}
+            </dd>
+          </div>
+        )}
         <div className="diag-fact-row">
           <dt>Page type</dt>
           <dd>
-            <code>{pageType}</code>
+            <code>{scrubMessage(scrubPageType(pageType))}</code>
           </dd>
         </div>
         <div className="diag-fact-row">
@@ -238,18 +323,170 @@ function Facts({ diagnostics }: { diagnostics: Diagnostics }) {
         <div className="diag-fact-row">
           <dt>Page bridge</dt>
           <dd className={bridge.state === 'unavailable' ? 'diag-warn' : undefined}>
-            {bridgeSummary(bridge)}
+            {bridgeSummary(safeBridge)}
+            {bridge.failures &&
+              bridge.failures.timeout + bridge.failures.detached + bridge.failures.failed > 0 && (
+                <span className="diag-small">
+                  Failures: {bridge.failures.timeout} timeout, {bridge.failures.detached} detached,{' '}
+                  {bridge.failures.failed} failed
+                </span>
+              )}
             <span className="diag-small">
               Reads React fiber data, timeline APIs, and page controls without breaking site code.
             </span>
           </dd>
         </div>
+        {domEnv && (
+          <div className="diag-fact-row">
+            <dt>DOM &amp; Shadow</dt>
+            <dd>
+              {domEnv.shadowRootCount} shadow roots · {domEnv.iframeCount} iframes ·{' '}
+              {domEnv.mutationsPerSec10s} mut/s
+              {domEnv.topMutatedTag ? ` (top: <${domEnv.topMutatedTag}>)` : ''}
+            </dd>
+          </div>
+        )}
+        {v2 && v2.health.mountedStyles.length > 0 && (
+          <div className="diag-fact-row">
+            <dt>Injected styles</dt>
+            <dd>
+              <code>{v2.health.mountedStyles.join(', ')}</code>
+            </dd>
+          </div>
+        )}
       </dl>
     </SettingCard>
   );
 }
 
-function Features({ diagnostics }: { diagnostics: Diagnostics }) {
+function RuntimeSummaryCards({ v2 }: { readonly v2: DiagnosticsReportV2 }) {
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const modifiedCount = Object.keys(v2.config.modifiedOptions).length;
+  const t = v2.theming;
+  return (
+    <>
+      <SettingCard title="Filters, Guard & Config">
+        <dl className="diag-facts">
+          {v2.filters.map((f) => {
+            const buckets = formatFilterBuckets(f.ledger.buckets);
+            let statusLabel = f.active ? 'Active' : 'Idle';
+            if (f.guardTripped) {
+              statusLabel = 'Auto-paused (Guard — ads still blocked)';
+            } else if (f.paused) {
+              statusLabel = 'Paused (Show all)';
+            }
+            return (
+              <div key={f.scope} className="diag-fact-row">
+                <dt>
+                  <code>{f.scope}</code>
+                </dt>
+                <dd className={f.guardTripped ? 'diag-warn' : undefined}>
+                  {statusLabel} · hidden {f.ledger.total}
+                  {buckets ? ` (${buckets})` : ''}
+                </dd>
+              </div>
+            );
+          })}
+          <div className="diag-fact-row">
+            <dt>Configuration</dt>
+            <dd>
+              {plural(modifiedCount, 'modified option', 'modified options')} ·{' '}
+              {v2.config.customFilters.total} custom rules ({v2.config.customFilters.runnable}{' '}
+              runnable
+              {v2.config.customFilters.invalid > 0
+                ? `, ${v2.config.customFilters.invalid} invalid`
+                : ''}
+              )
+            </dd>
+          </div>
+          {v2.docks.length > 0 && (
+            <div className="diag-fact-row">
+              <dt>Floating docks</dt>
+              <dd>{v2.docks.map(formatDockSummary).join(' · ')}</dd>
+            </div>
+          )}
+        </dl>
+      </SettingCard>
+
+      {t && (
+        <SettingCard title="Theming, CSSOM & Effects">
+          <dl className="diag-facts">
+            <div className="diag-fact-row">
+              <dt>Active theme</dt>
+              <dd>
+                <code>{t.themeId ?? t.mode}</code> ({t.mode}
+                {t.palette ? `, ${t.palette.colorScheme}` : ', native'}) · host:{' '}
+                {t.hostScheme.detected} ({t.hostScheme.confirmed ? 'confirmed' : 'unconfirmed'})
+              </dd>
+            </div>
+            <div className="diag-fact-row">
+              <dt>CSSOM &amp; Healer</dt>
+              <dd>
+                {t.cssom.readableSheets} readable / {t.cssom.crossOriginSkippedSheets} cross-origin
+                sheets · {t.cssom.adaptiveRulesGenerated} adaptive rules
+                {t.cssom.ruleCapHit ? ' (cap hit)' : ''} · healer:{' '}
+                {t.healer.active ? `${t.healer.healedElements} healed` : 'idle'}
+              </dd>
+            </div>
+            <div className="diag-fact-row">
+              <dt>Effects &amp; WebGL</dt>
+              <dd className={t.backdrop.lastGlslError ? 'diag-warn' : undefined}>
+                mode: {t.effectsMode} · renderer: {t.backdrop.renderer}
+                {t.backdrop.surfaceFinish ? ` · surface: ${t.backdrop.surfaceFinish}` : ''}
+                {t.backdrop.lastGlslError ? ` · GLSL error: ${t.backdrop.lastGlslError}` : ''}
+              </dd>
+            </div>
+            {t.audit && (
+              <div className="diag-fact-row">
+                <dt>Theme audit</dt>
+                <dd>
+                  Score {t.audit.score}/100 ({t.audit.totalChecked} checked: contrast{' '}
+                  {t.audit.summary.contrast}, polarity {t.audit.summary.polarityLeak}, occlusion{' '}
+                  {t.audit.summary.headerOcclusion}, shift {t.audit.summary.layoutShift})
+                </dd>
+              </div>
+            )}
+          </dl>
+        </SettingCard>
+      )}
+
+      {v2.recentEvents.length > 0 && (
+        <SettingCard>
+          <Disclosure
+            label="Recent runtime events"
+            badge={<Badge>{v2.recentEvents.length}</Badge>}
+            open={eventsOpen}
+            onToggle={() => setEventsOpen((open) => !open)}
+          >
+            <div className="diag-drawer-pad">
+              <ul className="diag-events">
+                {v2.recentEvents.slice(-20).map((ev, idx) => (
+                  // Bounded chronological ring buffer entries without unique IDs.
+                  // biome-ignore lint/suspicious/noArrayIndexKey: bounded diagnostic log ring
+                  <li key={idx} className="diag-event-row">
+                    <span className="diag-event-time">{ev.offsetSec}s</span>
+                    <span className="diag-event-kind">
+                      [{ev.kind}:{ev.scope}]
+                    </span>
+                    <span>{ev.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </Disclosure>
+        </SettingCard>
+      )}
+    </>
+  );
+}
+
+function Features({
+  diagnostics,
+  scrubMessage,
+}: {
+  diagnostics: Diagnostics;
+  scrubMessage: (msg: string) => string;
+}) {
   return (
     <SettingCard title="Features">
       <div className="diag-card-pad">
@@ -278,7 +515,9 @@ function Features({ diagnostics }: { diagnostics: Diagnostics }) {
                     <Badge tone={featureBadgeTone(state)}>{state}</Badge>
                   </td>
                   <td className="diag-num">{errors}</td>
-                  <td className="diag-err-cell">{lastError ?? '—'}</td>
+                  <td className="diag-err-cell">
+                    {lastError === null ? '—' : scrubMessage(lastError)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -311,7 +550,13 @@ function Posts({ diagnostics, itemNoun }: { diagnostics: Diagnostics; itemNoun: 
   );
 }
 
-function ExtraSections({ diagnostics }: { diagnostics: Diagnostics }) {
+function ExtraSections({
+  diagnostics,
+  scrubMessage,
+}: {
+  diagnostics: Diagnostics;
+  scrubMessage: (msg: string) => string;
+}) {
   if (!diagnostics.extraSections || diagnostics.extraSections.length === 0) {
     return null;
   }
@@ -320,7 +565,8 @@ function ExtraSections({ diagnostics }: { diagnostics: Diagnostics }) {
       {diagnostics.extraSections.map((section) => (
         <SettingCard key={section.title} title={section.title}>
           <dl className="diag-facts">
-            {section.lines.map((line) => {
+            {section.lines.map((rawLine) => {
+              const line = scrubMessage(rawLine);
               const colon = line.indexOf(':');
               if (colon > 0 && colon < line.length - 1) {
                 const label = line.slice(0, colon).trim();
@@ -345,7 +591,15 @@ function ExtraSections({ diagnostics }: { diagnostics: Diagnostics }) {
   );
 }
 
-function LocatorRows({ locator, now }: { locator: LocatorStats; now: number }) {
+function LocatorRows({
+  locator,
+  now,
+  scrubMessage,
+}: {
+  locator: LocatorStats;
+  now: number;
+  scrubMessage: (msg: string) => string;
+}) {
   const never = neverFound(locator);
   const rowClass = never ? 'diag-never' : undefined;
   return (
@@ -366,11 +620,16 @@ function LocatorRows({ locator, now }: { locator: LocatorStats; now: number }) {
             </th>
           )}
           <td className="diag-selector" title={strategy.note}>
-            {strategy.selector}
+            {strategy.seen === null ? scrubMessage(strategy.selector) : strategy.selector}
           </td>
           <td>{strategy.seen ?? 'yours'}</td>
           <td className={strategy.state === 'ready' ? undefined : 'diag-warn'}>
             {STRATEGY_STATES[strategy.state]}
+            {strategy.errors > 0 && (
+              <span className="diag-small diag-warn">
+                {plural(strategy.errors, 'error', 'errors')}
+              </span>
+            )}
           </td>
           <td className="diag-num">{strategy.lookups}</td>
           <td className="diag-num">{strategy.found}</td>
@@ -381,7 +640,13 @@ function LocatorRows({ locator, now }: { locator: LocatorStats; now: number }) {
   );
 }
 
-function Locators({ diagnostics }: { diagnostics: Diagnostics }) {
+function Locators({
+  diagnostics,
+  scrubMessage,
+}: {
+  diagnostics: Diagnostics;
+  scrubMessage: (msg: string) => string;
+}) {
   const [onlyToLook, setOnlyToLook] = useState(false);
   const { locators, at } = diagnostics;
   const never = locators.filter(neverFound);
@@ -424,7 +689,7 @@ function Locators({ diagnostics }: { diagnostics: Diagnostics }) {
           </thead>
           {shown.map((locator) => (
             <tbody key={locator.name}>
-              <LocatorRows locator={locator} now={at} />
+              <LocatorRows locator={locator} now={at} scrubMessage={scrubMessage} />
             </tbody>
           ))}
         </table>
@@ -486,6 +751,9 @@ type Copied = { copied: true } | { failed: string };
 
 interface DiagnosticsPanelProps extends PanelProps<string> {
   collect: () => Diagnostics;
+  collectV2?: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2;
+  loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
+  loadLiveReport?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
   check: Check;
   itemNoun?: string;
   scrubMessage?: (message: string) => string;
@@ -494,30 +762,219 @@ interface DiagnosticsPanelProps extends PanelProps<string> {
   registerInspectorOpener?: (fn: (() => void) | undefined) => void;
 }
 
+function mergePreservedAudit(
+  nextV2: DiagnosticsReportV2,
+  prevV2: DiagnosticsReportV2 | undefined,
+  auditRequested: boolean,
+  includeAudit: boolean,
+): DiagnosticsReportV2 {
+  const prevAudit = !auditRequested && includeAudit ? prevV2?.theming?.audit : undefined;
+  if (prevAudit && nextV2.theming && !nextV2.theming.audit) {
+    return { ...nextV2, theming: { ...nextV2.theming, audit: prevAudit } };
+  }
+  return nextV2;
+}
+
+function projectRemoteBase(remote: DiagnosticsReportV2, fallback: Diagnostics): Diagnostics {
+  const capturedAt = Date.parse(remote.capturedAtUtc);
+  const at = Number.isFinite(capturedAt) ? capturedAt : Date.now();
+  const primaryStats = remote.filters.find((f) => f.itemStats)?.itemStats ?? fallback.posts;
+  return {
+    version: remote.env.version,
+    build: remote.env.build,
+    site: remote.site.id,
+    pageType: remote.site.pageType,
+    badge: { ...remote.health.badge },
+    features: remote.health.features.map((f) => ({ ...f })),
+    posts: { ...primaryStats },
+    locators: remote.locators.map((loc) => ({
+      name: loc.name,
+      mode: loc.mode,
+      optional: loc.optional,
+      overridden: loc.overridden,
+      lookups: loc.lookups,
+      found: loc.found,
+      strategies: loc.strategies.map((s) => ({
+        selector: s.selector,
+        seen: s.seen,
+        state: s.state,
+        lookups: s.lookups,
+        found: s.found,
+        errors: s.errors,
+        lastFound: s.lastFoundAgoSec === null ? null : at - s.lastFoundAgoSec * 1000,
+      })),
+    })),
+    bridge: {
+      state: remote.health.bridge.state,
+      problem: remote.health.bridge.problem,
+      readers: [...remote.health.bridge.readers],
+      toggles: [...remote.health.bridge.toggles],
+      actions: [...remote.health.bridge.actions],
+      mounts: [...remote.health.bridge.mounts],
+      failures: remote.health.bridge.failures,
+    },
+    ...(remote.extraSections
+      ? {
+          extraSections: remote.extraSections.map((s) => ({
+            title: s.title,
+            lines: [...s.lines],
+          })),
+        }
+      : {}),
+    at,
+  };
+}
+
 /**
  * The Diagnostics section: live health overview, active features, page bridge
- * & environment telemetry, bug report export, and collapsible DOM locator
- * inspector with selector overrides.
+ * & environment telemetry, `fs-diag-v2` bug report export & preview, and
+ * collapsible DOM locator inspector with selector overrides.
  */
 export function DiagnosticsPanel({
   value,
   onChange,
   notify,
   collect,
+  collectV2,
+  loadEnvInfo,
+  loadLiveReport,
   check,
   itemNoun = 'Posts',
-  scrubMessage,
-  scrubPageType,
+  scrubMessage = defaultScrub,
+  scrubPageType = (type) => type,
   consumePendingInspector,
   registerInspectorOpener,
 }: DiagnosticsPanelProps) {
-  const [diagnostics, setDiagnostics] = useState(collect);
+  const [snapshot, setSnapshot] = useState<{
+    readonly base: Diagnostics;
+    readonly v2?: DiagnosticsReportV2;
+  }>(() => {
+    const base = collect();
+    return {
+      base,
+      ...(collectV2 ? { v2: collectV2({ base, includeAudit: false, detailedDocks: false }) } : {}),
+    };
+  });
+  const [envInfo, setEnvInfo] = useState<DiagnosticsEnvInfo | undefined>();
+  const [includeAudit, setIncludeAudit] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [copy, setCopy] = useState<Copied>();
   const [livePaused, setLivePaused] = useState(false);
   const trimmed = value.trim();
   const [inspectorOpen, setInspectorOpen] = useState(
     () => Boolean(consumePendingInspector?.()) || (trimmed !== '' && trimmed !== '{}'),
   );
+  const mountedRef = useRef(true);
+  const liveSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const diagnostics = snapshot.base;
+  const v2Snapshot = snapshot.v2;
+
+  useEffect(() => {
+    if (!loadEnvInfo) {
+      return;
+    }
+    let cancelled = false;
+    void loadEnvInfo()
+      .then((info) => {
+        if (!cancelled) {
+          setEnvInfo(info);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadEnvInfo]);
+
+  const applyLocalSnapshot = useCallback(
+    (audit: boolean, detailedDocks: boolean) => {
+      const nextBase = collect();
+      setSnapshot((prev) => {
+        if (!collectV2) {
+          return { base: nextBase };
+        }
+        const nextV2 = collectV2({
+          base: nextBase,
+          includeAudit: audit,
+          detailedDocks,
+          ...(envInfo ? { envInfo } : {}),
+        });
+        return {
+          base: nextBase,
+          v2: mergePreservedAudit(nextV2, prev.v2, audit, includeAudit),
+        };
+      });
+    },
+    [collect, collectV2, envInfo, includeAudit],
+  );
+
+  const refreshNow = useCallback(
+    (audit = false, detailedDocks = false) => {
+      if (loadLiveReport) {
+        const seq = ++liveSeqRef.current;
+        void loadLiveReport(audit)
+          .then((remote) => {
+            if (!mountedRef.current || seq !== liveSeqRef.current) {
+              return;
+            }
+            if (remote) {
+              setSnapshot((prev) => ({
+                base: projectRemoteBase(remote, prev.base),
+                v2: mergePreservedAudit(remote, prev.v2, audit, includeAudit),
+              }));
+              return;
+            }
+            applyLocalSnapshot(audit, detailedDocks);
+          })
+          .catch(() => {
+            if (mountedRef.current && seq === liveSeqRef.current) {
+              applyLocalSnapshot(audit, detailedDocks);
+            }
+          });
+        return;
+      }
+      applyLocalSnapshot(audit, detailedDocks);
+    },
+    [applyLocalSnapshot, includeAudit, loadLiveReport],
+  );
+
+  useEffect(() => {
+    if (!loadLiveReport) {
+      return;
+    }
+    refreshNow(false, false);
+  }, [loadLiveReport, refreshNow]);
+
+  useEffect(() => {
+    if (!envInfo) {
+      return;
+    }
+    setSnapshot((prev) => {
+      if (!prev.v2) {
+        return prev;
+      }
+      return {
+        base: prev.base,
+        v2: {
+          ...prev.v2,
+          site: {
+            ...prev.v2.site,
+            ...(envInfo.siteEnabled === undefined ? {} : { enabled: envInfo.siteEnabled }),
+            ...(envInfo.permissionState ? { permissionState: envInfo.permissionState } : {}),
+            ...(envInfo.registeredScripts ? { registeredScripts: envInfo.registeredScripts } : {}),
+          },
+        },
+      };
+    });
+  }, [envInfo]);
 
   useEffect(() => {
     if (!registerInspectorOpener) {
@@ -531,14 +988,52 @@ export function DiagnosticsPanel({
     if (livePaused) {
       return;
     }
-    const timer = setInterval(() => setDiagnostics(collect()), REFRESH_MS);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      refreshNow(false, false);
+    }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [collect, livePaused]);
+  }, [livePaused, refreshNow]);
+
+  const buildExportReport = async (): Promise<{
+    readonly text: string;
+    readonly jsonReport?: DiagnosticsReportV2;
+  }> => {
+    if (loadLiveReport) {
+      const seq = ++liveSeqRef.current;
+      const remote = await loadLiveReport(includeAudit).catch(() => null);
+      if (remote) {
+        if (mountedRef.current && seq === liveSeqRef.current) {
+          setSnapshot((prev) => ({
+            base: projectRemoteBase(remote, prev.base),
+            v2: remote,
+          }));
+        }
+        return { text: formatDiagnosticsMarkdownV2(remote), jsonReport: remote };
+      }
+    }
+    if (collectV2) {
+      const nextBase = collect();
+      const report = collectV2({
+        base: nextBase,
+        includeAudit,
+        detailedDocks: true,
+        ...(envInfo ? { envInfo } : {}),
+      });
+      if (mountedRef.current) {
+        setSnapshot({ base: nextBase, v2: report });
+      }
+      return { text: formatDiagnosticsMarkdownV2(report), jsonReport: report };
+    }
+    return { text: diagnosticsReport(diagnostics, scrubMessage, scrubPageType) };
+  };
 
   const copyReport = async () => {
-    const report = diagnosticsReport(diagnostics, scrubMessage, scrubPageType);
+    const { text } = await buildExportReport();
     try {
-      await navigator.clipboard.writeText(report);
+      await navigator.clipboard.writeText(text);
       if (notify) {
         setCopy(undefined);
         notify('The report is copied. No names, post text, or page addresses are included.');
@@ -546,8 +1041,16 @@ export function DiagnosticsPanel({
         setCopy({ copied: true });
       }
     } catch {
-      setCopy({ failed: report });
+      setCopy({ failed: text });
     }
+  };
+
+  const downloadReport = () => {
+    void buildExportReport().then(({ jsonReport }) => {
+      if (jsonReport) {
+        downloadDiagnosticsJson(jsonReport);
+      }
+    });
   };
 
   const brokenCount = diagnostics.locators.filter(neverFound).length;
@@ -561,18 +1064,52 @@ export function DiagnosticsPanel({
     locatorBadge = <Badge>{diagnostics.locators.length}</Badge>;
   }
 
+  const previewText = useMemo(() => {
+    if (!previewOpen) {
+      return '';
+    }
+    return v2Snapshot
+      ? formatDiagnosticsMarkdownV2(v2Snapshot)
+      : diagnosticsReport(diagnostics, scrubMessage, scrubPageType);
+  }, [previewOpen, v2Snapshot, diagnostics, scrubMessage, scrubPageType]);
+
   return (
     <section className="diag">
       <div data-fs-jump-id="copy-report">
         <HealthOverview
           diagnostics={diagnostics}
+          {...(v2Snapshot ? { v2: v2Snapshot } : {})}
+          scrubMessage={scrubMessage}
           itemNoun={itemNoun}
           livePaused={livePaused}
           onToggleLive={() => setLivePaused((paused) => !paused)}
-          onRefresh={() => setDiagnostics(collect())}
+          onRefresh={() => refreshNow(includeAudit, true)}
           onCopy={() => void copyReport()}
+          {...(collectV2 ? { onDownload: downloadReport } : {})}
         />
       </div>
+
+      {collectV2 && (
+        <div className="diag-export-bar">
+          <label className="diag-check">
+            <input
+              type="checkbox"
+              checked={includeAudit}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setIncludeAudit(next);
+                if (next) {
+                  refreshNow(true);
+                }
+              }}
+            />
+            Include live theme &amp; contrast audit in report
+          </label>
+          <span className="diag-help">
+            Strictly scrubbed locally — no usernames, post text, keywords, or URLs.
+          </span>
+        </div>
+      )}
 
       {copy && 'copied' in copy && (
         <p role="status" className="diag-copy-status">
@@ -596,10 +1133,42 @@ export function DiagnosticsPanel({
         </SettingCard>
       )}
 
-      <Features diagnostics={diagnostics} />
+      {v2Snapshot && <RuntimeSummaryCards v2={v2Snapshot} />}
+      <Features diagnostics={diagnostics} scrubMessage={scrubMessage} />
       <Posts diagnostics={diagnostics} itemNoun={itemNoun} />
-      <ExtraSections diagnostics={diagnostics} />
-      <Facts diagnostics={diagnostics} />
+      <ExtraSections diagnostics={diagnostics} scrubMessage={scrubMessage} />
+      <Facts
+        diagnostics={diagnostics}
+        {...(v2Snapshot ? { v2: v2Snapshot } : {})}
+        scrubMessage={scrubMessage}
+        scrubPageType={scrubPageType}
+      />
+
+      {collectV2 && (
+        <SettingCard>
+          <Disclosure
+            label="Preview scrubbed bug report"
+            open={previewOpen}
+            onToggle={() => {
+              const next = !previewOpen;
+              setPreviewOpen(next);
+              if (next) {
+                refreshNow(includeAudit, true);
+              }
+            }}
+          >
+            <div className="diag-drawer-pad">
+              <textarea
+                className="field diag-code diag-preview"
+                rows={12}
+                readOnly
+                aria-label="Scrubbed diagnostics preview"
+                value={previewText}
+              />
+            </div>
+          </Disclosure>
+        </SettingCard>
+      )}
 
       <SettingCard jumpId="locator-overrides">
         <Disclosure
@@ -610,7 +1179,7 @@ export function DiagnosticsPanel({
         >
           <div className="diag-drawer-pad">
             <h4 className="diag-subheading">Locators</h4>
-            <Locators diagnostics={diagnostics} />
+            <Locators diagnostics={diagnostics} scrubMessage={scrubMessage} />
             <h4 className="diag-subheading">Your selectors</h4>
             <OverridesEditor value={value} onChange={onChange} check={check} />
           </div>
@@ -623,6 +1192,14 @@ export function DiagnosticsPanel({
 export interface DiagnosticsPanelSource {
   /** Reads the diagnostics for the page now. */
   collect: () => Diagnostics;
+  /** Optional site `SavedData` whose `DiagnosticsHub` auto-enables `fs-diag-v2` collection & export. */
+  data?: SavedData;
+  /** Optional `fs-diag-v2` structured snapshot collector (overrides `data`-derived collection when provided). */
+  collectV2?: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2;
+  /** Optional async loader for background permission/script-registration info. */
+  loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
+  /** Optional async loader pulling a live `fs-diag-v2` snapshot from an open tab (standalone Settings). */
+  loadLiveReport?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
   /** The user's locator overrides, the saved value `createPage` reads. */
   overrides: SavedValue<LocatorOverrides>;
   /** The name of every locator. A locator can become known after startup, when it is first used. */
@@ -638,12 +1215,46 @@ export interface DiagnosticsPanelSource {
 /** The Diagnostics part of the options dialog. Its value is the overrides as the user typed them. */
 export function diagnosticsPanel({
   collect,
+  data,
+  collectV2: providedCollectV2,
+  loadEnvInfo: providedLoadEnvInfo,
+  loadLiveReport,
   overrides,
   locatorNames,
   itemNoun = 'Posts',
   scrubMessage,
   scrubPageType,
 }: DiagnosticsPanelSource): OptionsPanel {
+  const hub = data ? getDiagnosticsHub(data) : undefined;
+  const hubCtx = hub?.getRuntimeContext();
+  const effectiveScrub = scrubMessage ?? hubCtx?.scrubPii;
+  const collectV2 =
+    providedCollectV2 ??
+    (hub && hubCtx
+      ? (opts?: CollectDiagnosticsV2Options) =>
+          collectDiagnosticsV2({
+            base: opts?.base ?? collect(),
+            siteId: hubCtx.siteId,
+            displayName: hubCtx.displayName,
+            attached: true,
+            siteEnabled: hubCtx.isSiteEnabled(),
+            options: hubCtx.options,
+            data: hubCtx.data,
+            env: hubCtx.env,
+            ...(hubCtx.theme ? { theme: hubCtx.theme } : {}),
+            hub,
+            includeAudit: opts?.includeAudit === true,
+            detailedDocks: opts?.detailedDocks ?? true,
+            ...(opts?.envInfo ? { envInfo: opts.envInfo } : {}),
+            ...(opts?.inspectedElement ? { inspectedElement: opts.inspectedElement } : {}),
+            scrubMessage: effectiveScrub ?? defaultScrub,
+            ...(scrubPageType ? { scrubPageType } : {}),
+          })
+      : undefined);
+  if (hub && collectV2) {
+    hub.setV2Collector(collectV2);
+  }
+  const loadEnvInfo = providedLoadEnvInfo ?? hubCtx?.loadEnvInfo;
   // The dialog asks on every render, and the editor asks again, mostly about the same text.
   let last: { text: string; checked: CheckedOverrides } | undefined;
   const check: Check = (text) => {
@@ -708,11 +1319,14 @@ export function diagnosticsPanel({
       <DiagnosticsPanel
         {...props}
         collect={collect}
+        {...(collectV2 ? { collectV2 } : {})}
+        {...(loadEnvInfo ? { loadEnvInfo } : {})}
+        {...(loadLiveReport ? { loadLiveReport } : {})}
         check={check}
         itemNoun={itemNoun}
         consumePendingInspector={consumePendingInspector}
         registerInspectorOpener={registerInspectorOpener}
-        {...(scrubMessage ? { scrubMessage } : {})}
+        {...(effectiveScrub ? { scrubMessage: effectiveScrub } : {})}
         {...(scrubPageType ? { scrubPageType } : {})}
       />
     ),

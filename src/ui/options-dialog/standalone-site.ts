@@ -10,19 +10,25 @@ import type {
   ThemeLibraryClient,
   ThemeUrlFetcher,
 } from '../../core/theming';
+import type { DiagnosticsEnvInfo, DiagnosticsReportV2 } from '../../diagnostics/schema';
 import type { ReadHistory } from '../../facebook/read-history';
 import type { SiteId } from '../../sites/manifest';
 import type { SavedVideoSpeed } from '../../sites/x/features/video-speed-model';
 import type { OptionsPanel } from './panel';
-import { readLocatorOverrides } from '../../core/locator';
+import { version as PACKAGE_VERSION } from '../../../package.json';
+import { isLocatorSpec, readLocatorOverrides } from '../../core/locator';
 import { createLogger } from '../../core/log';
 import { createNerdStatsClient } from '../../core/nerd-stats';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { compileUiThemeCss, resolveTheme } from '../../core/theming';
 import { siteDataPanel } from '../../data/data-panel';
+import { NOT_USED_BRIDGE } from '../../diagnostics/collect';
+import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
+import { collectDiagnosticsV2 } from '../../diagnostics/v2';
 import { LOCATOR_OVERRIDES as FB_LOCATOR_OVERRIDES } from '../../facebook/feature';
 import { savedReadHistory } from '../../facebook/read-history';
+import * as facebookSelectors from '../../facebook/selectors';
 import {
   features as facebookFeatures,
   optionsPanels as facebookOptionsPanels,
@@ -30,31 +36,38 @@ import {
 import { GMAIL_LOCATOR_OVERRIDES } from '../../sites/gmail/feature';
 import { GMAIL_FILTER_SCHEMA } from '../../sites/gmail/filter-schema';
 import { gmailFeatures } from '../../sites/gmail/index';
+import * as gmailSelectors from '../../sites/gmail/selectors';
 import { HACKERNEWS_LOCATOR_OVERRIDES } from '../../sites/hackernews/feature';
 import { HACKERNEWS_FILTER_SCHEMA } from '../../sites/hackernews/filter-schema';
 import { hackernewsFeatures } from '../../sites/hackernews/index';
+import * as hackernewsSelectors from '../../sites/hackernews/selectors';
 import { INSTAGRAM_CONTENT_SHIELDS_CONFIG } from '../../sites/instagram/content-shields';
 import { IG_LOCATOR_OVERRIDES } from '../../sites/instagram/feature';
 import { INSTAGRAM_FILTER_SCHEMA } from '../../sites/instagram/filter-schema';
 import { instagramFeatures } from '../../sites/instagram/index';
+import * as instagramSelectors from '../../sites/instagram/selectors';
 import { SITE_DISPLAY_NAME_BY_ID, SITE_MANIFEST } from '../../sites/manifest';
 import { REDDIT_CONTENT_SHIELDS_CONFIG } from '../../sites/reddit/content-shields';
 import { REDDIT_LOCATOR_OVERRIDES } from '../../sites/reddit/feature';
 import { REDDIT_FILTER_SCHEMA } from '../../sites/reddit/filter-schema';
 import { redditFeatures } from '../../sites/reddit/index';
+import * as redditSelectors from '../../sites/reddit/selectors';
 import { TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG } from '../../sites/truthsocial/content-shields';
 import { TRUTHSOCIAL_LOCATOR_OVERRIDES } from '../../sites/truthsocial/feature';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
 import { truthSocialFeatures } from '../../sites/truthsocial/index';
+import * as truthSocialSelectors from '../../sites/truthsocial/selectors';
 import { X_CONTENT_SHIELDS_CONFIG } from '../../sites/x/content-shields';
 import { X_LOCATOR_OVERRIDES } from '../../sites/x/feature';
 import { readSavedVideoSpeed, X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { X_FILTER_SCHEMA } from '../../sites/x/filter-schema';
 import { xFeatures } from '../../sites/x/index';
+import * as xSelectors from '../../sites/x/selectors';
 import { YOUTUBE_CONTENT_SHIELDS_CONFIG } from '../../sites/youtube/content-shields';
 import { YOUTUBE_LOCATOR_OVERRIDES } from '../../sites/youtube/feature';
 import { YOUTUBE_FILTER_SCHEMA } from '../../sites/youtube/filter-schema';
 import { youtubeFeatures } from '../../sites/youtube/index';
+import * as youtubeSelectors from '../../sites/youtube/selectors';
 import { connectGlobalThemeSync } from '../appearance';
 import { appearancePanel, readThemeDocument, THEME_DATA_KEY } from '../appearance/appearance-panel';
 import { createFiltersPanel } from '../filters/filters-panel';
@@ -64,12 +77,19 @@ import { sitesPanel } from '../sites-panel';
 const log = createLogger('standalone-options');
 
 interface FeatureWithOptions {
+  readonly id: string;
   readonly options?: OptionSpecs;
 }
+
+const locatorNamesFrom = (moduleExports: Record<string, unknown>): readonly string[] =>
+  Object.values(moduleExports)
+    .filter(isLocatorSpec)
+    .map((spec) => spec.name);
 
 interface StandaloneSiteSpec {
   readonly features: readonly FeatureWithOptions[];
   readonly locatorKey: string;
+  readonly locatorNames: readonly string[];
   readonly createFilterPanels: (data: SavedData) => OptionsPanel[];
   readonly extraDataStores?: (data: SavedData) => {
     readonly readHistory?: SavedValue<ReadHistory>;
@@ -81,12 +101,14 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   facebook: {
     features: facebookFeatures,
     locatorKey: FB_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(facebookSelectors),
     createFilterPanels: (data) => facebookOptionsPanels(data),
     extraDataStores: (data) => ({ readHistory: savedReadHistory(data) }),
   },
   x: {
     features: xFeatures,
     locatorKey: X_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(xSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, X_FILTER_SCHEMA, { shields: X_CONTENT_SHIELDS_CONFIG }),
     ],
@@ -97,6 +119,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   youtube: {
     features: youtubeFeatures,
     locatorKey: YOUTUBE_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(youtubeSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA, { shields: YOUTUBE_CONTENT_SHIELDS_CONFIG }),
     ],
@@ -104,6 +127,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   instagram: {
     features: instagramFeatures,
     locatorKey: IG_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(instagramSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, INSTAGRAM_FILTER_SCHEMA, {
         shields: INSTAGRAM_CONTENT_SHIELDS_CONFIG,
@@ -113,6 +137,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   reddit: {
     features: redditFeatures,
     locatorKey: REDDIT_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(redditSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, REDDIT_FILTER_SCHEMA, { shields: REDDIT_CONTENT_SHIELDS_CONFIG }),
     ],
@@ -120,6 +145,7 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   gmail: {
     features: gmailFeatures,
     locatorKey: GMAIL_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(gmailSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, GMAIL_FILTER_SCHEMA, { section: 'Inbox Filtering' }),
     ],
@@ -127,11 +153,13 @@ const STANDALONE_SITES: Readonly<Record<SiteId, StandaloneSiteSpec>> = {
   hackernews: {
     features: hackernewsFeatures,
     locatorKey: HACKERNEWS_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(hackernewsSelectors),
     createFilterPanels: (data) => [createFiltersPanel(data, HACKERNEWS_FILTER_SCHEMA)],
   },
   truthsocial: {
     features: truthSocialFeatures,
     locatorKey: TRUTHSOCIAL_LOCATOR_OVERRIDES,
+    locatorNames: locatorNamesFrom(truthSocialSelectors),
     createFilterPanels: (data) => [
       createFiltersPanel(data, TRUTHSOCIAL_FILTER_SCHEMA, {
         shields: TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG,
@@ -218,6 +246,9 @@ export interface CreateStandaloneSiteSessionArgs {
   readonly themeLibrary: ThemeLibraryClient;
   readonly nerdStats?: NerdStatsClient;
   readonly fetchThemeUrl?: ThemeUrlFetcher;
+  readonly build?: string;
+  readonly loadDiagnosticsEnv?: (siteId: SiteId) => Promise<DiagnosticsEnvInfo>;
+  readonly loadLiveDiagnostics?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
   readonly onUiThemeCss?: (css: string) => void;
 }
 
@@ -235,6 +266,9 @@ export function createStandaloneSiteSession({
   themeLibrary,
   nerdStats: providedNerdStats,
   fetchThemeUrl,
+  build = 'Standalone settings',
+  loadDiagnosticsEnv,
+  loadLiveDiagnostics,
   onUiThemeCss = () => undefined,
 }: CreateStandaloneSiteSessionArgs): StandaloneSiteSession {
   const spec = STANDALONE_SITES[siteId];
@@ -291,6 +325,25 @@ export function createStandaloneSiteSession({
   }
 
   const extra = spec.extraDataStores?.(data);
+  const locatorOverrides = data.value(spec.locatorKey, readLocatorOverrides);
+  const staticFeatures = spec.features.map((f) => ({
+    id: f.id,
+    state: 'off' as const,
+    errors: 0,
+    lastError: null,
+  }));
+  const collectStandaloneBase = () => ({
+    version: PACKAGE_VERSION,
+    build,
+    site: siteId,
+    pageType: 'standalone',
+    badge: { count: 0, failed: false, paused: !siteSettings.isEnabled(siteId) },
+    features: staticFeatures,
+    posts: { started: false, tracked: 0, withId: 0, withoutId: 0, identifying: 0, unrecognised: 0 },
+    locators: [],
+    bridge: NOT_USED_BRIDGE,
+    at: Date.now(),
+  });
   const panels: OptionsPanel[] = [
     appearancePanel(
       savedTheme,
@@ -307,13 +360,31 @@ export function createStandaloneSiteSession({
       siteName: displayName,
       options,
       data,
-      locators: data.value(spec.locatorKey, readLocatorOverrides),
+      locators: locatorOverrides,
       siteSettings,
       themeLibrary,
       ...(extra?.readHistory ? { readHistory: extra.readHistory } : {}),
       ...(extra?.videoSpeed ? { videoSpeed: extra.videoSpeed } : {}),
     }),
     sitesPanel(siteSettings, siteId, undefined, siteAccess),
+    diagnosticsPanel({
+      collect: collectStandaloneBase,
+      collectV2: (opts) =>
+        collectDiagnosticsV2({
+          base: opts?.base ?? collectStandaloneBase(),
+          siteId,
+          displayName,
+          attached: false,
+          siteEnabled: siteSettings.isEnabled(siteId),
+          options,
+          data,
+          ...(opts?.envInfo ? { envInfo: opts.envInfo } : {}),
+        }),
+      ...(loadDiagnosticsEnv ? { loadEnvInfo: () => loadDiagnosticsEnv(siteId) } : {}),
+      ...(loadLiveDiagnostics ? { loadLiveReport: loadLiveDiagnostics } : {}),
+      overrides: locatorOverrides,
+      locatorNames: () => spec.locatorNames,
+    }),
   ];
 
   const ready = Promise.all([options.load(), ...panels.map((panel) => panel.ready)]).then(

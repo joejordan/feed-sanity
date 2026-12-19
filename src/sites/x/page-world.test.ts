@@ -95,7 +95,13 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
     expect(entries.map((e) => e.entryId)).toEqual(['tweet-101', 'home-conversation-404']);
     expect(entries[1]?.content.items?.map((i) => i.entryId)).toEqual(['tweet-404-1']);
     await vi.waitFor(() =>
-      expect(statsSeen).toEqual([{ matchedResponses: 1, strippedPromoted: 3 }]),
+      expect(statsSeen).toMatchObject([
+        {
+          matchedResponses: 1,
+          strippedPromoted: 3,
+          tap: { active: true, totalMatched: 1, totalErrors: 0 },
+        },
+      ]),
     );
 
     // Organic-only timeline payload takes fast-path without rewriting and still increments matchedResponses.
@@ -109,7 +115,11 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
       1,
     );
     await vi.waitFor(() =>
-      expect(statsSeen.at(-1)).toEqual({ matchedResponses: 2, strippedPromoted: 3 }),
+      expect(statsSeen.at(-1)).toMatchObject({
+        matchedResponses: 2,
+        strippedPromoted: 3,
+        tap: { active: true, totalMatched: 2, totalErrors: 0 },
+      }),
     );
 
     // Disabling the toggle restores the original host.fetch cleanly.

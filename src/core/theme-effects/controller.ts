@@ -44,6 +44,12 @@ export interface EffectsSyncOptions {
   readonly effectsMode?: EffectsMode;
 }
 
+export interface EffectsDiagnosticsSnapshot {
+  readonly key: string | null;
+  readonly connected: boolean;
+  readonly renderer: 'webgl2' | 'canvas2d' | 'css' | 'none';
+}
+
 export interface EffectsLayerController {
   sync: (
     effects: ThemeEffectsConfig | undefined,
@@ -55,6 +61,8 @@ export interface EffectsLayerController {
   setGlslErrorListener: (listener: ((err: CompiledGlslError) => void) | undefined) => void;
   /** True when the live backdrop container is currently connected to the host document. */
   isBackdropConnected: () => boolean;
+  /** Returns lightweight runtime backdrop/renderer diagnostics. */
+  diagnostics: () => EffectsDiagnosticsSnapshot;
   dispose: () => void;
 }
 
@@ -501,6 +509,32 @@ export function createEffectsLayerController(doc: Document): EffectsLayerControl
       glslErrorListener = listener;
     },
     isBackdropConnected: () => Boolean(backdropHost?.isConnected),
+    diagnostics(): EffectsDiagnosticsSnapshot {
+      const connected = Boolean(backdropHost?.isConnected);
+      let renderer: EffectsDiagnosticsSnapshot['renderer'] = 'none';
+      if (backdropHost) {
+        for (const el of backdropHost.querySelectorAll('[data-fs-renderer]')) {
+          const kind = el.getAttribute('data-fs-renderer');
+          if (kind === 'webgl' || kind === 'webgl2') {
+            renderer = 'webgl2';
+            break;
+          }
+          if (kind === 'canvas2d') {
+            renderer = 'canvas2d';
+          } else if (kind === 'css' && renderer === 'none') {
+            renderer = 'css';
+          }
+        }
+      }
+      if (renderer === 'none' && connected && activeBackdropKey !== 'none') {
+        renderer = 'css';
+      }
+      return {
+        key: activeBackdropKey === 'none' ? null : activeBackdropKey,
+        connected,
+        renderer,
+      };
+    },
     dispose() {
       if (disposed) {
         return;

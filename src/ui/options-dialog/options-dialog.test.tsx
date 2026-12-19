@@ -1009,6 +1009,7 @@ describe('OptionsDialog panels', () => {
       'Stats for Nerds',
       'Backup & Reset',
       'Sites',
+      'Diagnostics',
     ]);
     // Nord Frost UI theme CSS was compiled and emitted for live window theming.
     expect(emittedCss.some((css) => css.includes('--fs-accent'))).toBe(true);

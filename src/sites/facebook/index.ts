@@ -48,8 +48,10 @@ export const facebookSite: SiteAdapter<FacebookPage, ReturnType<typeof createPag
       }),
       diagnosticsPanel({
         collect: () => collectDiagnostics({ version, build: platform.build, page: stats, runner }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
+        scrubMessage: scrub,
         scrubPageType: reportedPageType,
       }),
     ];

@@ -9,6 +9,7 @@ import type { HiddenCategory } from '../../core/nerd-stats';
 import type { FeatureData } from '../../core/saved';
 import type { Scope } from '../../core/scope';
 import type { HideMode } from '../../core/surface';
+import type { TrackedItemInspector } from '../../diagnostics/hub';
 import type { AppliedFilterState, ApplyFilterOutcomeOptions } from './apply-filter-outcome';
 import type { ScopeHideReason, ScopeLedgerView } from './page-tally';
 import { getContentShieldTracker } from '../../core/content-signals';
@@ -21,12 +22,42 @@ import {
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { isRunnable, savedFilters } from '../../core/filter-types';
 import { Listeners } from '../../core/listeners';
-import { createLogger } from '../../core/log';
+import { createLogger, recordDiagnosticEvent } from '../../core/log';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
-import { concealPending, markElement } from '../../core/surface';
+import { concealPending, HIDDEN_ATTR, markElement } from '../../core/surface';
+import { getDiagnosticsHub } from '../../diagnostics/hub';
 import { applyFilterOutcome } from './apply-filter-outcome';
 import { createLazyItemSource } from './item-stream';
-import { DEFAULT_MAX_TALLY_IDS, normalizeScopeHideReason, ScopeLedger } from './page-tally';
+import {
+  DEFAULT_MAX_TALLY_IDS,
+  normalizeScopeHideReason,
+  ScopeLedger,
+  snapshotLedgerDiagnostics,
+} from './page-tally';
+
+const ITEM_BOOLEAN_FLAG_KEYS = [
+  'isAd',
+  'isBoosted',
+  'isSponsored',
+  'isSuggested',
+  'isReTruth',
+  'isQuoted',
+  'isGroup',
+  'isReply',
+  'pending',
+  'permalink',
+] as const;
+
+function readSafeItemFlags(item: object): Record<string, boolean> {
+  const flags: Record<string, boolean> = {};
+  const rec = item as Record<string, unknown>;
+  for (const key of ITEM_BOOLEAN_FLAG_KEYS) {
+    if (typeof rec[key] === 'boolean') {
+      flags[key] = rec[key];
+    }
+  }
+  return flags;
+}
 
 const EMPTY_MATCHES: readonly Filter[] = [];
 const EMPTY_FIELDS: FilterFields = { get: () => null };
@@ -61,6 +92,11 @@ export interface RunawayFilterGuardConfig {
 interface RunawayGuard {
   readonly attach: (subScope: Scope) => void;
   readonly reset: () => void;
+  readonly snapshot: () => {
+    readonly hidden: number;
+    readonly visible: number;
+    readonly windowMs: number;
+  };
   readonly record: (
     itemId: string | null,
     hidden: boolean,
@@ -69,7 +105,16 @@ interface RunawayGuard {
   ) => void;
 }
 
-function createRunawayGuard(config: RunawayFilterGuardConfig, onTrip: () => void): RunawayGuard {
+interface GuardBurstSnapshot {
+  readonly hidden: number;
+  readonly visible: number;
+  readonly windowMs: number;
+}
+
+function createRunawayGuard(
+  config: RunawayFilterGuardConfig,
+  onTrip: (burst: GuardBurstSnapshot) => void,
+): RunawayGuard {
   const maxBurst = Math.max(1, config.maxBurstHidden ?? DEFAULT_GUARD_MAX_BURST_HIDDEN);
   const windowMs = Math.max(1000, config.windowMs ?? DEFAULT_GUARD_WINDOW_MS);
   const minVisible = Math.max(1, config.minVisibleItems ?? DEFAULT_GUARD_MIN_VISIBLE);
@@ -90,6 +135,7 @@ function createRunawayGuard(config: RunawayFilterGuardConfig, onTrip: () => void
 
   return {
     reset,
+    snapshot: () => ({ hidden: burstHidden, visible: burstVisible, windowMs }),
     attach(subScope) {
       reset();
       const guardDoc = config.doc ?? globalThis.document;
@@ -127,8 +173,13 @@ function createRunawayGuard(config: RunawayFilterGuardConfig, onTrip: () => void
         }
         burstHidden++;
         if (burstHidden >= maxBurst) {
+          const tripped: GuardBurstSnapshot = {
+            hidden: burstHidden,
+            visible: burstVisible,
+            windowMs,
+          };
           reset();
-          onTrip();
+          onTrip(tripped);
         }
         return;
       }
@@ -420,9 +471,16 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   let paused = false;
   let guardTripped = false;
   let activeScope: Scope | undefined;
+  let lastGuardTripBurst: GuardBurstSnapshot | undefined;
   const guard = runawayGuard
-    ? createRunawayGuard(runawayGuard, () => {
+    ? createRunawayGuard(runawayGuard, (burst) => {
+        lastGuardTripBurst = burst;
         guardTripped = true;
+        recordDiagnosticEvent(
+          'guard',
+          shieldScopeId,
+          `runawayGuard auto-paused ${itemNoun} filters after burst`,
+        );
         setPaused(true);
       })
     : undefined;
@@ -513,11 +571,39 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     return extraElements.length > 0 ? { ...base, extraElements } : base;
   };
 
+  const diagHub = getDiagnosticsHub(data);
+  const diagScopeId = shieldScope?.scopeId ?? `${itemNoun}s`;
+  let inspectActiveTracked: TrackedItemInspector | undefined;
+
   const startFiltering = (subScope: Scope): (() => void) => {
     const tracked = new Map<HTMLElement, Item>();
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
     const ephemeralElements = new Set<HTMLElement>();
+    const lastVerdicts = new Map<
+      HTMLElement,
+      { readonly hideReason: string | null; readonly matchCount: number }
+    >();
+    inspectActiveTracked = (el) => {
+      let cur: Element | null = el;
+      while (cur) {
+        const item = tracked.get(cur as HTMLElement);
+        if (item) {
+          const verdict = lastVerdicts.get(cur as HTMLElement);
+          return {
+            scope: diagScopeId,
+            flags: readSafeItemFlags(item),
+            hideReason: verdict?.hideReason ?? null,
+            matchedCustomRuleCount: verdict?.matchCount ?? 0,
+            hasHiddenAttr: cur.getAttribute(HIDDEN_ATTR),
+          };
+        }
+        cur =
+          cur.parentElement ??
+          (cur.getRootNode() instanceof ShadowRoot ? (cur.getRootNode() as ShadowRoot).host : null);
+      }
+      return null;
+    };
     initializing = true;
     try {
       if (conceal) {
@@ -542,11 +628,13 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (activeScope === subScope) {
           activeScope = undefined;
           reevaluateActive = undefined;
+          inspectActiveTracked = undefined;
         }
         ledger.clearItems();
         applied.clear();
         checkedRemovers.clear();
         ephemeralElements.clear();
+        lastVerdicts.clear();
         tracked.clear();
         if (!scope.disposed) {
           flushNow();
@@ -587,6 +675,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
           markChecked(item.element);
           ledger.setMatches(item.element, tallyId, EMPTY_MATCHES);
           ledger.setItem(item.element, tallyId, null);
+          lastVerdicts.delete(item.element);
           statsRecorder.recordSeen(item.element, item.id);
           return;
         }
@@ -656,6 +745,14 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         if (settled || !tallyId) {
           ledger.setItem(item.element, tallyId, ledgerReason);
         }
+        if (ledgerReason !== null || matchedFilters.length > 0) {
+          lastVerdicts.set(item.element, {
+            hideReason: ledgerReason,
+            matchCount: matchedFilters.length,
+          });
+        } else {
+          lastVerdicts.delete(item.element);
+        }
         if (hidden) {
           const category = classifyHidden
             ? classifyHidden(item, {
@@ -690,6 +787,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
       const forgetOne = (item: Item): void => {
         tracked.delete(item.element);
         ephemeralElements.delete(item.element);
+        lastVerdicts.delete(item.element);
         ledger.unmount(item.element);
         clearApplied(item.element);
         const unmark = checkedRemovers.get(item.element);
@@ -832,6 +930,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     paused = nextPaused;
     if (!paused) {
       guardTripped = false;
+      lastGuardTripBurst = undefined;
       guard?.reset();
     }
     if (paused && onRouteChange && !stopRouteWatch) {
@@ -870,6 +969,25 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
         customUsesSignalFields = filtersUseContentSignals(customFilters);
         sync();
       }),
+    );
+  }
+
+  if (diagHub) {
+    scope.add(
+      diagHub.registerFilterScope(diagScopeId, () => {
+        const guardBurst = isGuardTripped() ? lastGuardTripBurst : guard?.snapshot();
+        return {
+          scope: diagScopeId,
+          active: activeScope !== undefined,
+          paused,
+          guardTripped: isGuardTripped(),
+          ...(guardBurst ? { guardBurst } : {}),
+          ledger: snapshotLedgerDiagnostics(ledger),
+        };
+      }),
+    );
+    scope.add(
+      diagHub.registerItemInspector(diagScopeId, (el) => inspectActiveTracked?.(el) ?? null),
     );
   }
 

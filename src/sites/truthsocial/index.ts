@@ -81,6 +81,7 @@ export const truthSocialSite: SiteAdapter<
           items: stats.statuses,
           locators: stats.locators,
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         itemNoun: 'Posts',

@@ -796,6 +796,22 @@ function ActiveTabView({
             filtering and theming.
           </div>
         )}
+        {siteEnabled && (activeTab.failed || activeTab.guardTripped) && (
+          <div className="qp-alert-banner" role="alert">
+            <span>
+              {activeTab.failed
+                ? `A feature stopped with errors on ${activeTab.displayName}.`
+                : 'Feed filters auto-paused to prevent rate-limiting (ads stay blocked).'}
+            </span>
+            <button
+              type="button"
+              className="qp-btn qp-alert-btn"
+              onClick={() => onOpenSettings('Diagnostics')}
+            >
+              Diagnostics
+            </button>
+          </div>
+        )}
 
         {presetsOpen && (
           <div className="qp-mode-wrap" data-custom={isCustomized ? 'true' : undefined}>

@@ -167,7 +167,9 @@ export function isPopupTabState(value: unknown): value is PopupTabState {
     typeof value.storagePrefix === 'string' &&
     typeof value.enabled === 'boolean' &&
     typeof value.hiddenCount === 'number' &&
-    Number.isFinite(value.hiddenCount)
+    Number.isFinite(value.hiddenCount) &&
+    (value.failed === undefined || typeof value.failed === 'boolean') &&
+    (value.guardTripped === undefined || typeof value.guardTripped === 'boolean')
   );
 }
 

@@ -14,6 +14,7 @@ import type {
   ScopeFilterInstrumentHandlers,
 } from './types';
 import { watchOptionScope } from '../../../core/options';
+import { getDiagnosticsHubForDoc } from '../../../diagnostics/hub';
 import { createShieldPatchHandler } from '../content-shields';
 import { mountScopeFilterInstrument } from './instrument';
 
@@ -169,6 +170,15 @@ export function createScopeFilterHost(opts: {
 
   if (opts.controller.onFlush) {
     opts.scope.add(opts.controller.onFlush(scheduleIfChanged));
+  }
+  const diagHub = getDiagnosticsHubForDoc(opts.doc);
+  if (diagHub) {
+    opts.scope.add(
+      diagHub.registerDock(
+        resolvedConfig.tagPrefix,
+        (detailed) => instrument?.diagnostics?.(detailed) ?? null,
+      ),
+    );
   }
   opts.scope.add(remove);
 

@@ -86,6 +86,7 @@ export const redditSite: SiteAdapter<RedditPage, ReturnType<typeof createRedditP
             ];
           },
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         scrubMessage: scrubRedditPii,

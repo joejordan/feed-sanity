@@ -61,6 +61,7 @@ export const gmailSite: SiteAdapter<GmailPage, ReturnType<typeof createGmailPage
           items: stats.threads,
           locators: stats.locators,
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         itemNoun: 'Threads',

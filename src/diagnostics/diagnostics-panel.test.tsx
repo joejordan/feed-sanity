@@ -4,6 +4,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import type { Diagnostics } from './collect';
+import type { DiagnosticsReportV2 } from './schema';
 import { readLocatorOverrides } from '../core/locator';
 import { Options } from '../core/options';
 import { SavedData } from '../core/saved';
@@ -228,6 +229,238 @@ describe('DiagnosticsPanel', () => {
     expect(screen.queryByRole('listitem')).toBeNull();
     expect(editor().getAttribute('aria-invalid')).toBeNull();
     expect(text()).toBe('{ "post": ["[role=article]"] }');
+  });
+
+  it('scrubs PII in the live UI, shows Not used for non-bridge sites, and renders fs-diag-v2 cards, audit toggle, and preview', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const baseSnap = diagnostics({
+      site: 'gmail',
+      pageType: 'jane.doe',
+      bridge: {
+        state: 'not-used',
+        problem: null,
+        readers: [],
+        toggles: [],
+        actions: [],
+        mounts: [],
+      },
+      features: [
+        {
+          id: 'gmail_filters',
+          state: 'failed',
+          errors: 2,
+          lastError:
+            'failed at https://mail.google.com/mail/u/0/#inbox/1234567890 for jane@example.com',
+        },
+      ],
+      extraSections: [
+        {
+          title: 'Inbox',
+          lines: ['Loaded https://mail.google.com/secret?token=abc'],
+        },
+      ],
+    });
+
+    const auditCalls: boolean[] = [];
+    const collectV2 = (opts?: { readonly includeAudit?: boolean }): DiagnosticsReportV2 => {
+      auditCalls.push(opts?.includeAudit === true);
+      return {
+        schemaVersion: 2,
+        capturedAtUtc: '2026-12-19T00:00:00.000Z',
+        env: {
+          version: '1.2.3',
+          build: 'Chrome extension',
+          browserFamily: 'Chromium 135',
+          osFamily: 'Windows',
+          viewport: { width: 1920, height: 1080, dpr: 1 },
+          prefersColorScheme: 'dark',
+          prefersReducedMotion: false,
+          trustedTypesRequired: true,
+          documentReadyState: 'complete',
+          conflictingExtensions: ['dark-reader'],
+        },
+        site: {
+          id: 'gmail',
+          displayName: 'Gmail',
+          enabled: true,
+          attached: true,
+          permissionState: 'granted',
+          pageType: 'other',
+        },
+        config: {
+          modifiedOptions: { gmail_hide_ads: true },
+          customFilters: {
+            total: 1,
+            runnable: 1,
+            invalid: 0,
+            conditionKinds: ['text'],
+            actionKinds: ['hide'],
+            usesContentSignals: false,
+          },
+        },
+        health: {
+          badge: { count: 4, failed: true, paused: false },
+          features: baseSnap.features,
+          bridge: {
+            ...baseSnap.bridge,
+            failures: { timeout: 0, detached: 0, failed: 0 },
+          },
+          domEnv: {
+            pierceShadow: false,
+            includeIframes: false,
+            shadowRootCount: 2,
+            iframeCount: 0,
+            directShadowHookActive: false,
+            mutationsPerSec10s: 4.5,
+            topMutatedTag: 'div',
+          },
+          mountedStyles: ['feed_sanity_theme'],
+          htmlFlags: ['data-fs-theme=dark'],
+        },
+        filters: [
+          {
+            scope: 'inbox',
+            active: true,
+            paused: true,
+            guardTripped: true,
+            guardBurst: { hidden: 15, visible: 1, windowMs: 60_000 },
+            ledger: {
+              total: 4,
+              items: 4,
+              aux: 0,
+              shields: 0,
+              buckets: { ad: 3, custom: 1 },
+            },
+          },
+        ],
+        theming: {
+          mode: 'preset',
+          themeId: 'midnight-slate',
+          palette: {
+            colorScheme: 'dark',
+            background: '#111827',
+            surface: '#1f2937',
+            surfaceAlt: '#374151',
+            text: '#f9fafb',
+            accent: '#38bdf8',
+          },
+          hostScheme: {
+            detected: 'dark',
+            confirmed: true,
+            source: 'computed',
+          },
+          effectsMode: 'full',
+          backdrop: {
+            key: null,
+            surfaceFinish: 'solid',
+            connected: false,
+            renderer: 'none',
+            glslErrorCount: 0,
+            lastGlslError: null,
+          },
+          cssom: {
+            readableSheets: 4,
+            crossOriginSkippedSheets: 1,
+            adaptiveRulesGenerated: 8,
+            ruleCapHit: false,
+          },
+          healer: {
+            active: true,
+            deferred: false,
+            healedElements: 4,
+            pendingQueue: 0,
+            dynamicRings: 0,
+          },
+          customCssBytes: 0,
+          hasExternalCssUrl: false,
+          ...(opts?.includeAudit
+            ? {
+                audit: {
+                  score: 92,
+                  totalChecked: 24,
+                  summary: {
+                    contrast: 1,
+                    polarityLeak: 0,
+                    layoutShift: 0,
+                    headerOcclusion: 0,
+                  },
+                  topViolations: [
+                    {
+                      kind: 'low-contrast',
+                      selector: 'div.msg',
+                      detail: 'contrast 2.1:1',
+                    },
+                  ],
+                },
+              }
+            : {}),
+        },
+        docks: [
+          {
+            tagPrefix: 'gmail-inbox',
+            visible: true,
+            placement: { right: 20, bottom: 20, dockHeight: 36 },
+            resolveSteps: 2,
+            hitMaxSteps: false,
+            matchedObstacles: [
+              { desc: 'div[role="dialog"]', rect: { x: 1500, y: 500, w: 300, h: 400 } },
+            ],
+            cornerStackHits: [],
+          },
+        ],
+        locators: [],
+        recentEvents: [
+          { offsetSec: -3, kind: 'guard', scope: 'inbox', message: 'runaway guard tripped' },
+        ],
+      };
+    };
+
+    render(
+      <DiagnosticsPanel
+        value="{}"
+        onChange={() => undefined}
+        collect={() => baseSnap}
+        collectV2={collectV2}
+        check={(typed) => checkOverrides(typed, ['post'])}
+        scrubPageType={reportedPageType}
+      />,
+    );
+
+    // Live UI must scrub PII in lastError, extraSections, and pageType.
+    expect(document.body.textContent).not.toContain('jane.doe');
+    expect(document.body.textContent).not.toContain('jane@example.com');
+    expect(document.body.textContent).not.toContain('mail.google.com');
+    expect(document.body.textContent).not.toContain('1234567890');
+    expect(screen.getByText('Not used')).toBeTruthy();
+
+    // Runtime summary cards render v2 guard, theming, dock, and conflicting extension warnings.
+    expect(screen.getByText(/Conflicting styling extension detected: dark-reader/)).toBeTruthy();
+    expect(screen.getByText(/Runaway filter guard auto-paused: inbox/)).toBeTruthy();
+    expect(screen.getByText('midnight-slate')).toBeTruthy();
+    expect(screen.getByText(/gmail-inbox/)).toBeTruthy();
+
+    // Toggling Theme contrast audit re-collects with includeAudit: true and opening Preview shows fs-diag-v2 JSON.
+    const auditCheckbox = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: /Include live theme & contrast audit/i,
+    });
+    await user.click(auditCheckbox);
+    expect(auditCalls.at(-1)).toBe(true);
+
+    await user.click(button(/Preview scrubbed bug report/));
+    const preview = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Scrubbed diagnostics preview',
+    });
+    expect(preview.value).toContain('### Feed Sanity Diagnostics (`fs-diag-v2`)');
+    expect(preview.value).toContain('"schemaVersion": 2');
+    expect(preview.value).toContain('"score": 92');
+
+    // Copy report copies the v2 markdown bundle.
+    await user.click(button('Copy report'));
+    await screen.findByText(/The report is copied\./);
+    expect(writeText.mock.calls[0]?.[0]).toContain('### Feed Sanity Diagnostics (`fs-diag-v2`)');
   });
 });
 

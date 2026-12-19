@@ -48,6 +48,13 @@ export interface RootCssomSnapshot {
   readonly signature: readonly number[];
 }
 
+export interface AdaptiveCompileStats {
+  readonly readableSheets: number;
+  readonly crossOriginSkippedSheets: number;
+  readonly adaptiveRulesGenerated: number;
+  readonly ruleCapHit: boolean;
+}
+
 export interface AdaptiveCompilerOptions {
   /** Host site's native color scheme (`'dark' | 'light'`) measured prior to theming. */
   readonly hostScheme: ThemeColorScheme;
@@ -65,6 +72,8 @@ export interface AdaptiveCompilerOptions {
   readonly fontFamily?: string;
   /** Optional callback receiving the accessible host CSSOM snapshot inspected for this root. */
   readonly onCssomSnapshot?: (snapshot: RootCssomSnapshot) => void;
+  /** Optional callback receiving compilation telemetry for Diagnostics. */
+  readonly onStats?: (stats: AdaptiveCompileStats) => void;
   /** Optional OKLCH chroma ceiling for classifying tinted host surface grays as neutral. */
   readonly neutralMaxChroma?: number;
 }
@@ -1712,6 +1721,8 @@ export function compileAdaptiveRootCss(
   };
 
   let totalInspected = 0;
+  let readableSheets = 0;
+  let crossOriginSkippedSheets = 0;
   const onCssomSnapshot = options.onCssomSnapshot;
   const snapshotSignature: number[] | undefined = onCssomSnapshot ? [] : undefined;
   const flipPolarity = palette !== null && palette.colorScheme !== options.hostScheme;
@@ -1728,13 +1739,18 @@ export function compileAdaptiveRootCss(
     let rules: CSSRuleList | null = null;
     try {
       rules = sheet.cssRules;
+      readableSheets++;
     } catch {
       // Cross-origin stylesheet: handled in real time by Layer 2 (`ThemeHealer`).
+      crossOriginSkippedSheets++;
     }
     if (snapshotSignature) {
       recordCssomSheet(snapshotSignature, sheet, rules);
     }
-    if (!rules || totalInspected >= MAX_RULES_PER_ROOT) {
+    if (!rules) {
+      continue;
+    }
+    if (totalInspected >= MAX_RULES_PER_ROOT) {
       continue;
     }
     const extracted = extractSheet(
@@ -1931,6 +1947,21 @@ export function compileAdaptiveRootCss(
     !isShadow && compileCtx && hasNeutralTwRingOffsetProperty
       ? `@property --tw-ring-offset-color { syntax: "*"; inherits: false; initial-value: ${compileCtx.palette.background}; }`
       : '';
+  const adaptiveRulesGenerated =
+    discoveredVars.size +
+    declToSelectors.size +
+    isolatedRules.size +
+    brandDeclToSelectors.size +
+    brandIsolatedRules.size +
+    ringOffsetDefaultDecls.size +
+    ringOffsetDefaultIsolated.size +
+    (twRingOffsetPropertyRule ? 1 : 0);
+  options.onStats?.({
+    readableSheets,
+    crossOriginSkippedSheets,
+    adaptiveRulesGenerated,
+    ruleCapHit: totalInspected >= MAX_RULES_PER_ROOT,
+  });
   if (
     chunks.length === 0 &&
     brandChunks.length === 0 &&

@@ -23,6 +23,12 @@ export interface OptionSpec {
    * shared backup must not slip in.
    */
   noBackup?: boolean;
+  /**
+   * When true, Diagnostics exports only non-identifying metadata (character / line count)
+   * instead of the raw value. Freeform `multiline` and `noBackup` strings are also
+   * treated as sensitive automatically.
+   */
+  sensitive?: boolean;
   /** Optional key of a boolean parent option; dims this row when the parent is off. */
   dependsOn?: string;
   /** Other sections that link to this option with a "See also" chip. */

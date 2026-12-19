@@ -1072,4 +1072,50 @@ describe('QuickPopup', () => {
       consoleError.mockRestore();
     }
   });
+
+  it('shows a diagnostics alert banner when activeTab reports a failure or tripped runaway guard', async () => {
+    const store = inMemoryStore({ 'x/123/options': { x_hide_sponsored: true } });
+    const onOpenSettings = vi.fn();
+
+    const { rerender } = render(
+      <QuickPopup
+        store={store}
+        activeTab={{
+          siteId: 'x',
+          displayName: 'X (Twitter)',
+          storagePrefix: 'x/123',
+          enabled: true,
+          hiddenCount: 2,
+          failed: true,
+        }}
+        onOpenSettings={onOpenSettings}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('stopped with errors');
+    await userEvent.click(within(alert).getByRole('button', { name: 'Diagnostics' }));
+    expect(onOpenSettings).toHaveBeenCalledWith('Diagnostics');
+
+    rerender(
+      <QuickPopup
+        store={store}
+        activeTab={{
+          siteId: 'x',
+          displayName: 'X (Twitter)',
+          storagePrefix: 'x/123',
+          enabled: true,
+          hiddenCount: 2,
+          guardTripped: true,
+        }}
+        onOpenSettings={onOpenSettings}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('alert').textContent).toContain('auto-paused');
+
+    await act(() => store.set(SITES_STORAGE_KEY, { x: false }));
+    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
 });

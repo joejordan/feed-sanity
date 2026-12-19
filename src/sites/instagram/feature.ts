@@ -26,6 +26,7 @@ import {
 } from '../../core/locator';
 import { createLogger } from '../../core/log';
 import { readSiteEnabledHint } from '../../core/site-hint';
+import { parseNetworkTapDiagnostics } from '../../engines/network-tap';
 import { isObject } from '../../engines/react';
 import { InstagramFeed } from './feed';
 import * as selectors from './selectors';
@@ -96,10 +97,12 @@ export function createInstagramPage(
         typeof payload.matchedResponses === 'number' &&
         typeof payload.cachedItems === 'number'
       ) {
+        const tap = parseNetworkTapDiagnostics(payload.tap);
         return {
           matchedResponses: payload.matchedResponses,
           cachedItems: payload.cachedItems,
           ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
+          ...(tap ? { tap } : {}),
         };
       }
       return null;

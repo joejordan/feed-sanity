@@ -5,6 +5,7 @@ import { readLocatorOverrides } from '../../core/locator';
 import { siteDataPanel } from '../../data/data-panel';
 import { createSiteDiagnosticsCollector } from '../../diagnostics/collect';
 import { diagnosticsPanel } from '../../diagnostics/diagnostics-panel';
+import { getDiagnosticsHub } from '../../diagnostics/hub';
 import customStylesheet from '../../features/custom-stylesheet';
 import { APP_STORE_BUILD } from '../../platform/store-policy';
 import { createFiltersPanel } from '../../ui/filters/filters-panel';
@@ -52,6 +53,7 @@ export const instagramSite: SiteAdapter<InstagramPage, ReturnType<typeof createI
   createPanels({ options, data, page, runner, platform, siteSettings, themeLibrary }) {
     const { stats } = page;
     const overrides = data.value(IG_LOCATOR_OVERRIDES, readLocatorOverrides);
+    getDiagnosticsHub(data)?.registerNetworkTap(() => stats.networkStats().tap ?? null);
     return [
       createFiltersPanel(data, INSTAGRAM_FILTER_SCHEMA, {
         shields: INSTAGRAM_CONTENT_SHIELDS_CONFIG,
@@ -88,6 +90,7 @@ export const instagramSite: SiteAdapter<InstagramPage, ReturnType<typeof createI
             ];
           },
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         scrubMessage: scrubInstagramPii,

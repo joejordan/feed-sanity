@@ -28,7 +28,8 @@ import { isRunnable, savedFilters } from '../../core/filter-types';
 import { onUrlChange } from '../../core/navigation';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { watchOptionChange } from '../../core/options';
-import { hideElement } from '../../core/surface';
+import { HIDDEN_ATTR, hideElement } from '../../core/surface';
+import { getDiagnosticsHub } from '../../diagnostics/hub';
 import { defineFeature } from '../../facebook/feature';
 import { pageContext } from '../../facebook/page';
 import { readPostFields, SPONSORED } from '../../facebook/post-fields';
@@ -47,7 +48,7 @@ import {
   watchContentShieldOptions,
   writeContentShieldState,
 } from '../shared/content-shields';
-import { ScopeLedger } from '../shared/page-tally';
+import { ScopeLedger, snapshotLedgerDiagnostics } from '../shared/page-tally';
 import { createScopeFilterHost } from '../shared/scope-filter-bar';
 import { PostAdResolver } from './ad-resolver';
 import { applyStyling, replaceText } from './apply';
@@ -188,6 +189,43 @@ class Filtering {
         };
       },
     });
+    const diagHub = getDiagnosticsHub(ctx.data);
+    if (diagHub) {
+      ctx.scope.add(
+        diagHub.registerFilterScope('feed', () => ({
+          scope: 'feed',
+          active: true,
+          paused: this.#paused,
+          guardTripped: false,
+          ledger: snapshotLedgerDiagnostics(this.#ledger),
+        })),
+      );
+      ctx.scope.add(
+        diagHub.registerItemInspector('feed', (el) => {
+          let cur: Element | null = el;
+          while (cur) {
+            const state = this.#states.get(cur as HTMLElement);
+            if (state) {
+              return {
+                scope: 'feed',
+                flags: {
+                  isSponsored: state.ad === 'yes',
+                  isAdPending: state.ad === 'asking',
+                  isPagePost: isPagePost(state.post),
+                  revealed: state.revealed === true,
+                },
+                hideReason: state.hideReason,
+                matchedCustomRuleCount:
+                  this.#filters.length > 0 && state.hideReason === 'custom' ? 1 : 0,
+                hasHiddenAttr: cur.getAttribute(HIDDEN_ATTR),
+              };
+            }
+            cur = cur.parentElement;
+          }
+          return null;
+        }),
+      );
+    }
   }
 
   start(): void {

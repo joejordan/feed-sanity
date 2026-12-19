@@ -5,6 +5,7 @@ import { createLogger } from '../core/log';
 import { fetchThemeTextFromUrl } from '../core/theming/url-import';
 import { attachExistingTabs, attachTabListener } from '../platform/auto-attach';
 import { badgeListener } from '../platform/badge';
+import { diagnosticsEnvListener } from '../platform/diagnostics-ipc';
 import {
   PING_RUNTIME,
   parseFetchThemeUrlMessage,
@@ -85,6 +86,16 @@ export default defineBackground(() => {
       return true;
     }
   });
+
+  browser.runtime.onMessage.addListener(
+    diagnosticsEnvListener(
+      {
+        ...(browser.permissions ? { permissions: browser.permissions } : {}),
+        ...(browser.scripting ? { scripting: browser.scripting } : {}),
+      },
+      browser.runtime.id,
+    ),
+  );
 
   // Automatically attach or live-upgrade already-open supported tabs whenever the
   // extension installs, updates, reloads, starts up, or receives host permissions.

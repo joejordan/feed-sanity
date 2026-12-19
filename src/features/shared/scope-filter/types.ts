@@ -1,4 +1,5 @@
 import type { ContentShieldState } from '../../../core/content-signals';
+import type { DockDiagnosticsSnapshot } from '../../../diagnostics/schema';
 import type { ItemFilterController } from '../item-filters';
 import type { ScopeHideReason, ScopeLedgerView } from '../page-tally';
 
@@ -74,6 +75,8 @@ export interface ScopeFilterInstrumentController {
   readonly root: HTMLDivElement;
   readonly dock: HTMLDivElement;
   readonly update: (state: ScopeFilterInstrumentState) => void;
+  /** Pull-based dock geometry & obstacle placement trace for Diagnostics (`detailed=false` uses cached placement without DOM reads). */
+  readonly diagnostics?: (detailed?: boolean) => DockDiagnosticsSnapshot;
   readonly dispose: () => void;
 }
 

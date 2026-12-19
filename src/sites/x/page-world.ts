@@ -4,6 +4,7 @@
 // timeline payloads before React Native Web measures virtualized row heights.
 
 import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page-world';
+import type { NetworkTapDiagnosticsSnapshot } from '../../diagnostics/schema';
 import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { ShadowHookHost } from '../../engines/shadow';
 import { servePageWorld } from '../../core/page-world';
@@ -22,6 +23,7 @@ export interface XNetworkStats {
   readonly matchedResponses: number;
   readonly strippedPromoted: number;
   readonly errors?: number;
+  readonly tap?: NetworkTapDiagnosticsSnapshot;
 }
 
 const FIBER_DEPTH = 25;
@@ -202,11 +204,12 @@ export function startXPageWorld(
   let emitter!: PageWorldEmitter;
 
   const emitNetworkStats = (): void => {
-    const totalErrors = tap.stats().totalErrors;
+    const tapDiag = tap.diagnostics();
     emitter.emit('x:network-stats', {
       matchedResponses,
       strippedPromoted,
-      ...(totalErrors > 0 ? { errors: totalErrors } : {}),
+      ...(tapDiag.totalErrors > 0 ? { errors: tapDiag.totalErrors } : {}),
+      tap: tapDiag,
     } satisfies XNetworkStats);
   };
 

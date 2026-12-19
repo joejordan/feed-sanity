@@ -12,7 +12,7 @@
 import type { RgbaColor } from './color';
 import type { ThemeColorScheme, ThemePalette } from './types';
 import { containsAcrossShadows } from '../dom';
-import { scrubCommonPii } from '../pii';
+import { describeDiagnosticElement } from '../pii';
 import {
   isOppositePolarityNeutral,
   parseCssColor,
@@ -82,7 +82,6 @@ export interface ThemeAuditOptions {
 }
 
 const SKIP_AUDIT_TAGS = new Set([...NON_VISUAL_OR_MEDIA_TAGS, 'svg', 'path']);
-const SENSITIVE_ATTR_PATTERN = /(?:useravatar-container-|^\d{6,}-|pfbid|thread-f:|fmfcg|@)/i;
 
 interface RectLike {
   readonly x: number;
@@ -91,35 +90,7 @@ interface RectLike {
   readonly height: number;
 }
 
-function sanitizeAttrToken(raw: string): string | null {
-  const scrubbed = scrubCommonPii(raw).trim();
-  if (!scrubbed || scrubbed !== raw.trim() || SENSITIVE_ATTR_PATTERN.test(scrubbed)) {
-    return null;
-  }
-  return scrubbed;
-}
-
-function describeElement(el: Element): string {
-  const tag = el.localName;
-  const rawTestId = el.getAttribute('data-testid');
-  if (rawTestId) {
-    const safeTestId = sanitizeAttrToken(rawTestId);
-    if (safeTestId) {
-      return `${tag}[data-testid="${safeTestId}"]`;
-    }
-  }
-  if (el.id) {
-    const safeId = sanitizeAttrToken(el.id);
-    if (safeId) {
-      return `${tag}#${safeId}`;
-    }
-  }
-  const role = el.getAttribute('role');
-  if (role) {
-    return `${tag}[role="${role}"]`;
-  }
-  return tag;
-}
+const describeElement = describeDiagnosticElement;
 
 function rectsOverlapArea(a: RectLike, b: RectLike): number {
   const x = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));

@@ -73,6 +73,8 @@ export function bridgeSummary({
   mounts,
 }: BridgeStatus): string {
   switch (state) {
+    case 'not-used':
+      return 'not used on this site';
     case 'not started':
       return 'not started, because no feature that is on needs it';
     case 'connecting':
@@ -101,7 +103,11 @@ export function bridgeSummary({
 export const NOT_STARTED =
   'Post detection has not started, because no feature that is on needs posts. Post filters start it once a keyword or a filter is set up.';
 
-function locatorLines(locator: LocatorStats, now: number): string[] {
+function locatorLines(
+  locator: LocatorStats,
+  now: number,
+  scrubMessage: (message: string) => string,
+): string[] {
   const flags = [
     locator.mode,
     ...(locator.overridden ? ['overridden'] : []),
@@ -109,10 +115,12 @@ function locatorLines(locator: LocatorStats, now: number): string[] {
   ];
   return [
     `${locator.name} (${flags.join(', ')}): ${plural(locator.lookups, 'lookup', 'lookups')}, ${locator.found} found`,
-    ...locator.strategies.map(
-      (strategy) =>
-        `  ${strategy.selector} | seen ${strategy.seen ?? 'yours'} | ${STRATEGY_STATES[strategy.state]} | ${strategy.lookups} lookups | ${strategy.found} found | last found ${ago(strategy.lastFound, now)}`,
-    ),
+    ...locator.strategies.map((strategy) => {
+      const selector = strategy.seen === null ? scrubMessage(strategy.selector) : strategy.selector;
+      const errSuffix =
+        strategy.errors > 0 ? ` | ${plural(strategy.errors, 'error', 'errors')}` : '';
+      return `  ${selector} | seen ${strategy.seen ?? 'yours'} | ${STRATEGY_STATES[strategy.state]} | ${strategy.lookups} lookups | ${strategy.found} found | last found ${ago(strategy.lastFound, now)}${errSuffix}`;
+    }),
   ];
 }
 
@@ -127,8 +135,19 @@ export function diagnosticsReport(
   scrubMessage = scrub,
   scrubPageType: (pageType: string) => string = (type) => type,
 ): string {
-  const { version, build, pageType, badge, features, posts, locators, bridge, extraSections, at } =
-    diagnostics;
+  const {
+    version,
+    build,
+    site,
+    pageType,
+    badge,
+    features,
+    posts,
+    locators,
+    bridge,
+    extraSections,
+    at,
+  } = diagnostics;
   const extraLines =
     extraSections?.flatMap((section) => [
       '',
@@ -138,6 +157,7 @@ export function diagnosticsReport(
   return [
     `${NAME} diagnostics`,
     `Version ${version}, ${build}`,
+    ...(site ? [`Site: ${site}`] : []),
     `Page type: ${scrubPageType(pageType)}`,
     `Toolbar badge: ${badgeSummary(badge)}`,
     `Page bridge: ${bridgeSummary({ ...bridge, problem: bridge.problem && scrubMessage(bridge.problem) })}`,
@@ -155,7 +175,7 @@ export function diagnosticsReport(
     ...extraLines,
     '',
     'Locators',
-    ...locators.flatMap((locator) => locatorLines(locator, at)),
+    ...locators.flatMap((locator) => locatorLines(locator, at, scrubMessage)),
     '',
   ].join('\n');
 }

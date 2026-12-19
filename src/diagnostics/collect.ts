@@ -5,6 +5,7 @@ import type { Badge } from '../core/platform';
 import type { DiagnosticSection } from '../core/site';
 import type { PageStats } from '../facebook/feature';
 import type { PostStats } from '../facebook/posts';
+import type { BridgeFailureCounts } from './schema';
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { mayBeName, pageContext } from '../facebook/page';
 
@@ -40,6 +41,18 @@ export interface DiagnosticsSource {
   readonly runner: Pick<FeatureRunner<unknown>, 'badge' | 'statuses'>;
 }
 
+function readBridgeStatus(bridge?: {
+  readonly status: () => BridgeStatus;
+  readonly failures?: () => BridgeFailureCounts;
+}): BridgeStatus {
+  if (!bridge) {
+    return NOT_USED_BRIDGE;
+  }
+  const status = bridge.status();
+  const failures = bridge.failures?.();
+  return failures ? { ...status, failures } : status;
+}
+
 /** Reads the diagnostics for the current page. */
 export function collectDiagnostics({
   version,
@@ -50,18 +63,19 @@ export function collectDiagnostics({
   return {
     version,
     build,
+    site: 'facebook',
     pageType: pageContext().type,
     badge: runner.badge(),
     features: runner.statuses(),
     posts: page.posts.stats(),
     locators: page.locators.stats(),
-    bridge: page.bridge.status(),
+    bridge: readBridgeStatus(page.bridge),
     at: Date.now(),
   };
 }
 
-const NOT_STARTED_BRIDGE: BridgeStatus = {
-  state: 'not started',
+export const NOT_USED_BRIDGE: BridgeStatus = {
+  state: 'not-used',
   problem: null,
   readers: [],
   toggles: [],
@@ -76,7 +90,10 @@ export interface SiteDiagnosticsCollectorConfig {
   readonly runner: Pick<FeatureRunner<unknown>, 'badge' | 'statuses'>;
   readonly items: { readonly stats: () => PostStats };
   readonly locators: { readonly stats: () => LocatorStats[] };
-  readonly bridge?: { readonly status: () => BridgeStatus };
+  readonly bridge?: {
+    readonly status: () => BridgeStatus;
+    readonly failures?: () => BridgeFailureCounts;
+  };
   readonly extraSections?: () => readonly DiagnosticSection[];
 }
 
@@ -102,7 +119,7 @@ export function createSiteDiagnosticsCollector({
       features: runner.statuses(),
       posts: items.stats(),
       locators: locators.stats(),
-      bridge: bridge ? bridge.status() : NOT_STARTED_BRIDGE,
+      bridge: readBridgeStatus(bridge),
       ...(sections && sections.length > 0 ? { extraSections: sections } : {}),
       at: Date.now(),
     };

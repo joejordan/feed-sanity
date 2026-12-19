@@ -18,6 +18,7 @@ import {
   siteStoragePrefix,
 } from '../../core/site-storage';
 import { createThemeLibrary } from '../../core/theming/library';
+import { getTabDiagnosticsMessage, isDiagnosticsReportV2 } from '../../platform/diagnostics-ipc';
 import { extensionPlatform } from '../../platform/extension';
 import { extensionStore, subscribeBrowserEvent } from '../../platform/extension-store';
 import { parseNavigateOptionsMessage } from '../../platform/messages';
@@ -377,6 +378,7 @@ function StandaloneOptionsApp() {
         : resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
     const storagePrefix = siteStoragePrefix(selectedSiteId, accountId);
 
+    const liveTabId = selectedSiteId === initial.siteId ? initial.tabId : undefined;
     const nextSession = createStandaloneSiteSession({
       siteId: selectedSiteId,
       storagePrefix,
@@ -385,6 +387,27 @@ function StandaloneOptionsApp() {
       ...(siteAccess ? { siteAccess } : {}),
       themeLibrary,
       nerdStats,
+      build: extensionPlatform.build,
+      ...(extensionPlatform.getDiagnosticsEnv
+        ? { loadDiagnosticsEnv: extensionPlatform.getDiagnosticsEnv }
+        : {}),
+      ...(liveTabId !== undefined && browser.tabs?.sendMessage
+        ? {
+            loadLiveDiagnostics: async (includeAudit: boolean) => {
+              try {
+                const reply: unknown = await browser.tabs.sendMessage(
+                  liveTabId,
+                  getTabDiagnosticsMessage(includeAudit),
+                );
+                return isDiagnosticsReportV2(reply) && reply.site.id === selectedSiteId
+                  ? reply
+                  : null;
+              } catch {
+                return null;
+              }
+            },
+          }
+        : {}),
       ...(extensionPlatform.fetchThemeUrl
         ? { fetchThemeUrl: extensionPlatform.fetchThemeUrl }
         : {}),

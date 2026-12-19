@@ -11,6 +11,7 @@ import { Scope } from '../../core/scope';
 import { startSite } from '../../core/site';
 import { createHiddenTargetTracker, HIDDEN_ATTR, hideElement, OWN_ATTR } from '../../core/surface';
 import { inMemoryStore } from '../../core/testing';
+import { createDiagnosticsHub, registerDiagnosticsHub } from '../../diagnostics/hub';
 import { MESSENGER_DOCK_OBSTACLE_SELECTOR } from '../../facebook/selectors';
 import { truthSocialSite } from '../../sites/truthsocial';
 import { xSite } from '../../sites/x';
@@ -1243,6 +1244,8 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
 
     const env = createDomEnvironment({ doc: document });
     const scope = new Scope();
+    const diagHub = createDiagnosticsHub();
+    scope.add(registerDiagnosticsHub({} as never, diagHub, document));
     const ledger = new ScopeLedger(new FilterHitTracker());
     ledger.setAuxCount('ads', 1, 'ad');
 
@@ -1290,6 +1293,16 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
         expect(dock.style.right).toBe('445px');
         expect(dock.style.bottom).toBe('20px');
       });
+
+      const dockDiag = diagHub.collectDocks(true).find((d) => d.tagPrefix === 'fb-chat-live');
+      expect(dockDiag).toMatchObject({
+        tagPrefix: 'fb-chat-live',
+        visible: true,
+        placement: { right: 445, bottom: 20 },
+        hitMaxSteps: false,
+      });
+      expect(dockDiag?.resolveSteps).toBeGreaterThanOrEqual(1);
+      expect(dockDiag?.matchedObstacles.length).toBeGreaterThanOrEqual(1);
 
       // Closing the Messenger chat tab glides the dock back above the New message FAB.
       chatTab.remove();

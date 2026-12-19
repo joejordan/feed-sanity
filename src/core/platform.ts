@@ -1,3 +1,4 @@
+import type { DiagnosticsEnvInfo, DiagnosticsReportV2 } from '../diagnostics/schema';
 import type { SiteAccessClient } from './site-access';
 import type { SiteSettingsClient } from './site-settings';
 import type { Store } from './storage';
@@ -20,6 +21,8 @@ export interface PopupTabState {
   readonly storagePrefix: string;
   readonly enabled: boolean;
   readonly hiddenCount: number;
+  readonly failed?: boolean;
+  readonly guardTripped?: boolean;
 }
 
 /** Where a popped-out Settings window opens. */
@@ -65,6 +68,15 @@ export interface Platform {
    * without requesting extra host or `tabs` permissions.
    */
   onPopupStateRequest?: (handler: () => Promise<PopupTabState>) => (() => void) | void;
+  /**
+   * Optional handler answering `GET_TAB_DIAGNOSTICS` requests from popped-out
+   * standalone Settings so Diagnostics can pull live `fs-diag-v2` snapshots.
+   */
+  onDiagnosticsRequest?: (
+    handler: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>,
+  ) => (() => void) | void;
+  /** Optional background probe returning site host-permission & script-registration status. */
+  getDiagnosticsEnv?: (siteId: string) => Promise<DiagnosticsEnvInfo>;
   /**
    * Optional handler receiving live hover-to-preview theme updates from the
    * extension toolbar popup (`null` ends the preview, including on popup close).

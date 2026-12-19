@@ -49,7 +49,7 @@ import {
   startAnimation,
   summarizeHiddenReasons,
 } from './dom-controls';
-import { computeDockPlacement } from './placement';
+import { computeDockPlacement, diagnoseDockPlacement } from './placement';
 import { acquireFilterBarStyle, SCOPE_FILTER_BAR_STYLE_ID } from './styles';
 
 interface InlineBarRefs {
@@ -247,7 +247,10 @@ export function mountScopeFilterInstrument(
     observedObstacles = nextMap;
   };
 
+  let lastPlacement: DockPlacement | null = null;
+
   const applyDockPlacement = (placement: DockPlacement): DockPlacement => {
+    lastPlacement = placement;
     const nextRight = `${placement.right}px`;
     const nextBottom = `${placement.bottom}px`;
     if (dock.style.right !== nextRight) {
@@ -1036,6 +1039,29 @@ export function mountScopeFilterInstrument(
     root: bar?.root ?? dock,
     dock,
     update,
+    diagnostics: (detailed = false) => {
+      const visible = !disposed && dock.isConnected && !dock.hidden;
+      if (!detailed && lastPlacement) {
+        return {
+          tagPrefix,
+          visible,
+          placement: {
+            right: lastPlacement.right,
+            bottom: lastPlacement.bottom,
+            dockHeight: Math.round(lastPlacement.dockHeight),
+          },
+          resolveSteps: lastPlacement.resolveSteps,
+          hitMaxSteps: lastPlacement.hitMaxSteps,
+          matchedObstacles: [],
+          cornerStackHits: [],
+        };
+      }
+      return {
+        tagPrefix,
+        visible,
+        ...diagnoseDockPlacement(doc, dock.hidden ? null : dock, obstacleCtx),
+      };
+    },
     dispose,
   };
 }

@@ -104,6 +104,21 @@ function serializeValue(id: number, value: unknown, errorMessage: string): strin
   }
 }
 
+function formatCaughtError(fallback: string, error: unknown): string {
+  let msg = '';
+  if (error instanceof Error) {
+    msg = error.message;
+  } else if (typeof error === 'string') {
+    msg = error;
+  }
+  const trimmed = msg.replaceAll(/\s+/g, ' ').trim();
+  if (!trimmed) {
+    return fallback;
+  }
+  const clipped = trimmed.length > 160 ? `${trimmed.slice(0, 159)}…` : trimmed;
+  return `${fallback}: ${clipped}`;
+}
+
 /** Sends a synchronous or async handler result back on `target` via `answerType`. */
 function settleResult(
   target: EventTarget,
@@ -119,14 +134,14 @@ function settleResult(
   let result: unknown;
   try {
     result = run();
-  } catch {
-    send(JSON.stringify({ id, error: errorMessage }));
+  } catch (error) {
+    send(JSON.stringify({ id, error: formatCaughtError(errorMessage, error) }));
     return;
   }
   if (isPromiseLike(result)) {
     void Promise.resolve(result).then(
       (resolved) => send(format(resolved)),
-      () => send(JSON.stringify({ id, error: errorMessage })),
+      (error) => send(JSON.stringify({ id, error: formatCaughtError(errorMessage, error) })),
     );
     return;
   }

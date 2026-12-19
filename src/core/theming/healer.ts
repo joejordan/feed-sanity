@@ -188,6 +188,13 @@ export interface ThemeHealerOptions {
   readonly neutralMaxChroma?: number;
 }
 
+export interface ThemeHealerStats {
+  readonly active: boolean;
+  readonly healedElements: number;
+  readonly pendingQueue: number;
+  readonly dynamicRings: number;
+}
+
 export interface ThemeHealer {
   /** Updates the active palette (or clears all healing when `null`) and optional native host polarity. */
   readonly setPalette: (palette: ThemePalette | null, hostScheme?: ThemeColorScheme) => void;
@@ -197,6 +204,8 @@ export interface ThemeHealer {
   readonly clearBgHeals: (elements: Iterable<Element>) => void;
   /** Runs an immediate bounded healing pass across the current document + open Shadow Roots. */
   readonly healNow: () => number;
+  /** Returns lightweight runtime healer counters for Diagnostics. */
+  readonly stats: () => ThemeHealerStats;
   readonly dispose: () => void;
 }
 
@@ -2485,6 +2494,12 @@ export function createThemeHealer(
       }
     },
     healNow,
+    stats: () => ({
+      active: isHealerActive(),
+      healedElements: healedElements.size,
+      pendingQueue: pendingQueue.size,
+      dynamicRings: dynamicRings.size,
+    }),
     dispose() {
       scope.dispose();
     },

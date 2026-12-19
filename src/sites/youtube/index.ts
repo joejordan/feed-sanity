@@ -90,6 +90,7 @@ export const youtubeSite: SiteAdapter<YouTubePage, ReturnType<typeof createYouTu
             ];
           },
         }),
+        data,
         overrides,
         locatorNames: () => stats.locators.names(),
         itemNoun: 'Videos',

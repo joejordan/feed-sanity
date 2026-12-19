@@ -8,6 +8,8 @@
 // never sees a consumed body. Request/response transformers are opt-in per
 // rule and never touch auth headers unless a rule explicitly rewrites them.
 
+import type { NetworkTapDiagnosticsSnapshot } from '../../diagnostics/schema';
+
 export interface NetworkRequestInfo {
   readonly url: string;
   readonly method: string;
@@ -77,6 +79,85 @@ export interface NetworkTap {
   isActive: () => boolean;
   /** Snapshot of per-rule match, transformation, and error counts for diagnostics. */
   stats: () => NetworkTapStats;
+  /** Structured `fs-diag-v2` snapshot including bounded last rule error. */
+  diagnostics: () => NetworkTapDiagnosticsSnapshot;
+}
+
+const MAX_DIAGNOSTIC_RULES = 32;
+
+const isFiniteNonNeg = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** Strictly validates an untrusted page-world `NetworkTapDiagnosticsSnapshot` payload. */
+export function parseNetworkTapDiagnostics(
+  raw: unknown,
+): NetworkTapDiagnosticsSnapshot | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.active !== 'boolean' ||
+    !isFiniteNonNeg(obj.totalMatched) ||
+    !isFiniteNonNeg(obj.totalTransformed) ||
+    !isFiniteNonNeg(obj.totalErrors) ||
+    !Array.isArray(obj.rules)
+  ) {
+    return undefined;
+  }
+  const rules: Array<{
+    readonly id: string;
+    readonly matched: number;
+    readonly transformed: number;
+    readonly errors: number;
+  }> = [];
+  for (const item of obj.rules.slice(0, MAX_DIAGNOSTIC_RULES)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return undefined;
+    }
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r.id !== 'string' ||
+      !isFiniteNonNeg(r.matched) ||
+      !isFiniteNonNeg(r.transformed) ||
+      !isFiniteNonNeg(r.errors)
+    ) {
+      return undefined;
+    }
+    rules.push({
+      id: r.id.slice(0, 80),
+      matched: r.matched,
+      transformed: r.transformed,
+      errors: r.errors,
+    });
+  }
+  let lastError: NetworkTapDiagnosticsSnapshot['lastError'];
+  if (obj.lastError !== undefined) {
+    if (!obj.lastError || typeof obj.lastError !== 'object' || Array.isArray(obj.lastError)) {
+      return undefined;
+    }
+    const err = obj.lastError as Record<string, unknown>;
+    if (
+      typeof err.ruleId !== 'string' ||
+      typeof err.phase !== 'string' ||
+      typeof err.message !== 'string'
+    ) {
+      return undefined;
+    }
+    lastError = {
+      ruleId: err.ruleId.slice(0, 80),
+      phase: err.phase.slice(0, 40),
+      message: err.message.slice(0, 160),
+    };
+  }
+  return {
+    active: obj.active,
+    totalMatched: obj.totalMatched,
+    totalTransformed: obj.totalTransformed,
+    totalErrors: obj.totalErrors,
+    rules,
+    ...(lastError ? { lastError } : {}),
+  };
 }
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -224,6 +305,7 @@ export function createNetworkTap(
   let installedXhrSend: typeof XMLHttpRequest.prototype.send | undefined;
   let deactivate: (() => void) | undefined;
   let installed = false;
+  let lastError: NetworkTapDiagnosticsSnapshot['lastError'];
 
   const ensureStat = (ruleId: string): MutableRuleStats => {
     let entry = ruleStats.get(ruleId);
@@ -243,6 +325,8 @@ export function createNetworkTap(
     },
     recordError(ruleId, phase, error) {
       ensureStat(ruleId).errors++;
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 160);
+      lastError = { ruleId, phase, message };
       if (options.onError) {
         try {
           options.onError({ ruleId, phase, error });
@@ -658,6 +742,36 @@ export function createNetworkTap(
         totalTransformed,
         totalErrors,
         rules: snapshot,
+      };
+    },
+    diagnostics() {
+      let totalMatched = 0;
+      let totalTransformed = 0;
+      let totalErrors = 0;
+      const rulesList: Array<{
+        readonly id: string;
+        readonly matched: number;
+        readonly transformed: number;
+        readonly errors: number;
+      }> = [];
+      for (const [id, entry] of ruleStats) {
+        totalMatched += entry.matched;
+        totalTransformed += entry.transformed;
+        totalErrors += entry.errors;
+        rulesList.push({
+          id,
+          matched: entry.matched,
+          transformed: entry.transformed,
+          errors: entry.errors,
+        });
+      }
+      return {
+        active: installed,
+        totalMatched,
+        totalTransformed,
+        totalErrors,
+        rules: rulesList,
+        ...(lastError ? { lastError } : {}),
       };
     },
   };

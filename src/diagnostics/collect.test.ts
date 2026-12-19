@@ -84,7 +84,7 @@ describe('collectDiagnostics', () => {
       site: 'gmail',
       pageType: 'inbox',
       bridge: {
-        state: 'not started',
+        state: 'not-used',
         problem: null,
         readers: [],
         toggles: [],

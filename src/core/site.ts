@@ -1,3 +1,4 @@
+import type { DiagnosticsHub } from '../diagnostics/hub';
 import type { OptionsPanel } from '../ui/options-dialog/panel';
 import type { DomEnvironment } from './dom-env';
 import type { Feature, PageFactory } from './feature';
@@ -11,6 +12,10 @@ import type {
   ThemeDocumentV1,
   ThemeLibraryClient,
 } from './theming';
+import { version as PACKAGE_VERSION } from '../../package.json';
+import { NOT_USED_BRIDGE } from '../diagnostics/collect';
+import { createDiagnosticsHub, registerDiagnosticsHub } from '../diagnostics/hub';
+import { collectDiagnosticsV2 } from '../diagnostics/v2';
 import { initSiteTheme, THEME_DATA_KEY } from '../ui/appearance';
 import { setSiteThemeCss } from '../ui/mount';
 import { nerdStatsPanel } from '../ui/nerd-stats/nerd-stats-panel';
@@ -351,6 +356,7 @@ export async function startSite<P, F extends PageFactory<P>>(
     readonly theme: ReturnType<typeof initSiteTheme> | undefined;
     readonly nerdStats: NerdStatsClient;
     readonly recorder: NerdStatsRecorder;
+    readonly diagHub: DiagnosticsHub;
     readonly ensurePanels: () => OptionsPanel[];
   }
 
@@ -493,6 +499,8 @@ export async function startSite<P, F extends PageFactory<P>>(
       active,
       ...site.envOptions,
     });
+    const diagHub = createDiagnosticsHub();
+    env.scope.add(registerDiagnosticsHub(data, diagHub, env.doc));
     const library = ensureThemeLibrary();
     const theme = site.themeMapping
       ? initSiteTheme(env, data, site.themeMapping, {
@@ -502,6 +510,18 @@ export async function startSite<P, F extends PageFactory<P>>(
           ...(platform.fetchThemeUrl ? { fetchThemeUrl: platform.fetchThemeUrl } : {}),
         })
       : undefined;
+    const getDiagnosticsEnv = platform.getDiagnosticsEnv;
+    diagHub.setRuntimeContext({
+      siteId: site.id,
+      displayName: site.displayName,
+      isSiteEnabled: () => ensureSiteSettings().isEnabled(site.id),
+      options,
+      data,
+      env,
+      ...(theme ? { theme: theme.controller } : {}),
+      scrubPii: site.scrubPii,
+      ...(getDiagnosticsEnv ? { loadEnvInfo: () => getDiagnosticsEnv(site.id) } : {}),
+    });
     const page = site.createPage(
       data,
       () => platform.installPageWorld(site.id),
@@ -559,6 +579,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       theme,
       nerdStats: statsClient,
       recorder,
+      diagHub,
       ensurePanels,
     };
     return runtime;
@@ -586,6 +607,8 @@ export async function startSite<P, F extends PageFactory<P>>(
     if (!settings) {
       throw new Error('site runtime disposed');
     }
+    const badge = runtime?.runner.badge();
+    const guardTripped = runtime?.diagHub.hasGuardTripped() === true;
     return {
       settings,
       state: {
@@ -593,7 +616,9 @@ export async function startSite<P, F extends PageFactory<P>>(
         displayName: site.displayName,
         storagePrefix: bootPrefix,
         enabled: settings.isEnabled(site.id),
-        hiddenCount: runtime?.runner.badge().count ?? 0,
+        hiddenCount: badge?.count ?? 0,
+        ...(badge?.failed ? { failed: true } : {}),
+        ...(guardTripped ? { guardTripped: true } : {}),
       },
     };
   };
@@ -659,6 +684,63 @@ export async function startSite<P, F extends PageFactory<P>>(
   registerCleanup(platform.onOpenOptions(openOptions));
 
   registerCleanup(platform.onPopupStateRequest?.(async () => (await readPopupTabState()).state));
+
+  registerCleanup(
+    platform.onDiagnosticsRequest?.(async (includeAudit) => {
+      if (disposed) {
+        return null;
+      }
+      const getEnv = platform.getDiagnosticsEnv;
+      const [settings, envInfo] = await Promise.all([
+        resolveBootSettings(),
+        getEnv ? getEnv(site.id).catch(() => undefined) : Promise.resolve(undefined),
+      ]);
+      if (disposed || !settings) {
+        return null;
+      }
+      // Do not instantiate a full runtime on disabled tabs just to answer a diagnostics query.
+      if (!runtime) {
+        return collectDiagnosticsV2({
+          base: {
+            version: PACKAGE_VERSION,
+            build: platform.build,
+            site: site.id,
+            pageType: 'disabled',
+            badge: { count: 0, failed: false, paused: true },
+            features: site.features.map((f) => ({
+              id: f.id,
+              state: 'off',
+              errors: 0,
+              lastError: null,
+            })),
+            posts: {
+              started: false,
+              tracked: 0,
+              withId: 0,
+              withoutId: 0,
+              identifying: 0,
+              unrecognised: 0,
+            },
+            locators: [],
+            bridge: NOT_USED_BRIDGE,
+            at: Date.now(),
+          },
+          siteId: site.id,
+          displayName: site.displayName,
+          attached: true,
+          siteEnabled: settings.isEnabled(site.id),
+          ...(envInfo ? { envInfo } : {}),
+          scrubMessage: site.scrubPii,
+        });
+      }
+      runtime.ensurePanels();
+      return runtime.diagHub.collectV2({
+        includeAudit,
+        detailedDocks: true,
+        ...(envInfo ? { envInfo } : {}),
+      });
+    }),
+  );
 
   registerCleanup(platform.onThemePreview?.(applyThemePreview));
 

@@ -1,3 +1,4 @@
+import type { BridgeFailureCounts } from '../diagnostics/schema';
 import type { Logger } from './log';
 import {
   actionEvent,
@@ -16,7 +17,7 @@ import {
   unmountEvent,
 } from './bridge-protocol';
 import { Listeners } from './listeners';
-import { createLogger, messageOf } from './log';
+import { createLogger, messageOf, recordDiagnosticEvent } from './log';
 
 /** How long the page-world side has to answer the first connect, in milliseconds. */
 export const CONNECT_MS = 5000;
@@ -24,7 +25,7 @@ export const CONNECT_MS = 5000;
 /** How long one question may go unanswered, in milliseconds. Readers answer at once. */
 export const ANSWER_MS = 2000;
 
-export type BridgeState = 'connected' | 'connecting' | 'not started' | 'unavailable';
+export type BridgeState = 'connected' | 'connecting' | 'not started' | 'not-used' | 'unavailable';
 
 export interface BridgeStatus {
   readonly state: BridgeState;
@@ -38,6 +39,8 @@ export interface BridgeStatus {
   readonly actions: readonly string[];
   /** The lifecycle-managed mounts the page-world side offers, once connected. */
   readonly mounts: readonly string[];
+  /** Optional cumulative per-call failure counts for diagnostics. */
+  readonly failures?: BridgeFailureCounts;
 }
 
 /** Why a question got no answer. */
@@ -133,6 +136,9 @@ export class PageBridge {
   #connectCleanup: (() => void) | undefined;
   #readyCleanup: (() => void) | undefined;
   #pushCleanup: (() => void) | undefined;
+  #timeoutCount = 0;
+  #detachedCount = 0;
+  #failedCount = 0;
   /** Settles once the bridge is connected or unavailable. */
   #settled: Promise<void> | undefined;
 
@@ -155,6 +161,14 @@ export class PageBridge {
 
   status(): BridgeStatus {
     return this.#status;
+  }
+
+  failures(): BridgeFailureCounts {
+    return {
+      timeout: this.#timeoutCount,
+      detached: this.#detachedCount,
+      failed: this.#failedCount,
+    };
   }
 
   /**
@@ -394,9 +408,11 @@ export class PageBridge {
       throw new BridgeError('unavailable', 'the page-world bridge is unavailable');
     }
     if (!this.#status[listKey].includes(name)) {
+      this.#failedCount++;
       throw new BridgeError('failed', `the page-world side has no ${kind} called ${name}`);
     }
     if (element && !element.isConnected) {
+      this.#detachedCount++;
       throw new BridgeError('detached', 'the element is not in the page');
     }
   }
@@ -457,7 +473,12 @@ export class PageBridge {
         if ('value' in message) {
           resolve(message.value);
         } else {
-          reject(new BridgeError('failed', `${label} gave no answer`));
+          this.#failedCount++;
+          const detail =
+            typeof message.error === 'string' && message.error.length > 0
+              ? message.error
+              : `${label} gave no answer`;
+          reject(new BridgeError('failed', detail));
         }
       };
       const aborted = (): void => {
@@ -472,6 +493,8 @@ export class PageBridge {
         this.#pendingSends.add(cancelOnDispose);
         timer = setTimeout(() => {
           end();
+          this.#timeoutCount++;
+          recordDiagnosticEvent('bridge', 'bridge', `${label} timed out`);
           reject(new BridgeError('timeout', `${label} did not answer in time`));
         }, this.#answerMs);
         signal?.addEventListener('abort', aborted);

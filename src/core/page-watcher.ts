@@ -1,7 +1,7 @@
 import type { Locator } from './locator';
 import type { Logger } from './log';
 import { callSafely, Listeners } from './listeners';
-import { createLogger } from './log';
+import { createLogger, recordDiagnosticEvent } from './log';
 
 /**
  * Elements `watchTree` does not report, by upper-case `nodeName`: none of them
@@ -433,10 +433,69 @@ export class PageWatcher {
   #urlWindow: (Window & typeof globalThis) | undefined;
   /** Changes that arrived while a batch was being handed out, or undefined when none is. */
   #deferred: MutationRecord[] | undefined;
+  readonly #sampleMutations: boolean;
+  readonly #mutationBuckets: readonly { sec: number; count: number; tag: string | null }[];
+
+  /** Returns rolling 10-second mutation throughput and dominant sampled target tag. */
+  mutationStats(): { readonly mutationsPerSec10s: number; readonly topMutatedTag: string | null } {
+    const nowSec = Math.floor(Date.now() / 1000);
+    let total = 0;
+    const tagCounts = new Map<string, number>();
+    for (const bucket of this.#mutationBuckets) {
+      if (bucket.sec >= 0 && nowSec - bucket.sec < 10) {
+        total += bucket.count;
+        if (bucket.tag) {
+          tagCounts.set(bucket.tag, (tagCounts.get(bucket.tag) ?? 0) + bucket.count);
+        }
+      }
+    }
+    let topMutatedTag: string | null = null;
+    let topCount = 0;
+    for (const [tag, count] of tagCounts) {
+      if (count > topCount) {
+        topCount = count;
+        topMutatedTag = tag;
+      }
+    }
+    return {
+      mutationsPerSec10s: total / 10,
+      topMutatedTag,
+    };
+  }
+
+  #recordMutationSample(records: readonly MutationRecord[]): void {
+    if (!this.#sampleMutations) {
+      return;
+    }
+    const count = records.length;
+    if (count === 0) {
+      return;
+    }
+    const sec = Math.floor(Date.now() / 1000);
+    const bucket = this.#mutationBuckets[sec % 10]!;
+    if (bucket.sec === sec) {
+      bucket.count += count;
+      if (!bucket.tag) {
+        const firstTarget = records[0]?.target;
+        if (firstTarget && isElement(firstTarget)) {
+          bucket.tag = firstTarget.localName;
+        }
+      }
+      return;
+    }
+    const firstTarget = records[0]?.target;
+    bucket.sec = sec;
+    bucket.count = count;
+    bucket.tag = firstTarget && isElement(firstTarget) ? firstTarget.localName : null;
+  }
 
   constructor(log: Logger = createLogger('page-watcher'), root?: Document | ShadowRoot) {
     this.#log = log;
     this.#customRoot = root;
+    this.#sampleMutations = !root || root.nodeType === Node.DOCUMENT_NODE;
+    this.#mutationBuckets = this.#sampleMutations
+      ? Array.from({ length: 10 }, () => ({ sec: -1, count: 0, tag: null }))
+      : [];
     this.#teardownUrlListeners = new Listeners(log);
     this.#urlListeners = new Listeners(log);
   }
@@ -607,6 +666,7 @@ export class PageWatcher {
     const href = (this.#urlWindow ?? this.#window).location.href;
     if (href !== this.#lastHref) {
       this.#lastHref = href;
+      recordDiagnosticEvent('route', 'page-watcher', 'SPA route changed');
       const defaultSnapshot = this.#urlListeners.snapshot();
       this.#teardownUrlListeners.emit();
       this.#urlListeners.emitSnapshot(defaultSnapshot);
@@ -632,6 +692,7 @@ export class PageWatcher {
   };
 
   #deliver(records: readonly MutationRecord[]): void {
+    this.#recordMutationSample(records);
     if (this.#urlListenerCount > 0) {
       this.#checkUrl();
     }

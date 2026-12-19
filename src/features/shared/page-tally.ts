@@ -12,6 +12,7 @@
 import type { ContentHideReason } from '../../core/content-signals';
 import type { FilterHitTracker } from '../../core/filter-hits';
 import type { Filter } from '../../core/filter-types';
+import type { FilterScopeDiagnostics } from '../../diagnostics/schema';
 
 export type TallyKey = string | HTMLElement;
 
@@ -91,6 +92,19 @@ export interface ScopeLedgerView {
   readonly shieldCount: number;
   /** Monotonic revision counter incremented whenever recorded reasons or auxiliary counts change. */
   readonly version: number;
+}
+
+/** Converts a live `ScopeLedgerView` into the JSON-serializable diagnostics ledger block. */
+export function snapshotLedgerDiagnostics(
+  ledger: ScopeLedgerView,
+): FilterScopeDiagnostics['ledger'] {
+  return {
+    total: ledger.totalCount,
+    items: ledger.itemCount,
+    aux: ledger.auxCount,
+    shields: ledger.shieldCount,
+    buckets: Object.fromEntries(ledger.bucketCounts),
+  };
 }
 
 export interface ScopeLedgerOptions {

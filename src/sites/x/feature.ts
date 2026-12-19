@@ -26,6 +26,7 @@ import {
 import { createLogger } from '../../core/log';
 import { getNerdStatsRecorder } from '../../core/nerd-stats';
 import { readSiteEnabledHint } from '../../core/site-hint';
+import { parseNetworkTapDiagnostics } from '../../engines/network-tap';
 import { isObject } from '../../engines/react';
 import { XFeed } from './feed';
 import * as selectors from './selectors';
@@ -104,10 +105,12 @@ export function createXPage(
         typeof payload.matchedResponses === 'number' &&
         typeof payload.strippedPromoted === 'number'
       ) {
+        const tap = parseNetworkTapDiagnostics(payload.tap);
         return {
           matchedResponses: payload.matchedResponses,
           strippedPromoted: payload.strippedPromoted,
           ...(typeof payload.errors === 'number' ? { errors: payload.errors } : {}),
+          ...(tap ? { tap } : {}),
         };
       }
       return null;
