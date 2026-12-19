@@ -18,6 +18,40 @@ export function closeOptionsDialog(): void {
   closeOpen?.();
 }
 
+/**
+ * Temporarily hides or restores the in-page Options dialog host (e.g. during
+ * element picking). Closes/re-opens the inner modal `<dialog>` so the rest of
+ * the page and sibling Shadow-DOM overlays (like the picker HUD Cancel button)
+ * do not remain modal-inert while the dialog is hidden.
+ */
+export function setOptionsDialogHidden(hidden: boolean): void {
+  const host = document.querySelector<HTMLElement>(`#${HOST_ID}`);
+  if (!host) {
+    return;
+  }
+  const dialogEl = host.shadowRoot?.querySelector<HTMLDialogElement>('dialog');
+  if (hidden) {
+    if (dialogEl?.open && typeof dialogEl.close === 'function') {
+      dialogEl.close();
+    }
+    host.style.setProperty('display', 'none', 'important');
+  } else {
+    host.style.removeProperty('display');
+    if (
+      dialogEl &&
+      host.isConnected &&
+      !dialogEl.open &&
+      typeof dialogEl.showModal === 'function'
+    ) {
+      try {
+        dialogEl.showModal();
+      } catch {
+        // Ignore if another modal took the top layer or dialog is detached.
+      }
+    }
+  }
+}
+
 export interface OpenOptionsDialogConfig {
   readonly site?: SiteIdentity;
   readonly siteEnabled?: boolean;
@@ -40,6 +74,7 @@ export async function openOptionsDialog(
   await Promise.all([options.loaded, ...panels.map((panel) => panel.ready)]);
   if (closeOpen) {
     if (document.querySelector(`#${HOST_ID}`)) {
+      setOptionsDialogHidden(false);
       if (config.initialSection) {
         jumpOpenSection?.(config.initialSection);
       }

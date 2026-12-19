@@ -13,6 +13,27 @@ export interface CompactRect {
   readonly h: number;
 }
 
+/** Rounds a DOMRect into a compact, JSON-friendly viewport box. */
+export function toCompactRect(rect: DOMRectReadOnly): CompactRect {
+  return {
+    x: Math.round(rect.x),
+    y: Math.round(rect.y),
+    w: Math.round(rect.width),
+    h: Math.round(rect.height),
+  };
+}
+
+/** Formats a short human/Markdown label for a sanitized forensic node. */
+export function formatSanitizedNodeLabel(node: SanitizedNode): string {
+  return [
+    node.tag,
+    node.testId ? `[data-testid="${node.testId}"]` : '',
+    node.role ? `[role="${node.role}"]` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+}
+
 export interface DiagnosticEvent {
   /** Negative seconds relative to capture time (0 = just happened). */
   readonly offsetSec: number;

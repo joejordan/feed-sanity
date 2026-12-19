@@ -7,10 +7,11 @@ import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page
 import type { NetworkTapDiagnosticsSnapshot } from '../../diagnostics/schema';
 import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { ShadowHookHost } from '../../engines/shadow';
+import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
 import { walkJsonObject } from '../../engines/json-walk';
 import { createNetworkTap } from '../../engines/network-tap';
-import { isObject, walkFiberUp } from '../../engines/react';
+import { inspectReactElementStructure, isObject, walkFiberUp } from '../../engines/react';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
 
 export interface XTweetMeta {
@@ -257,6 +258,7 @@ export function startXPageWorld(
 
   const readers: PageReaders = {
     'x-tweet-meta': (element) => readTweetMetaFromFiber(element),
+    [INSPECT_ELEMENT_READER]: inspectReactElementStructure,
   };
   const toggles: PageToggles = {
     'x-active': setActive,

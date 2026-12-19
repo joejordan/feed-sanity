@@ -3,14 +3,15 @@
 // host chrome such as New Chat / Messenger FABs, Grok / DM drawers, Messages pills,
 // Live Chat input bars, and open Compose / Miniplayer panels.
 
-import type {
-  CompactRect,
-  DockDiagnosticsSnapshot,
-  DockObstacleVerdict,
-} from '../../../diagnostics/schema';
-import { closestAcrossShadows, parentAcrossShadows } from '../../../core/dom';
+import type { DockDiagnosticsSnapshot, DockObstacleVerdict } from '../../../diagnostics/schema';
+import {
+  closestAcrossShadows,
+  parentAcrossShadows,
+  pierceElementsFromPoint,
+} from '../../../core/dom';
 import { describeDiagnosticElement } from '../../../core/pii';
 import { isOwnUiElement, OWN_ATTR, OWN_UI_TAG } from '../../../core/surface';
+import { toCompactRect } from '../../../diagnostics/schema';
 import { clampNumber } from './dom-controls';
 
 const BASE_DOCK_OFFSET = 20;
@@ -25,7 +26,6 @@ const FALLBACK_DOCK_WIDTH = 136;
 const FALLBACK_DOCK_HEIGHT = 36;
 const MAX_RESOLVE_STEPS = 10;
 const MAX_ANCESTOR_DEPTH = 24;
-const MAX_SHADOW_PIERCE_DEPTH = 4;
 
 const OWN_ELEMENT_SELECTOR = `[${OWN_ATTR}], ${OWN_UI_TAG}`;
 
@@ -179,43 +179,6 @@ function collectSelectorObstacles(
       continue;
     }
     out.push({ element: el, rect });
-  }
-  return out;
-}
-
-function pierceElementsFromPoint(doc: Document, px: number, py: number): Element[] {
-  if (typeof doc.elementsFromPoint !== 'function') {
-    return [];
-  }
-  const topHits = doc.elementsFromPoint(px, py);
-  if (topHits.length === 0) {
-    return [];
-  }
-  const out: Element[] = [];
-  const visited = new Set<Element>();
-
-  const pushHit = (el: Element, depth: number): void => {
-    if (visited.has(el)) {
-      return;
-    }
-    visited.add(el);
-    // Descend into open ShadowRoots first so inner buttons/drawers are classified before their host.
-    // `ShadowRoot.elementsFromPoint` also includes light-DOM ancestors/elements behind the host, so
-    // only recurse into nodes actually belonging to `sr` to preserve front-to-back z-order & depth.
-    const sr = el.shadowRoot;
-    if (sr && depth < MAX_SHADOW_PIERCE_DEPTH && typeof sr.elementsFromPoint === 'function') {
-      const innerHits = sr.elementsFromPoint(px, py);
-      for (const inner of innerHits) {
-        if (inner.getRootNode() === sr) {
-          pushHit(inner, depth + 1);
-        }
-      }
-    }
-    out.push(el);
-  };
-
-  for (const hit of topHits) {
-    pushHit(hit, 0);
   }
   return out;
 }
@@ -566,15 +529,6 @@ function computeDockPlacementWithCache(
     obstacles: [...encountered],
     resolveSteps,
     hitMaxSteps: step === MAX_RESOLVE_STEPS,
-  };
-}
-
-function toCompactRect(rect: DOMRectReadOnly): CompactRect {
-  return {
-    x: Math.round(rect.x),
-    y: Math.round(rect.y),
-    w: Math.round(rect.width),
-    h: Math.round(rect.height),
   };
 }
 

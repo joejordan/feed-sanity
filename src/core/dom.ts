@@ -179,6 +179,62 @@ export function closestAcrossShadows(element: Element, selector: string): Elemen
   return null;
 }
 
+/**
+ * Returns elements at viewport point `(px, py)` in front-to-back order, recursively
+ * descending into open `ShadowRoot`s up to `maxDepth` levels. Fast-paths light-DOM
+ * stacks with zero allocations when no hit hosts an open `ShadowRoot`.
+ */
+export function pierceElementsFromPoint(
+  doc: Document,
+  px: number,
+  py: number,
+  maxDepth = 4,
+  shouldSkip?: (el: Element) => boolean,
+): readonly Element[] {
+  if (typeof doc.elementsFromPoint !== 'function') {
+    return [];
+  }
+  const topHits = doc.elementsFromPoint(px, py);
+  if (topHits.length === 0) {
+    return topHits;
+  }
+  let hasShadowHost = false;
+  for (const hit of topHits) {
+    if (hit.shadowRoot && !shouldSkip?.(hit)) {
+      hasShadowHost = true;
+      break;
+    }
+  }
+  if (!hasShadowHost) {
+    return topHits;
+  }
+
+  const out: Element[] = [];
+  const visited = new Set<Element>();
+
+  const pushHit = (el: Element, depth: number): void => {
+    if (visited.has(el)) {
+      return;
+    }
+    visited.add(el);
+    const sr = el.shadowRoot;
+    if (sr && depth < maxDepth && !shouldSkip?.(el) && typeof sr.elementsFromPoint === 'function') {
+      const innerHits = sr.elementsFromPoint(px, py);
+      for (const inner of innerHits) {
+        if (inner.getRootNode() === sr) {
+          pushHit(inner, depth + 1);
+        }
+      }
+    }
+    out.push(el);
+  };
+
+  for (const hit of topHits) {
+    pushHit(hit, 0);
+  }
+  return out;
+}
+
 function walkElementSubtreeForShadows(
   parent: ParentNode,
   skipAttr: string | undefined,

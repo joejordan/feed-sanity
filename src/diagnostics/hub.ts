@@ -6,6 +6,7 @@
 import type { DomEnvironment } from '../core/dom-env';
 import type { Options } from '../core/options';
 import type { FeatureData, SavedData } from '../core/saved';
+import type { SiteThemeMapping } from '../core/theming';
 import type { ThemeController } from '../core/theming/controller';
 import type { Diagnostics } from './collect';
 import type {
@@ -34,6 +35,7 @@ export interface RuntimeDiagnosticsContext {
   readonly data: SavedData;
   readonly env: DomEnvironment;
   readonly theme?: ThemeController;
+  readonly themeMapping?: SiteThemeMapping;
   readonly scrubPii: (message: string) => string;
   readonly loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
 }
@@ -41,6 +43,8 @@ export interface RuntimeDiagnosticsContext {
 export type TrackedItemVerdict = NonNullable<ElementForensicCard['trackedItemVerdict']>;
 
 export type TrackedItemInspector = (element: Element) => TrackedItemVerdict | null;
+
+export type PageWorldElementProbe = (element: Element, signal?: AbortSignal) => Promise<unknown>;
 
 export interface DiagnosticsHub {
   setRuntimeContext: (ctx: RuntimeDiagnosticsContext) => void;
@@ -56,10 +60,12 @@ export interface DiagnosticsHub {
   ) => () => void;
   registerNetworkTap: (read: () => NetworkTapDiagnosticsSnapshot | null) => () => void;
   registerItemInspector: (scopeId: string, inspect: TrackedItemInspector) => () => void;
+  registerElementProbe: (probe: PageWorldElementProbe) => () => void;
   collectFilters: () => FilterScopeDiagnostics[];
   collectDocks: (detailed?: boolean) => DockDiagnosticsSnapshot[];
   collectNetworkTap: () => NetworkTapDiagnosticsSnapshot | undefined;
   inspectElementItem: (element: Element) => TrackedItemVerdict | undefined;
+  inspectPageWorldElement: (element: Element, signal?: AbortSignal) => Promise<unknown>;
   hasGuardTripped: () => boolean;
   clear: () => void;
 }
@@ -81,6 +87,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
   const docks = new Map<string, (detailed?: boolean) => DockDiagnosticsSnapshot | null>();
   const itemInspectors = new Map<string, TrackedItemInspector>();
   let readNetworkTap: (() => NetworkTapDiagnosticsSnapshot | null) | undefined;
+  let elementProbe: PageWorldElementProbe | undefined;
   let runtimeContext: RuntimeDiagnosticsContext | undefined;
   let v2Collector: ((options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2) | undefined;
 
@@ -108,6 +115,14 @@ export function createDiagnosticsHub(): DiagnosticsHub {
       };
     },
     registerItemInspector: (scopeId, inspect) => registerIn(itemInspectors, scopeId, inspect),
+    registerElementProbe(probe) {
+      elementProbe = probe;
+      return () => {
+        if (elementProbe === probe) {
+          elementProbe = undefined;
+        }
+      };
+    },
     collectFilters() {
       const out: FilterScopeDiagnostics[] = [];
       for (const read of filterScopes.values()) {
@@ -155,6 +170,16 @@ export function createDiagnosticsHub(): DiagnosticsHub {
         }
       }
     },
+    async inspectPageWorldElement(element, signal) {
+      if (!elementProbe) {
+        return;
+      }
+      try {
+        return await elementProbe(element, signal);
+      } catch {
+        // Ignore bridge/probe failures during element forensics.
+      }
+    },
     hasGuardTripped() {
       for (const read of filterScopes.values()) {
         try {
@@ -172,6 +197,7 @@ export function createDiagnosticsHub(): DiagnosticsHub {
       docks.clear();
       itemInspectors.clear();
       readNetworkTap = undefined;
+      elementProbe = undefined;
       runtimeContext = undefined;
       v2Collector = undefined;
     },

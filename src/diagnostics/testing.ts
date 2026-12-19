@@ -2,6 +2,7 @@
 
 import type { LocatorStats, StrategyStats } from '../core/locator';
 import type { Diagnostics } from './collect';
+import type { DiagnosticsReportV2 } from './schema';
 
 export const NOW = Date.UTC(2026, 10, 14, 12);
 
@@ -66,5 +67,65 @@ export const diagnostics = (changes: Partial<Diagnostics> = {}): Diagnostics => 
     mounts: [],
   },
   at: NOW,
+  ...changes,
+});
+
+/** Minimal healthy `fs-diag-v2` report builder for UI and triage unit tests. */
+export const diagnosticsV2 = (
+  changes: Partial<DiagnosticsReportV2> = {},
+  base: Diagnostics = diagnostics(),
+): DiagnosticsReportV2 => ({
+  schemaVersion: 2,
+  capturedAtUtc: '2026-12-19T00:00:00.000Z',
+  env: {
+    version: base.version,
+    build: base.build,
+    browserFamily: 'Chromium 135',
+    osFamily: 'Windows',
+    viewport: { width: 1440, height: 900, dpr: 1 },
+    prefersColorScheme: 'dark',
+    prefersReducedMotion: false,
+    trustedTypesRequired: false,
+    documentReadyState: 'complete',
+    conflictingExtensions: [],
+  },
+  site: {
+    id: base.site ?? 'facebook',
+    displayName: 'Facebook',
+    enabled: true,
+    attached: true,
+    pageType: base.pageType,
+  },
+  config: {
+    modifiedOptions: {},
+    customFilters: {
+      total: 0,
+      runnable: 0,
+      invalid: 0,
+      conditionKinds: [],
+      actionKinds: [],
+      usesContentSignals: false,
+    },
+  },
+  health: {
+    badge: base.badge,
+    features: base.features,
+    bridge: { ...base.bridge, failures: { timeout: 0, detached: 0, failed: 0 } },
+    domEnv: {
+      pierceShadow: false,
+      includeIframes: false,
+      shadowRootCount: 0,
+      iframeCount: 0,
+      directShadowHookActive: false,
+      mutationsPerSec10s: 0,
+      topMutatedTag: null,
+    },
+    mountedStyles: [],
+    htmlFlags: [],
+  },
+  filters: [],
+  docks: [],
+  locators: [],
+  recentEvents: [],
   ...changes,
 });

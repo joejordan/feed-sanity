@@ -352,3 +352,136 @@ export function mountReactComponent(
     }
   };
 }
+
+export interface PageWorldElementTrace {
+  readonly componentChain: readonly { readonly depth: number; readonly name: string }[];
+  readonly adSchemaKeysPresent: readonly string[];
+}
+
+/** Static allowlist of known ad/sponsored/promoted object keys (keys only — NEVER values). */
+export const AD_SCHEMA_KEY_ALLOWLIST = new Set<string>([
+  'sponsored_data',
+  'sponsoredData',
+  'isSponsored',
+  'is_sponsored',
+  'is_promoted',
+  'isPromoted',
+  'promotedMetadata',
+  'promoted_metadata',
+  'promoted_content',
+  'promotedContent',
+  'promotedContentAdvertiser',
+  'ad_id',
+  'adId',
+  'ad_token',
+  'ad_action',
+  'adClient',
+  'adSlot',
+  'adSlotRenderer',
+  'promotedSparklesWebRenderer',
+  'inFeedAdLayoutRenderer',
+  'adLayoutMetadataSpec',
+  'branded_content',
+  'paid_partnership',
+  'paid_partnership_info',
+  'injected',
+  'product_type',
+  'tracking_token',
+]);
+
+export const SAFE_COMPONENT_NAME = /^[A-Za-z0-9_$./-]{1,64}$/;
+export const MAX_TRACE_DEPTH = 15;
+export const MAX_TRACE_COMPONENTS = 12;
+export const MAX_TRACE_AD_KEYS = 16;
+
+const SKIP_TRACE_KEYS = new Set(['children', '_owner', '_store', 'ref', 'key']);
+const MAX_TRACE_OBJECTS_VISITED = 128;
+
+export interface AdSchemaWalkState {
+  readonly seen: Set<object>;
+  remaining: number;
+}
+
+/**
+ * Collects ONLY keys matching `AD_SCHEMA_KEY_ALLOWLIST` from an object and up to
+ * `maxDepth` levels of nested plain objects (cycle-safe and budgeted). Never reads
+ * or emits property values.
+ */
+export function collectAdSchemaKeys(
+  value: unknown,
+  out: Set<string>,
+  maxDepth = 2,
+  state: AdSchemaWalkState = { seen: new Set<object>(), remaining: MAX_TRACE_OBJECTS_VISITED },
+): void {
+  const walk = (node: unknown, depth: number): void => {
+    if (
+      !isObject(node) ||
+      Array.isArray(node) ||
+      depth > maxDepth ||
+      out.size >= MAX_TRACE_AD_KEYS ||
+      state.remaining <= 0 ||
+      state.seen.has(node) ||
+      'nodeType' in node
+    ) {
+      return;
+    }
+    state.seen.add(node);
+    state.remaining--;
+    let inspected = 0;
+    for (const key of Object.keys(node)) {
+      if (inspected >= 48 || out.size >= MAX_TRACE_AD_KEYS || state.remaining <= 0) {
+        break;
+      }
+      inspected++;
+      if (SKIP_TRACE_KEYS.has(key)) {
+        continue;
+      }
+      if (AD_SCHEMA_KEY_ALLOWLIST.has(key)) {
+        out.add(key);
+      }
+      if (depth < maxDepth) {
+        const child = node[key];
+        if (isObject(child) && !Array.isArray(child)) {
+          walk(child, depth + 1);
+        }
+      }
+    }
+  };
+  walk(value, 0);
+}
+
+/**
+ * Keys-only MAIN-world React fiber inspector for Diagnostics Phase 2: returns
+ * ancestor component names (up to depth 15) and which known ad-schema keys exist
+ * on ancestor `memoizedProps`. Zero prop values, user text, or identifiers.
+ */
+export function inspectReactElementStructure(element: Element): PageWorldElementTrace | null {
+  const componentChain: { readonly depth: number; readonly name: string }[] = [];
+  const adKeys = new Set<string>();
+  const walkState: AdSchemaWalkState = {
+    seen: new Set<object>(),
+    remaining: MAX_TRACE_OBJECTS_VISITED,
+  };
+  walkFiberUp(
+    element,
+    (fiber, depth) => {
+      const rawName = componentName(fiber.type);
+      if (
+        rawName &&
+        SAFE_COMPONENT_NAME.test(rawName) &&
+        componentChain.length < MAX_TRACE_COMPONENTS
+      ) {
+        componentChain.push({ depth, name: rawName });
+      }
+      collectAdSchemaKeys(fiber.memoizedProps, adKeys, 2, walkState);
+    },
+    MAX_TRACE_DEPTH,
+  );
+  if (componentChain.length === 0 && adKeys.size === 0) {
+    return null;
+  }
+  return {
+    componentChain,
+    adSchemaKeysPresent: [...adKeys].sort(),
+  };
+}

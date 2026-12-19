@@ -14,7 +14,7 @@ import { OptionsDialog } from '../ui/options-dialog/options-dialog';
 import { reportedPageType } from './collect';
 import { DiagnosticsPanel, diagnosticsPanel, REFRESH_MS } from './diagnostics-panel';
 import { checkOverrides } from './overrides';
-import { diagnostics, locator, strategy } from './testing';
+import { diagnostics, diagnosticsV2, locator, strategy } from './testing';
 
 afterEach(() => {
   cleanup();
@@ -461,6 +461,80 @@ describe('DiagnosticsPanel', () => {
     await user.click(button('Copy report'));
     await screen.findByText(/The report is copied\./);
     expect(writeText.mock.calls[0]?.[0]).toContain('### Feed Sanity Diagnostics (`fs-diag-v2`)');
+  });
+
+  it('pinpoints an element, shows forensic summary card, opens scrubbed preview, and clears', async () => {
+    const user = userEvent.setup();
+    const baseSnap = diagnostics({ site: 'facebook', pageType: 'newsfeed' });
+    const collectV2 = (opts?: {
+      readonly inspectedElement?: DiagnosticsReportV2['inspectedElement'];
+    }): DiagnosticsReportV2 =>
+      diagnosticsV2(
+        opts?.inspectedElement ? { inspectedElement: opts.inspectedElement } : {},
+        baseSnap,
+      );
+
+    const pinpointElement = vi.fn(async () => ({
+      pickedAtViewport: { x: 400, y: 300 },
+      target: { tag: 'div', testId: 'messenger-bubble' },
+      ancestors: [{ tag: 'div', role: 'row' }],
+      localSubtree: [],
+      styles: {
+        rect: { x: 380, y: 280, w: 220, h: 42 },
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        position: 'relative',
+        zIndex: 'auto',
+        overflow: 'visible',
+        backdropFilter: 'none',
+        transform: 'none',
+        isolation: 'auto',
+        pointerEvents: 'auto',
+        color: 'rgb(240, 240, 240)',
+        backgroundColor: 'rgb(24, 24, 27)',
+        parentBackgroundColor: 'rgb(24, 24, 27)',
+        bgDeltaL: 0,
+        textContrastRatio: 14.5,
+        boxShadow: 'none',
+        cssVars: { '--fs-surface': '#18181b' },
+      },
+      winningRules: [
+        {
+          property: 'background-color' as const,
+          source: 'feed_sanity_theme',
+          layer: 'fs-mapping',
+          selector: '.bubble',
+          value: 'var(--fs-surface)',
+          important: true,
+        },
+      ],
+      matchingLocators: [],
+    }));
+
+    render(
+      <DiagnosticsPanel
+        value="{}"
+        onChange={() => undefined}
+        collect={() => baseSnap}
+        collectV2={collectV2}
+        pinpointElement={pinpointElement}
+        check={(typed) => checkOverrides(typed, ['post'])}
+      />,
+    );
+
+    await user.click(button('Pinpoint element'));
+    expect(pinpointElement).toHaveBeenCalledOnce();
+    expect(await screen.findByText('Pinpointed Element')).toBeTruthy();
+    expect(screen.getByText(/blends into parent/)).toBeTruthy();
+    const preview = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'Scrubbed diagnostics preview',
+    });
+    expect(preview.value).toContain('messenger-bubble');
+    expect(preview.value).toContain('"bgDeltaL": 0');
+
+    await user.click(button('Clear'));
+    expect(screen.queryByText('Pinpointed Element')).toBeNull();
   });
 });
 

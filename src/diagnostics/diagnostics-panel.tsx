@@ -6,8 +6,15 @@ import type { OptionsPanel, PanelProps } from '../ui/options-dialog/panel';
 import type { Diagnostics } from './collect';
 import type { CollectDiagnosticsV2Options } from './hub';
 import type { CheckedOverrides } from './overrides';
-import type { DiagnosticsEnvInfo, DiagnosticsReportV2, DockDiagnosticsSnapshot } from './schema';
+import type {
+  DiagnosticsEnvInfo,
+  DiagnosticsReportV2,
+  DockDiagnosticsSnapshot,
+  ElementForensicCard,
+} from './schema';
 import { NAME } from '../../project';
+import { MIN_INSET_SURFACE_DELTA_L, WCAG_AA_TEXT_CONTRAST } from '../core/theming/color';
+import { setOptionsDialogHidden } from '../ui/options-dialog';
 import { definePanel } from '../ui/options-dialog/panel';
 import { Badge, Disclosure, downloadJsonFile, SettingCard, UiIcon } from '../ui/primitives';
 import css from './diagnostics-panel.css?inline';
@@ -27,6 +34,7 @@ import {
   STRATEGY_STATES,
   slotSummary,
 } from './report';
+import { formatSanitizedNodeLabel } from './schema';
 import {
   collectDiagnosticsV2,
   formatDiagnosticsJsonV2,
@@ -120,8 +128,10 @@ function HealthOverview({
   scrubMessage,
   itemNoun,
   livePaused,
+  picking,
   onToggleLive,
   onRefresh,
+  onPinpoint,
   onCopy,
   onDownload,
 }: {
@@ -130,8 +140,10 @@ function HealthOverview({
   scrubMessage: (msg: string) => string;
   itemNoun: string;
   livePaused: boolean;
+  picking?: boolean;
   onToggleLive: () => void;
   onRefresh: () => void;
+  onPinpoint?: () => void;
   onCopy: () => void;
   onDownload?: () => void;
 }) {
@@ -224,6 +236,11 @@ function HealthOverview({
             <UiIcon name="refresh" size={13} />
             Refresh
           </button>
+          {onPinpoint && (
+            <button className="button" type="button" disabled={picking} onClick={onPinpoint}>
+              {picking ? 'Picking…' : 'Pinpoint element'}
+            </button>
+          )}
           {onDownload && (
             <button className="button" type="button" onClick={onDownload}>
               Download JSON
@@ -749,11 +766,95 @@ function OverridesEditor({ value, onChange, check }: OverridesEditorProps) {
 /** Whether the report was copied, or the report to copy by hand when it could not be. */
 type Copied = { copied: true } | { failed: string };
 
+function PinpointedElementCard({
+  card,
+  onClear,
+}: {
+  readonly card: ElementForensicCard;
+  readonly onClear: () => void;
+}) {
+  const targetLabel = formatSanitizedNodeLabel(card.target);
+  const lowSeparation =
+    card.styles.bgDeltaL !== null && card.styles.bgDeltaL < MIN_INSET_SURFACE_DELTA_L;
+  const lowContrast =
+    card.styles.textContrastRatio !== null && card.styles.textContrastRatio < WCAG_AA_TEXT_CONTRAST;
+  return (
+    <SettingCard
+      title="Pinpointed Element"
+      action={
+        <button className="button" type="button" onClick={onClear}>
+          Clear
+        </button>
+      }
+    >
+      <dl className="diag-facts">
+        <div className="diag-fact-row">
+          <dt>Target</dt>
+          <dd>
+            <code>{targetLabel}</code> ({card.styles.rect.w}×{card.styles.rect.h}px ·{' '}
+            {card.ancestors.length} ancestors · {card.localSubtree.length} subtree nodes)
+          </dd>
+        </div>
+        <div className="diag-fact-row">
+          <dt>Visual &amp; Contrast</dt>
+          <dd className={lowSeparation || lowContrast ? 'diag-warn' : undefined}>
+            bg: <code>{card.styles.backgroundColor || 'transparent'}</code>
+            {card.styles.bgDeltaL !== null && (
+              <>
+                {' '}
+                · ΔL {card.styles.bgDeltaL.toFixed(3)}
+                {lowSeparation ? ' (blends into parent)' : ''}
+              </>
+            )}
+            {card.styles.textContrastRatio !== null && (
+              <>
+                {' '}
+                · contrast {card.styles.textContrastRatio}:1{lowContrast ? ' (low)' : ''}
+              </>
+            )}
+          </dd>
+        </div>
+        <div className="diag-fact-row">
+          <dt>CSS &amp; Locators</dt>
+          <dd>
+            {plural(card.winningRules.length, 'matching rule', 'matching rules')}
+            {card.matchingLocators.length > 0
+              ? ` · locators: ${card.matchingLocators.join(', ')}`
+              : ' · no matching locators'}
+          </dd>
+        </div>
+        {card.trackedItemVerdict && (
+          <div className="diag-fact-row">
+            <dt>Filter verdict</dt>
+            <dd>
+              scope <code>{card.trackedItemVerdict.scope}</code> · hide:{' '}
+              {card.trackedItemVerdict.hideReason ?? 'none'} · custom matches:{' '}
+              {card.trackedItemVerdict.matchedCustomRuleCount}
+            </dd>
+          </div>
+        )}
+        {card.pageWorldTrace && (
+          <div className="diag-fact-row">
+            <dt>Page-world trace</dt>
+            <dd>
+              {card.pageWorldTrace.componentChain.length} components
+              {card.pageWorldTrace.adSchemaKeysPresent.length > 0
+                ? ` · ad keys: ${card.pageWorldTrace.adSchemaKeysPresent.join(', ')}`
+                : ' · no ad schema keys'}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </SettingCard>
+  );
+}
+
 interface DiagnosticsPanelProps extends PanelProps<string> {
   collect: () => Diagnostics;
   collectV2?: (options?: CollectDiagnosticsV2Options) => DiagnosticsReportV2;
   loadEnvInfo?: () => Promise<DiagnosticsEnvInfo>;
   loadLiveReport?: (includeAudit: boolean) => Promise<DiagnosticsReportV2 | null>;
+  pinpointElement?: (signal: AbortSignal) => Promise<ElementForensicCard | null>;
   check: Check;
   itemNoun?: string;
   scrubMessage?: (message: string) => string;
@@ -838,6 +939,7 @@ export function DiagnosticsPanel({
   collectV2,
   loadEnvInfo,
   loadLiveReport,
+  pinpointElement,
   check,
   itemNoun = 'Posts',
   scrubMessage = defaultScrub,
@@ -857,6 +959,8 @@ export function DiagnosticsPanel({
   });
   const [envInfo, setEnvInfo] = useState<DiagnosticsEnvInfo | undefined>();
   const [includeAudit, setIncludeAudit] = useState(false);
+  const [inspectedElement, setInspectedElement] = useState<ElementForensicCard | undefined>();
+  const [picking, setPicking] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [copy, setCopy] = useState<Copied>();
   const [livePaused, setLivePaused] = useState(false);
@@ -866,11 +970,15 @@ export function DiagnosticsPanel({
   );
   const mountedRef = useRef(true);
   const liveSeqRef = useRef(0);
+  const inspectedElementRef = useRef<ElementForensicCard | undefined>(undefined);
+  const pickAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pickAbortRef.current?.abort();
+      pickAbortRef.current = null;
     };
   }, []);
 
@@ -897,6 +1005,7 @@ export function DiagnosticsPanel({
   const applyLocalSnapshot = useCallback(
     (audit: boolean, detailedDocks: boolean) => {
       const nextBase = collect();
+      const currentInspected = inspectedElementRef.current;
       setSnapshot((prev) => {
         if (!collectV2) {
           return { base: nextBase };
@@ -906,6 +1015,7 @@ export function DiagnosticsPanel({
           includeAudit: audit,
           detailedDocks,
           ...(envInfo ? { envInfo } : {}),
+          ...(currentInspected ? { inspectedElement: currentInspected } : {}),
         });
         return {
           base: nextBase,
@@ -985,7 +1095,7 @@ export function DiagnosticsPanel({
   }, [registerInspectorOpener]);
 
   useEffect(() => {
-    if (livePaused) {
+    if (livePaused || picking) {
       return;
     }
     const timer = setInterval(() => {
@@ -995,7 +1105,7 @@ export function DiagnosticsPanel({
       refreshNow(false, false);
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [livePaused, refreshNow]);
+  }, [livePaused, picking, refreshNow]);
 
   const buildExportReport = async (): Promise<{
     readonly text: string;
@@ -1021,6 +1131,7 @@ export function DiagnosticsPanel({
         includeAudit,
         detailedDocks: true,
         ...(envInfo ? { envInfo } : {}),
+        ...(inspectedElement ? { inspectedElement } : {}),
       });
       if (mountedRef.current) {
         setSnapshot({ base: nextBase, v2: report });
@@ -1028,6 +1139,42 @@ export function DiagnosticsPanel({
       return { text: formatDiagnosticsMarkdownV2(report), jsonReport: report };
     }
     return { text: diagnosticsReport(diagnostics, scrubMessage, scrubPageType) };
+  };
+
+  const handlePinpoint = async () => {
+    if (!pinpointElement || picking) {
+      return;
+    }
+    const controller = new AbortController();
+    pickAbortRef.current = controller;
+    setPicking(true);
+    try {
+      const card = await pinpointElement(controller.signal);
+      if (!mountedRef.current) {
+        return;
+      }
+      if (card) {
+        inspectedElementRef.current = card;
+        setInspectedElement(card);
+        setPreviewOpen(true);
+        applyLocalSnapshot(includeAudit, true);
+      }
+    } catch {
+      // Ignore lazy-chunk or picker errors (e.g. invalidated extension context).
+    } finally {
+      if (pickAbortRef.current === controller) {
+        pickAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setPicking(false);
+      }
+    }
+  };
+
+  const clearInspectedElement = () => {
+    inspectedElementRef.current = undefined;
+    setInspectedElement(undefined);
+    applyLocalSnapshot(includeAudit, false);
   };
 
   const copyReport = async () => {
@@ -1082,8 +1229,10 @@ export function DiagnosticsPanel({
           scrubMessage={scrubMessage}
           itemNoun={itemNoun}
           livePaused={livePaused}
+          picking={picking}
           onToggleLive={() => setLivePaused((paused) => !paused)}
           onRefresh={() => refreshNow(includeAudit, true)}
+          {...(pinpointElement ? { onPinpoint: () => void handlePinpoint() } : {})}
           onCopy={() => void copyReport()}
           {...(collectV2 ? { onDownload: downloadReport } : {})}
         />
@@ -1133,6 +1282,9 @@ export function DiagnosticsPanel({
         </SettingCard>
       )}
 
+      {inspectedElement && (
+        <PinpointedElementCard card={inspectedElement} onClear={clearInspectedElement} />
+      )}
       {v2Snapshot && <RuntimeSummaryCards v2={v2Snapshot} />}
       <Features diagnostics={diagnostics} scrubMessage={scrubMessage} />
       <Posts diagnostics={diagnostics} itemNoun={itemNoun} />
@@ -1255,6 +1407,44 @@ export function diagnosticsPanel({
     hub.setV2Collector(collectV2);
   }
   const loadEnvInfo = providedLoadEnvInfo ?? hubCtx?.loadEnvInfo;
+  const pinpointElement =
+    hub && hubCtx
+      ? async (signal: AbortSignal): Promise<ElementForensicCard | null> => {
+          const combined = new AbortController();
+          const onAbort = () => combined.abort();
+          signal.addEventListener('abort', onAbort, { once: true });
+          const detachDispose = hubCtx.env.scope.add(onAbort);
+          setOptionsDialogHidden(true);
+          try {
+            const { pickElementForDiagnostics } = await import('./element-picker');
+            const picked = await pickElementForDiagnostics(hubCtx.env.doc, combined.signal);
+            if (!picked || combined.signal.aborted) {
+              return null;
+            }
+            const [{ extractElementForensics, parsePageWorldTrace }, rawTrace] = await Promise.all([
+              import('./element-forensics'),
+              hub.inspectPageWorldElement(picked.element, combined.signal),
+            ]);
+            if (combined.signal.aborted) {
+              return null;
+            }
+            const pageWorldTrace = parsePageWorldTrace(rawTrace);
+            const currentBase = collect();
+            return extractElementForensics(picked.element, {
+              point: { x: picked.x, y: picked.y },
+              hub,
+              locators: currentBase.locators,
+              ...(hubCtx.themeMapping ? { themeMapping: hubCtx.themeMapping } : {}),
+              scrubMessage: effectiveScrub ?? defaultScrub,
+              ...(pageWorldTrace ? { pageWorldTrace } : {}),
+            });
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+            detachDispose();
+            setOptionsDialogHidden(false);
+          }
+        }
+      : undefined;
   // The dialog asks on every render, and the editor asks again, mostly about the same text.
   let last: { text: string; checked: CheckedOverrides } | undefined;
   const check: Check = (text) => {
@@ -1322,6 +1512,7 @@ export function diagnosticsPanel({
         {...(collectV2 ? { collectV2 } : {})}
         {...(loadEnvInfo ? { loadEnvInfo } : {})}
         {...(loadLiveReport ? { loadLiveReport } : {})}
+        {...(pinpointElement ? { pinpointElement } : {})}
         check={check}
         itemNoun={itemNoun}
         consumePendingInspector={consumePendingInspector}

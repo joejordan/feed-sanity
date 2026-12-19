@@ -1,4 +1,6 @@
+import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
+import { inspectReactElementStructure } from '../../engines/react';
 import { createSetDisplayModeAction, SET_DISPLAY_MODE } from '../../facebook/display-mode-page';
 import { createKeepFeedPostsAction, KEEP_FEED_POSTS } from '../../facebook/keep-feed-posts-page';
 import { createSetHomeFeedAction, PAGE_ACTIONS, SET_HOME_FEED } from '../../facebook/page-actions';
@@ -17,7 +19,7 @@ export function startFacebookPageWorld(): void {
   const stopFeedRefresh = createStopFeedRefreshToggle();
   const setDisplayMode = createSetDisplayModeAction();
   const emitter = servePageWorld(
-    PAGE_READERS,
+    { ...PAGE_READERS, [INSPECT_ELEMENT_READER]: inspectReactElementStructure },
     { ...PAGE_TOGGLES, [STOP_FEED_REFRESH]: stopFeedRefresh },
     {
       ...PAGE_ACTIONS,

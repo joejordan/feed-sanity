@@ -7,11 +7,12 @@ import type { PageReaders, PageToggles, PageWorldEmitter } from '../../core/page
 import type { NetworkTapDiagnosticsSnapshot } from '../../diagnostics/schema';
 import type { NetworkTap, NetworkTapHost } from '../../engines/network-tap';
 import type { Loose } from '../../engines/react';
+import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
 import { watchHydrationScripts } from '../../engines/hydration';
 import { parseJsonPayloads, walkJsonObject } from '../../engines/json-walk';
 import { createNetworkTap } from '../../engines/network-tap';
-import { isObject, walkFiberUp } from '../../engines/react';
+import { inspectReactElementStructure, isObject, walkFiberUp } from '../../engines/react';
 import { isInstagramMediaAddress } from './urls';
 
 export interface InstagramPostMeta {
@@ -454,6 +455,7 @@ export function startInstagramPageWorld(
   const readers: PageReaders = {
     'ig-post-meta': (element) => readPostMetaFromFiber(element, cache),
     'ig-video-sources': (element) => readVideoSourcesFromFiber(element, cache),
+    [INSPECT_ELEMENT_READER]: inspectReactElementStructure,
   };
   const toggles: PageToggles = {
     'ig-active': setActive,

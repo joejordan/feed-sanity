@@ -38,22 +38,25 @@ export function sanitizeDiagnosticAttrToken(raw: string, maxLen = 80): string | 
   return scrubbed;
 }
 
+/** Reads and validates an element attribute token for safe inclusion in diagnostics. */
+export function readSafeDiagnosticAttr(el: Element, attr: string, maxLen = 80): string | undefined {
+  const raw = el.getAttribute(attr);
+  if (!raw) {
+    return undefined;
+  }
+  return sanitizeDiagnosticAttrToken(raw, maxLen) ?? undefined;
+}
+
 /** Returns a compact, strictly PII-safe descriptor for a host DOM element. */
 export function describeDiagnosticElement(el: Element): string {
   const tag = el.localName;
-  const testId = el.getAttribute('data-testid');
+  const testId = readSafeDiagnosticAttr(el, 'data-testid');
   if (testId) {
-    const safe = sanitizeDiagnosticAttrToken(testId);
-    if (safe) {
-      return `${tag}[data-testid="${safe}"]`;
-    }
+    return `${tag}[data-testid="${testId}"]`;
   }
-  const pagelet = el.getAttribute('data-pagelet');
+  const pagelet = readSafeDiagnosticAttr(el, 'data-pagelet');
   if (pagelet) {
-    const safe = sanitizeDiagnosticAttrToken(pagelet);
-    if (safe) {
-      return `${tag}[data-pagelet="${safe}"]`;
-    }
+    return `${tag}[data-pagelet="${pagelet}"]`;
   }
   if (el.id) {
     const safe = sanitizeDiagnosticAttrToken(el.id);
@@ -61,12 +64,9 @@ export function describeDiagnosticElement(el: Element): string {
       return `${tag}#${safe}`;
     }
   }
-  const role = el.getAttribute('role');
+  const role = readSafeDiagnosticAttr(el, 'role', 40);
   if (role) {
-    const safe = sanitizeDiagnosticAttrToken(role, 40);
-    if (safe) {
-      return `${tag}[role="${safe}"]`;
-    }
+    return `${tag}[role="${role}"]`;
   }
   return tag;
 }

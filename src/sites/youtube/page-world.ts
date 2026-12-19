@@ -9,8 +9,15 @@ import type {
   PageToggles,
   PageWorldEmitter,
 } from '../../core/page-world';
+import type { AdSchemaWalkState, PageWorldElementTrace } from '../../engines/react';
+import { INSPECT_ELEMENT_READER } from '../../core/bridge-protocol';
 import { servePageWorld } from '../../core/page-world';
-import { isObject } from '../../engines/react';
+import {
+  collectAdSchemaKeys,
+  isObject,
+  MAX_TRACE_COMPONENTS,
+  MAX_TRACE_DEPTH,
+} from '../../engines/react';
 import { isPlayerAdShowing, isYouTubeAdCard } from './dom-signals';
 
 export interface YouTubeItemMeta {
@@ -554,6 +561,33 @@ function runPlayerCommand(
   return { ok: false };
 }
 
+function inspectYouTubeElementStructure(element: Element): PageWorldElementTrace | null {
+  const componentChain: { readonly depth: number; readonly name: string }[] = [];
+  const adKeys = new Set<string>();
+  const walkState: AdSchemaWalkState = { seen: new Set<object>(), remaining: 128 };
+  let cur: Element | null = element;
+  for (let depth = 0; depth <= MAX_TRACE_DEPTH && cur; depth++) {
+    const tag = cur.localName;
+    if (tag.includes('-') && componentChain.length < MAX_TRACE_COMPONENTS) {
+      componentChain.push({ depth, name: tag });
+    }
+    const nodeData = (cur as unknown as Record<string, unknown>).data;
+    collectAdSchemaKeys(nodeData, adKeys, 2, walkState);
+    const vm = readViewModelPayload(cur);
+    if (vm && vm !== nodeData) {
+      collectAdSchemaKeys(vm, adKeys, 2, walkState);
+    }
+    const root = cur.getRootNode();
+    cur =
+      cur.parentElement ??
+      (root && root.nodeType === 11 && 'host' in root ? (root as ShadowRoot).host : null);
+  }
+  if (componentChain.length === 0 && adKeys.size === 0) {
+    return null;
+  }
+  return { componentChain, adSchemaKeysPresent: [...adKeys].sort() };
+}
+
 export interface YouTubePageWorldHandle {
   readonly emitter: PageWorldEmitter;
   readonly dispose: () => void;
@@ -611,6 +645,7 @@ export function startYouTubePageWorld(
   const readers: PageReaders = {
     'yt-item-meta': (element) => readYouTubeItemMeta(element, counters),
     'yt-shorts-ad': (element) => readYouTubeShortsAd(element),
+    [INSPECT_ELEMENT_READER]: inspectYouTubeElementStructure,
   };
 
   const actions: PageActions = {

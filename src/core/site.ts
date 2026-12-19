@@ -23,6 +23,7 @@ import { closeOptionsDialog, openOptionsDialog } from '../ui/options-dialog';
 import { sitesPanel } from '../ui/sites-panel';
 import { FeatureRunner } from './app';
 import { PageBridge } from './bridge';
+import { INSPECT_ELEMENT_READER } from './bridge-protocol';
 import { createDomEnvironment } from './dom-env';
 import { CUSTOM_FILTERS_KEY } from './filter-types';
 import { createLogger } from './log';
@@ -519,6 +520,7 @@ export async function startSite<P, F extends PageFactory<P>>(
       data,
       env,
       ...(theme ? { theme: theme.controller } : {}),
+      ...(site.themeMapping ? { themeMapping: site.themeMapping } : {}),
       scrubPii: site.scrubPii,
       ...(getDiagnosticsEnv ? { loadEnvInfo: () => getDiagnosticsEnv(site.id) } : {}),
     });
@@ -528,6 +530,27 @@ export async function startSite<P, F extends PageFactory<P>>(
       env,
       (section) => openOptions(section),
     );
+    const pageWithBridge = page as {
+      readonly bridge?: unknown;
+      readonly stats?: { readonly bridge?: unknown };
+    };
+    const rawBridge = pageWithBridge.bridge ?? pageWithBridge.stats?.bridge;
+    if (
+      rawBridge &&
+      typeof (rawBridge as Partial<PageBridge>).ask === 'function' &&
+      typeof (rawBridge as Partial<PageBridge>).status === 'function'
+    ) {
+      const pageBridge = rawBridge as PageBridge;
+      env.scope.add(
+        diagHub.registerElementProbe(async (element, signal) => {
+          const st = pageBridge.status();
+          if (st.state !== 'connected' || !st.readers.includes(INSPECT_ELEMENT_READER)) {
+            return;
+          }
+          return pageBridge.ask(element, INSPECT_ELEMENT_READER, signal);
+        }),
+      );
+    }
     const onPaletteScheme = theme?.controller.onPaletteSchemeChange;
     if (onPaletteScheme && site.createHostModeSync) {
       const hostMode = site.createHostModeSync(page);

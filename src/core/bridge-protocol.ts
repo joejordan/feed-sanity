@@ -60,6 +60,9 @@ export const disconnectEvent = (channel: string): string => `${channel}-disconne
  */
 export const answerEvent = (channel: string): string => `${channel}-answer`;
 
+/** Built-in keys-only MAIN-world bridge reader name for Diagnostics Phase 2 element forensics. */
+export const INSPECT_ELEMENT_READER = 'inspect-element';
+
 export type Message = Record<string, unknown>;
 
 /** True when `value` is a non-null, non-array object. */

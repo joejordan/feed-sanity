@@ -29,7 +29,7 @@ import {
   THEME_DATA_KEY,
 } from '../core/theming';
 import { scrub as defaultScrub, neverFound } from './report';
-import { DIAG_SCHEMA_VERSION } from './schema';
+import { DIAG_SCHEMA_VERSION, formatSanitizedNodeLabel } from './schema';
 
 const EMPTY_DOM_ENV: DomEnvDiagnosticsSnapshot = {
   pierceShadow: false,
@@ -572,9 +572,7 @@ export function formatDiagnosticsMarkdownV2(report: DiagnosticsReportV2): string
 
   if (report.inspectedElement) {
     const el = report.inspectedElement;
-    const label = [el.target.tag, el.target.testId ? `[data-testid="${el.target.testId}"]` : '']
-      .filter(Boolean)
-      .join('');
+    const label = formatSanitizedNodeLabel(el.target);
     lines.push(
       `- **Pinpointed element:** \`${label}\` (${el.styles.rect.w}x${el.styles.rect.h}, bg=${el.styles.backgroundColor}${el.styles.bgDeltaL === null ? '' : `, ΔL=${el.styles.bgDeltaL.toFixed(3)}`})`,
     );
