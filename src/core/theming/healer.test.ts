@@ -202,6 +202,50 @@ describe('core/theming/healer', () => {
     }
   });
 
+  it('heals a large page in a few forced slices when the host never goes idle', () => {
+    let pending: IdleRequestCallback | undefined;
+    let timeout: number | undefined;
+    vi.stubGlobal('requestIdleCallback', (cb: IdleRequestCallback, opts?: IdleRequestOptions) => {
+      pending = cb;
+      timeout = opts?.timeout;
+      return 1;
+    });
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
+    // At 0.05 ms per element the 8 ms budget covers about 160 elements, so the 80-element cap of
+    // an idle slice would need four slices here.
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => {
+      now += 0.05;
+      return now;
+    });
+
+    try {
+      const rows = '<p style="background-color: rgb(255, 255, 255);">Row</p>'.repeat(300);
+      document.body.innerHTML = `${rows}<div id="late-panel" style="background-color: rgb(255, 255, 255);">Panel</div>`;
+      const env = createDomEnvironment();
+      const scope = new Scope();
+      const healer = createThemeHealer(env, scope);
+      healer.setPalette(midnight);
+      expect(timeout).toBeLessThanOrEqual(100);
+
+      let slices = 0;
+      while (pending && slices < 50) {
+        const run = pending;
+        pending = undefined;
+        run({ didTimeout: true, timeRemaining: () => 0 });
+        slices++;
+      }
+      expect(document.querySelector('#late-panel')?.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+      expect(slices).toBeLessThanOrEqual(3);
+
+      scope.dispose();
+      env.dispose();
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('never stamps opaque heal backgrounds on transparentShell wrappers while a Studio backdrop is active and strips stale shell heals', () => {
     const darkPalette = findThemePreset('miami-sunset')!.palette;
     document.body.innerHTML = `

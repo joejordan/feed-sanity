@@ -127,6 +127,12 @@ const MAX_NODES_PER_SLICE = 80;
 const MAX_PENDING_QUEUE = 4000;
 const MAX_HEALED_BEFORE_PRUNE = 400;
 const MAX_SLICE_MS = 4;
+// A page that never goes idle (Gmail for its first 20 s) only gets slices the browser forces, and
+// those report no time remaining. They need a real budget, or large panels stay the host's color.
+const FORCED_SLICE_MS = 8;
+// Backstop for browsers that round `performance.now()` so coarsely that the budget cannot be measured.
+const MAX_NODES_PER_FORCED_SLICE = 400;
+const IDLE_TIMEOUT_MS = 100;
 const MUTATION_HEAL_DELAY_MS = 120;
 const DARK_READER_RETRY_MS = 100;
 const DARK_READER_MAX_WAIT_MS = 5000;
@@ -2132,9 +2138,10 @@ export function createThemeHealer(
       return;
     }
     const started = performance.now();
-    const budgetMs = deadline
-      ? Math.min(MAX_SLICE_MS, Math.max(1, deadline.timeRemaining()))
-      : MAX_SLICE_MS;
+    const forced = deadline?.didTimeout === true;
+    const idleMs = deadline?.timeRemaining() ?? MAX_SLICE_MS;
+    const budgetMs = forced ? FORCED_SLICE_MS : Math.min(MAX_SLICE_MS, Math.max(1, idleMs));
+    const maxNodes = forced ? MAX_NODES_PER_FORCED_SLICE : MAX_NODES_PER_SLICE;
     const bgCache = new Map<Element, RgbaColor>();
     const plans: PlannedHeal[] = [];
     let processed = 0;
@@ -2147,7 +2154,7 @@ export function createThemeHealer(
         }
       }
       processed++;
-      if (processed >= MAX_NODES_PER_SLICE || performance.now() - started >= budgetMs) {
+      if (processed >= maxNodes || performance.now() - started >= budgetMs) {
         break;
       }
     }
@@ -2176,7 +2183,9 @@ export function createThemeHealer(
     if (typeof globalThis.requestIdleCallback === 'function') {
       scheduledHandle = {
         kind: 'idle',
-        id: globalThis.requestIdleCallback((deadline) => flushSlice(deadline), { timeout: 400 }),
+        id: globalThis.requestIdleCallback((deadline) => flushSlice(deadline), {
+          timeout: IDLE_TIMEOUT_MS,
+        }),
       };
       return;
     }
