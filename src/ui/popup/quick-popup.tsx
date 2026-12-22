@@ -15,7 +15,7 @@ import type { RecentThemeKey } from '../../core/theming/recent-themes';
 import type { SavedVideoSpeed } from '../../sites/x/features/video-speed-model';
 import type { DragHandleProps } from '../primitives';
 import type { AnalyzedSavedTheme, LiveThemePreviewDepth } from './popup-theme-card';
-import type { SiteQuickConfig, StarterModeId } from './starter-modes';
+import type { QuickControlSpec, SiteQuickConfig, StarterModeId } from './starter-modes';
 import type { UnattachedSupportedTab } from './unsupported-tab-view';
 import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
 import { CUSTOM_FILTERS_KEY, readFilters } from '../../core/filter-types';
@@ -33,6 +33,7 @@ import {
   applyThemeDocument,
   applyThemePreset,
   clearThemeEffects,
+  DEFAULT_THEME_DOCUMENT,
   flipThemeColorScheme,
   hasEngineEffects,
   readThemeDocument,
@@ -72,8 +73,14 @@ import {
   createQuickMuteFilter,
   detectActiveMode,
   diffStarterMode,
+  evaluateBundleControl,
+  formatHiddenOverrideSummary,
   getSiteQuickConfig,
-  isCustomizedSetup,
+  getVisibleControlKeys,
+  hasCustomModeValue,
+  previewControlModeDelta,
+  readOption,
+  stepOptionSpeed,
 } from './starter-modes';
 import { PopupBrandBar, PopupFooter, UnsupportedTabView } from './unsupported-tab-view';
 
@@ -88,6 +95,23 @@ function warmLiveThemes(): void {
 }
 const SPEED_STEP = 0.05;
 const FINE_SPEED_STEP = 0.01;
+const CONFIRM_HIDDEN_THRESHOLD = 2;
+
+const MODE_STEP_LEVEL: Readonly<Record<StarterModeId, 1 | 2 | 3>> = {
+  clean: 1,
+  calm: 2,
+  focus: 3,
+};
+
+function ModeStepBars({ level }: { readonly level: 1 | 2 | 3 }) {
+  return (
+    <span className="qp-mode-bars" aria-hidden="true">
+      <span className="qp-mode-bar" data-on={level >= 1 ? 'true' : undefined} />
+      <span className="qp-mode-bar" data-on={level >= 2 ? 'true' : undefined} />
+      <span className="qp-mode-bar" data-on={level >= 3 ? 'true' : undefined} />
+    </span>
+  );
+}
 
 export interface QuickPopupProps {
   readonly store: Store;
@@ -237,6 +261,480 @@ function QuickMuteForm({ placeholder, onSubmitTerm }: QuickMuteFormProps) {
   );
 }
 
+interface SpeedStepperRowProps {
+  readonly title: string;
+  readonly description: string;
+  readonly valueLabel: string;
+  readonly resetLabel: string;
+  readonly decreaseTitle: string;
+  readonly increaseTitle: string;
+  readonly decreaseDisabled?: boolean;
+  readonly increaseDisabled?: boolean;
+  readonly onDecrease: (fine: boolean) => void;
+  readonly onReset: () => void;
+  readonly onIncrease: (fine: boolean) => void;
+}
+
+function SpeedStepperRow({
+  title,
+  description,
+  valueLabel,
+  resetLabel,
+  decreaseTitle,
+  increaseTitle,
+  decreaseDisabled = false,
+  increaseDisabled = false,
+  onDecrease,
+  onReset,
+  onIncrease,
+}: SpeedStepperRowProps) {
+  return (
+    <SettingRow title={title} description={description}>
+      <div className="qp-stepper" role="group" aria-label="Video playback speed">
+        <button
+          type="button"
+          className="qp-stepper-btn"
+          aria-label="Decrease video speed"
+          title={decreaseTitle}
+          disabled={decreaseDisabled}
+          onClick={(event) => onDecrease(event.shiftKey)}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          className="qp-stepper-val"
+          aria-label={`Reset playback speed to ${resetLabel}`}
+          title={`Click to reset to ${resetLabel}`}
+          onClick={onReset}
+        >
+          {valueLabel}
+        </button>
+        <button
+          type="button"
+          className="qp-stepper-btn"
+          aria-label="Increase video speed"
+          title={increaseTitle}
+          disabled={increaseDisabled}
+          onClick={(event) => onIncrease(event.shiftKey)}
+        >
+          +
+        </button>
+      </div>
+    </SettingRow>
+  );
+}
+
+interface SiteControlsSectionProps {
+  readonly displayName: string;
+  readonly siteConfig: SiteQuickConfig;
+  readonly optionsMap: Readonly<Record<string, OptionValue>>;
+  readonly videoSpeed: SavedVideoSpeed;
+  readonly onPatchOptions: (
+    patch: Readonly<Record<string, OptionValue>>,
+    toastLabel?: string,
+  ) => void;
+  readonly onResetSite: () => void;
+  readonly onStepVideoSpeed: (delta: number) => void;
+  readonly onResetVideoSpeed: () => void;
+}
+
+/** Isolated Mode + Quick Controls section so hovering modes never re-renders the Theme card. */
+function SiteControlsSection({
+  displayName,
+  siteConfig,
+  optionsMap,
+  videoSpeed,
+  onPatchOptions,
+  onResetSite,
+  onStepVideoSpeed,
+  onResetVideoSpeed,
+}: SiteControlsSectionProps) {
+  const toggleIdPrefix = useId();
+  const [hoveredMode, setHoveredMode] = useState<StarterModeId | null>(null);
+  const [pendingMode, setPendingMode] = useState<StarterModeId | null>(null);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
+  const visibleControlKeys = useMemo(
+    () => getVisibleControlKeys(siteConfig.controls),
+    [siteConfig],
+  );
+
+  const modeOptions = useMemo(
+    () =>
+      siteConfig.modes.map((m) => ({
+        value: m.id,
+        label: m.label,
+        icon: <ModeStepBars level={MODE_STEP_LEVEL[m.id]} />,
+      })),
+    [siteConfig],
+  );
+
+  const { activeMode, activeModeSpec, isCustomized } = useMemo(() => {
+    const active = detectActiveMode(siteConfig.modes, optionsMap, siteConfig.modeDefaults);
+    return {
+      activeMode: active,
+      activeModeSpec: siteConfig.modes.find((m) => m.id === active),
+      isCustomized: active === null && hasCustomModeValue(optionsMap, siteConfig.modeDefaults),
+    };
+  }, [siteConfig, optionsMap]);
+
+  const pendingModeSpec =
+    isCustomized && pendingMode ? siteConfig.modes.find((m) => m.id === pendingMode) : undefined;
+
+  const pendingDiff = useMemo(
+    () =>
+      pendingModeSpec
+        ? diffStarterMode(
+            pendingModeSpec,
+            optionsMap,
+            siteConfig.modeDefaults,
+            visibleControlKeys,
+            siteConfig.optionLabels,
+          )
+        : null,
+    [pendingModeSpec, optionsMap, siteConfig, visibleControlKeys],
+  );
+
+  // Clear stale confirmation if external option updates leave Custom or drop below threshold.
+  useEffect(() => {
+    if (
+      pendingMode !== null &&
+      (!isCustomized ||
+        (pendingDiff !== null && pendingDiff.hiddenCustomOverrides < CONFIRM_HIDDEN_THRESHOLD))
+    ) {
+      setPendingMode(null);
+    }
+  }, [pendingMode, isCustomized, pendingDiff]);
+
+  const hoveredModeSpec =
+    !pendingModeSpec && hoveredMode
+      ? siteConfig.modes.find((m) => m.id === hoveredMode)
+      : undefined;
+  const previewModeSpec =
+    pendingModeSpec ??
+    (hoveredModeSpec && hoveredModeSpec.id !== activeMode ? hoveredModeSpec : undefined);
+
+  const projectedOptions = useMemo<Readonly<Record<string, OptionValue>> | null>(
+    () =>
+      previewModeSpec
+        ? { ...optionsMap, ...siteConfig.modeDefaults, ...previewModeSpec.patch }
+        : null,
+    [previewModeSpec, optionsMap, siteConfig.modeDefaults],
+  );
+
+  const applyStarterMode = (modeId: StarterModeId): void => {
+    const mode = siteConfig.modes.find((m) => m.id === modeId);
+    if (mode) {
+      setPendingMode(null);
+      setHoveredMode(null);
+      setConfirmingReset(false);
+      onPatchOptions({ ...siteConfig.modeDefaults, ...mode.patch }, `${mode.label} mode applied`);
+    }
+  };
+
+  const handleModeSelect = (modeId: StarterModeId): void => {
+    const mode = siteConfig.modes.find((m) => m.id === modeId);
+    if (!mode) {
+      return;
+    }
+    if (!isCustomized || pendingModeSpec?.id === modeId) {
+      applyStarterMode(modeId);
+      return;
+    }
+    const diff = diffStarterMode(
+      mode,
+      optionsMap,
+      siteConfig.modeDefaults,
+      visibleControlKeys,
+      siteConfig.optionLabels,
+    );
+    if (diff.hiddenCustomOverrides < CONFIRM_HIDDEN_THRESHOLD) {
+      applyStarterMode(modeId);
+      return;
+    }
+    setHoveredMode(null);
+    setConfirmingReset(false);
+    setPendingMode(modeId);
+  };
+
+  const handleModePreview = (modeId: StarterModeId | null): void => {
+    if (modeId === null) {
+      setHoveredMode(null);
+      return;
+    }
+    if (pendingModeSpec) {
+      return;
+    }
+    setHoveredMode(modeId === activeMode ? null : modeId);
+  };
+
+  let idleModeHint = `Pick a mode for ${displayName}`;
+  if (hoveredModeSpec) {
+    idleModeHint = hoveredModeSpec.summary;
+  } else if (activeModeSpec) {
+    idleModeHint = activeModeSpec.summary;
+  } else if (isCustomized) {
+    idleModeHint = 'Custom setup · Hover a mode to preview changes';
+  }
+  let modeHintContent = <span className="qp-mode-hint-text">{idleModeHint}</span>;
+  if (pendingModeSpec && pendingDiff) {
+    const overrideSummary = formatHiddenOverrideSummary(pendingDiff.hiddenOverrideLabels);
+    const detail = overrideSummary
+      ? `also resets ${overrideSummary}`
+      : `changes ${pendingDiff.totalChanges} ${pendingDiff.totalChanges === 1 ? 'setting' : 'settings'}`;
+    modeHintContent = (
+      <>
+        <span className="qp-mode-hint-text">
+          {pendingModeSpec.label}: {detail}
+        </span>
+        <span className="qp-mode-confirm-actions">
+          <button
+            type="button"
+            className="qp-link-btn accent"
+            onClick={() => applyStarterMode(pendingModeSpec.id)}
+          >
+            Apply
+          </button>
+          <button type="button" className="qp-link-btn" onClick={() => setPendingMode(null)}>
+            Cancel
+          </button>
+        </span>
+      </>
+    );
+  }
+
+  const renderQuickControl = (control: QuickControlSpec) => {
+    const bundleEval =
+      control.kind === 'bundle' ? evaluateBundleControl(control, optionsMap) : undefined;
+    const delta = projectedOptions
+      ? previewControlModeDelta(control, projectedOptions, optionsMap, bundleEval)
+      : null;
+    const deltaNode = delta ? (
+      <span className="qp-row-delta" data-tone={delta.tone}>
+        {delta.label}
+      </span>
+    ) : null;
+
+    if (control.kind === 'toggle') {
+      const checked = readOption(optionsMap, control.key, control.defaultValue);
+      const switchId = `${toggleIdPrefix}-${control.id}`;
+      return (
+        <SettingRow
+          key={control.id}
+          title={control.label}
+          description={control.description}
+          badge={deltaNode}
+          htmlFor={switchId}
+        >
+          <Switch
+            id={switchId}
+            checked={checked}
+            ariaLabel={control.label}
+            onChange={(next) => {
+              setPendingMode(null);
+              setConfirmingReset(false);
+              onPatchOptions({ [control.key]: next });
+            }}
+          />
+        </SettingRow>
+      );
+    }
+
+    if (control.kind === 'bundle' && bundleEval) {
+      const switchId = `${toggleIdPrefix}-${control.id}`;
+      const partialNode =
+        bundleEval.state === 'partial' ? (
+          <span className="qp-row-partial">
+            {bundleEval.activeCount}/{bundleEval.totalCount}
+          </span>
+        ) : null;
+      return (
+        <SettingRow
+          key={control.id}
+          title={control.label}
+          description={control.description}
+          badge={deltaNode ?? partialNode}
+          htmlFor={switchId}
+        >
+          <Switch
+            id={switchId}
+            checked={bundleEval.state === 'on'}
+            indeterminate={bundleEval.state === 'partial'}
+            ariaLabel={control.label}
+            onChange={(next) => {
+              setPendingMode(null);
+              setConfirmingReset(false);
+              onPatchOptions(next ? control.onPatch : control.offPatch);
+            }}
+          />
+        </SettingRow>
+      );
+    }
+
+    if (control.kind !== 'choice') {
+      return null;
+    }
+
+    const currentValue = readOption(optionsMap, control.key, control.defaultValue);
+    const matchedChoice = control.choices.find((choice) => choice.value === currentValue)?.value;
+    const otherLabel =
+      matchedChoice === undefined
+        ? (control.otherLabels?.[currentValue] ?? currentValue)
+        : undefined;
+    const otherNode = otherLabel ? <span className="qp-row-partial">{otherLabel}</span> : null;
+    return (
+      <SettingRow
+        key={control.id}
+        title={control.label}
+        description={control.description}
+        badge={deltaNode ?? otherNode}
+      >
+        <SegmentedControl
+          ariaLabel={control.label}
+          compact
+          value={matchedChoice ?? null}
+          options={control.choices}
+          onChange={(next) => {
+            setPendingMode(null);
+            setConfirmingReset(false);
+            onPatchOptions({ [control.key]: next });
+          }}
+        />
+      </SettingRow>
+    );
+  };
+
+  const renderVideoSpeedRow = () => {
+    const speedCfg = siteConfig.videoSpeed;
+    if (!speedCfg) {
+      return null;
+    }
+    if (speedCfg.kind === 'x-saved') {
+      if (optionsMap.x_video_speed === false) {
+        return null;
+      }
+      return (
+        <SpeedStepperRow
+          title="Video speed"
+          description="Custom playback rate across X videos"
+          valueLabel={`${formatSpeedNumber(videoSpeed.rate)}×`}
+          resetLabel="1×"
+          decreaseTitle="Decrease speed (Shift for 0.01×)"
+          increaseTitle="Increase speed (Shift for 0.01×)"
+          onDecrease={(fine) => onStepVideoSpeed(-(fine ? FINE_SPEED_STEP : SPEED_STEP))}
+          onReset={onResetVideoSpeed}
+          onIncrease={(fine) => onStepVideoSpeed(fine ? FINE_SPEED_STEP : SPEED_STEP)}
+        />
+      );
+    }
+
+    const currentVal = readOption(optionsMap, speedCfg.key, speedCfg.defaultValue);
+    const currentLabel =
+      currentVal === speedCfg.defaultValue
+        ? speedCfg.defaultLabel
+        : (speedCfg.steps.find((s) => s.value === currentVal)?.label ?? currentVal);
+    return (
+      <SpeedStepperRow
+        title="Playback speed"
+        description="Default speed on Watch videos"
+        valueLabel={currentLabel}
+        resetLabel={speedCfg.defaultLabel}
+        decreaseTitle="Decrease playback speed"
+        increaseTitle="Increase playback speed"
+        decreaseDisabled={currentVal === speedCfg.steps[0]?.value}
+        increaseDisabled={currentVal === speedCfg.steps.at(-1)?.value}
+        onDecrease={() =>
+          onPatchOptions({ [speedCfg.key]: stepOptionSpeed(speedCfg, currentVal, -1) })
+        }
+        onReset={() => {
+          if (currentVal !== speedCfg.defaultValue) {
+            onPatchOptions(
+              { [speedCfg.key]: speedCfg.defaultValue },
+              `Playback speed reset to ${speedCfg.defaultLabel}`,
+            );
+          }
+        }}
+        onIncrease={() =>
+          onPatchOptions({ [speedCfg.key]: stepOptionSpeed(speedCfg, currentVal, 1) })
+        }
+      />
+    );
+  };
+
+  return (
+    <>
+      <div className="qp-mode-wrap" data-custom={isCustomized ? 'true' : undefined}>
+        <div className="fs-kicker-row">
+          <h4 className="fs-kicker">Mode</h4>
+          {isCustomized && <Badge tone="accent">Custom</Badge>}
+        </div>
+        <SegmentedControl
+          ariaLabel={`${displayName} mode`}
+          fullWidth
+          value={activeMode}
+          armedValue={pendingModeSpec?.id ?? null}
+          options={modeOptions}
+          onChange={handleModeSelect}
+          onPreview={handleModePreview}
+        />
+        <div className="qp-mode-hint" role={pendingModeSpec ? 'status' : undefined}>
+          {modeHintContent}
+        </div>
+      </div>
+
+      <SettingCard
+        title="Quick Controls"
+        action={
+          <button
+            type="button"
+            className="qp-link-btn"
+            aria-label={`Reset ${displayName} to defaults`}
+            title={`Reset all ${displayName} options, filters & theme to defaults`}
+            aria-expanded={confirmingReset}
+            onClick={() => {
+              setPendingMode(null);
+              setHoveredMode(null);
+              setConfirmingReset((open) => !open);
+            }}
+          >
+            Reset
+          </button>
+        }
+      >
+        {confirmingReset && (
+          <div className="qp-reset-confirm" role="alert">
+            <span className="qp-reset-confirm-text">
+              Reset all {displayName} options, filters &amp; theme?
+            </span>
+            <span className="qp-mode-confirm-actions">
+              <button
+                type="button"
+                className="qp-link-btn danger"
+                onClick={() => {
+                  setConfirmingReset(false);
+                  onResetSite();
+                }}
+              >
+                Reset all
+              </button>
+              <button
+                type="button"
+                className="qp-link-btn"
+                onClick={() => setConfirmingReset(false)}
+              >
+                Cancel
+              </button>
+            </span>
+          </div>
+        )}
+        {siteConfig.controls.map(renderQuickControl)}
+        {renderVideoSpeedRow()}
+      </SettingCard>
+    </>
+  );
+}
+
 interface ActiveTabViewProps {
   readonly store: Store;
   readonly activeTab: PopupTabState;
@@ -283,13 +781,10 @@ function ActiveTabView({
   onOpenSiteUrl,
   headerDragProps,
 }: ActiveTabViewProps) {
-  const toggleIdPrefix = useId();
   const [optionsMap, setOptionsMap] = useState<Record<string, OptionValue>>({});
   const [theme, setTheme] = useState<ThemeDocumentV1>(() => readThemeDocument(undefined));
   const [themeLoaded, setThemeLoaded] = useState(false);
   const [videoSpeed, setVideoSpeed] = useState<SavedVideoSpeed>(() => ({ ...DEFAULT_VIDEO_SPEED }));
-  const [presetsOpen, setPresetsOpen] = useState(true);
-  const [pendingMode, setPendingMode] = useState<StarterModeId | null>(null);
 
   const mountedRef = useRef(true);
   const onThemeChangeRef = useRef(onThemeChange);
@@ -305,9 +800,14 @@ function ActiveTabView({
   const optionsKey = `${activeTab.storagePrefix}/options`;
   const themeKey = `${activeTab.storagePrefix}/${THEME_DATA_KEY}`;
   const filtersKey = `${activeTab.storagePrefix}/${CUSTOM_FILTERS_KEY}`;
-  const speedKey = siteConfig.supportsVideoSpeed
-    ? `${activeTab.storagePrefix}/${X_VIDEO_SPEED_KEY}`
+  const locatorsKey = `${activeTab.storagePrefix}/${siteConfig.locatorKey}`;
+  const readHistoryKey = siteConfig.readHistoryKey
+    ? `${activeTab.storagePrefix}/${siteConfig.readHistoryKey}`
     : null;
+  const speedKey =
+    siteConfig.videoSpeed?.kind === 'x-saved'
+      ? `${activeTab.storagePrefix}/${X_VIDEO_SPEED_KEY}`
+      : null;
 
   const syncTheme = useCallback((next: ThemeDocumentV1, committed = false): void => {
     if (!mountedRef.current) {
@@ -326,25 +826,33 @@ function ActiveTabView({
     };
   }, []);
 
-  /** Serializes writes per popup while suppressing self-echoes on `key` and isolating per-key hydration. */
-  const enqueueWrite = (key: string, task: () => Promise<void>): void => {
-    dirtyKeysRef.current.add(key);
+  /** Serializes writes per popup while suppressing self-echoes on `keys` and isolating per-key hydration. */
+  const enqueueWriteMany = (keys: readonly string[], task: () => Promise<void>): void => {
     const saves = pendingSavesRef.current;
-    saves.set(key, (saves.get(key) ?? 0) + 1);
+    for (const key of keys) {
+      dirtyKeysRef.current.add(key);
+      saves.set(key, (saves.get(key) ?? 0) + 1);
+    }
     writeQueueRef.current = writeQueueRef.current
       .then(async () => {
         try {
           await task();
         } finally {
-          const remaining = (saves.get(key) ?? 1) - 1;
-          if (remaining <= 0) {
-            saves.delete(key);
-          } else {
-            saves.set(key, remaining);
+          for (const key of keys) {
+            const remaining = (saves.get(key) ?? 1) - 1;
+            if (remaining <= 0) {
+              saves.delete(key);
+            } else {
+              saves.set(key, remaining);
+            }
           }
         }
       })
       .catch((error: unknown) => log.error('could not save quick popup change', error));
+  };
+
+  const enqueueWrite = (key: string, task: () => Promise<void>): void => {
+    enqueueWriteMany([key], task);
   };
 
   useEffect(() => {
@@ -352,7 +860,6 @@ function ActiveTabView({
     const dirtyKeys = new Set<string>();
     dirtyKeysRef.current = dirtyKeys;
     const keys = speedKey ? [optionsKey, themeKey, speedKey] : [optionsKey, themeKey];
-    setPendingMode(null);
 
     void readStoreMany(store, keys)
       .then((loaded) => {
@@ -362,9 +869,6 @@ function ActiveTabView({
         if (!dirtyKeys.has(optionsKey)) {
           const loadedOptions = readOptionMap(loaded[optionsKey]);
           setOptionsMap(loadedOptions);
-          setPresetsOpen(
-            !isCustomizedSetup(siteConfig.modes, loadedOptions, siteConfig.modeDefaults),
-          );
         }
         if (!dirtyKeys.has(themeKey)) {
           syncTheme(readThemeDocument(loaded[themeKey]));
@@ -401,35 +905,12 @@ function ActiveTabView({
         unsub();
       }
     };
-  }, [optionsKey, themeKey, speedKey, siteConfig, store, syncTheme]);
-
-  const visibleToggleKeys = useMemo(
-    () => new Set(siteConfig.toggles.map((t) => t.key)),
-    [siteConfig],
-  );
-
-  const modeOptions = useMemo(
-    () => siteConfig.modes.map((m) => ({ value: m.id, label: m.label })),
-    [siteConfig],
-  );
+  }, [optionsKey, themeKey, speedKey, store, syncTheme]);
 
   const activeThemeFingerprint = useMemo(
     () => (savedThemes.length > 0 ? analyzeThemeDocument(theme).fingerprint : ''),
     [savedThemes.length, theme],
   );
-
-  const activeMode = detectActiveMode(siteConfig.modes, optionsMap, siteConfig.modeDefaults);
-  const activeModeSpec = siteConfig.modes.find((m) => m.id === activeMode);
-  const isCustomized =
-    activeMode === null &&
-    Object.keys(siteConfig.modeDefaults).some(
-      (key) => optionsMap[key] !== undefined && optionsMap[key] !== siteConfig.modeDefaults[key],
-    );
-  const pendingModeSpec =
-    isCustomized && pendingMode ? siteConfig.modes.find((m) => m.id === pendingMode) : undefined;
-  const pendingDiff = pendingModeSpec
-    ? diffStarterMode(pendingModeSpec, optionsMap, siteConfig.modeDefaults, visibleToggleKeys)
-    : null;
 
   const patchOptions = (
     patch: Readonly<Record<string, OptionValue>>,
@@ -473,22 +954,6 @@ function ActiveTabView({
         });
       });
     }
-  };
-
-  const applyStarterMode = (modeId: StarterModeId): void => {
-    const mode = siteConfig.modes.find((m) => m.id === modeId);
-    if (mode) {
-      setPendingMode(null);
-      patchOptions({ ...siteConfig.modeDefaults, ...mode.patch }, `${mode.label} mode applied`);
-    }
-  };
-
-  const handleModeSelect = (modeId: StarterModeId): void => {
-    if (!isCustomized || pendingMode === modeId) {
-      applyStarterMode(modeId);
-      return;
-    }
-    setPendingMode(modeId);
   };
 
   const updateThemeDocument = (
@@ -672,6 +1137,61 @@ function ActiveTabView({
     });
   };
 
+  const resetSiteToDefaults = (): void => {
+    themeChangeCountRef.current += 1;
+    const hadPreview = hoverPreview.markCommitted();
+    const defaultTheme: ThemeDocumentV1 = { ...DEFAULT_THEME_DOCUMENT };
+    const defaultSpeed: SavedVideoSpeed = { ...DEFAULT_VIDEO_SPEED };
+    const resetEntries: Array<readonly [key: string, value: unknown]> = [
+      [optionsKey, {}],
+      [filtersKey, []],
+      [themeKey, defaultTheme],
+      [locatorsKey, {}],
+      ...(readHistoryKey ? [[readHistoryKey, {}] as const] : []),
+      ...(speedKey ? [[speedKey, defaultSpeed] as const] : []),
+    ];
+    const allKeys = resetEntries.map(([key]) => key);
+    let previousSnapshot: Record<string, unknown> = {};
+    let snapshotLoaded = false;
+
+    setOptionsMap({});
+    syncTheme(defaultTheme, true);
+    if (speedKey) {
+      setVideoSpeed(defaultSpeed);
+    }
+
+    enqueueWriteMany(allKeys, async () => {
+      previousSnapshot = await readStoreMany(store, allKeys);
+      snapshotLoaded = true;
+      await Promise.all(resetEntries.map(([key, value]) => store.set(key, value)));
+      if (hadPreview && !hoverPreview.isActive()) {
+        onPreviewThemeRef.current?.(null);
+      }
+    });
+
+    notify(`Reset all ${activeTab.displayName} settings to defaults`, () => {
+      themeChangeCountRef.current += 1;
+      hoverPreview.markCommitted();
+      enqueueWriteMany(allKeys, async () => {
+        if (!snapshotLoaded) {
+          return;
+        }
+        await Promise.all(
+          resetEntries.map(([key, fallback]) =>
+            store.set(key, previousSnapshot[key] === undefined ? fallback : previousSnapshot[key]),
+          ),
+        );
+        if (mountedRef.current) {
+          setOptionsMap(readOptionMap(previousSnapshot[optionsKey]));
+          syncTheme(readThemeDocument(previousSnapshot[themeKey]), true);
+          if (speedKey) {
+            setVideoSpeed(readSavedVideoSpeed(previousSnapshot[speedKey]));
+          }
+        }
+      });
+    });
+  };
+
   const handleQuickMute = (term: string): void => {
     const created = createQuickMuteFilter(term, activeTab.siteId);
     if (!created) {
@@ -691,54 +1211,6 @@ function ActiveTabView({
       });
     });
   };
-
-  let idleModeHint = `Pick a starter mode for ${activeTab.displayName}`;
-  if (activeModeSpec) {
-    idleModeHint = activeModeSpec.summary;
-  } else if (isCustomized) {
-    idleModeHint = 'Custom settings · Pick a preset to apply';
-  }
-  let modeHintContent = <span className="qp-mode-hint-text">{idleModeHint}</span>;
-  if (pendingModeSpec && pendingDiff) {
-    const noun = pendingDiff.totalChanges === 1 ? 'setting' : 'settings';
-    const hiddenNote =
-      pendingDiff.hiddenChanges > 0 ? ` (${pendingDiff.hiddenChanges} hidden)` : '';
-    modeHintContent = (
-      <>
-        <span className="qp-mode-hint-text">
-          {pendingModeSpec.label}: changes {pendingDiff.totalChanges} {noun}
-          {hiddenNote}
-        </span>
-        <span className="qp-mode-confirm-actions">
-          <button
-            type="button"
-            className="qp-link-btn accent"
-            onClick={() => applyStarterMode(pendingModeSpec.id)}
-          >
-            Apply
-          </button>
-          <button type="button" className="qp-link-btn" onClick={() => setPendingMode(null)}>
-            Cancel
-          </button>
-        </span>
-      </>
-    );
-  }
-
-  const presetsToggleButton =
-    isCustomized || !presetsOpen ? (
-      <button
-        type="button"
-        className="qp-presets-btn"
-        aria-expanded={presetsOpen}
-        onClick={() => {
-          setPresetsOpen((open) => !open);
-          setPendingMode(null);
-        }}
-      >
-        {presetsOpen ? 'Presets ▴' : 'Custom · Presets ▾'}
-      </button>
-    ) : undefined;
 
   let statusText = 'Paused here';
   if (siteEnabled) {
@@ -813,83 +1285,16 @@ function ActiveTabView({
           </div>
         )}
 
-        {presetsOpen && (
-          <div className="qp-mode-wrap" data-custom={isCustomized ? 'true' : undefined}>
-            <div className="fs-kicker-row">
-              <h4 className="fs-kicker">Mode</h4>
-              {isCustomized && <Badge tone="accent">Custom</Badge>}
-            </div>
-            <SegmentedControl
-              ariaLabel={`${activeTab.displayName} starter mode`}
-              fullWidth
-              value={activeMode}
-              armedValue={pendingModeSpec?.id ?? null}
-              options={modeOptions}
-              onChange={handleModeSelect}
-            />
-            <div className="qp-mode-hint" role={pendingModeSpec ? 'status' : undefined}>
-              {modeHintContent}
-            </div>
-          </div>
-        )}
-
-        <SettingCard title="Quick Controls" action={presetsToggleButton}>
-          {siteConfig.toggles.map((toggle) => {
-            const checked =
-              typeof optionsMap[toggle.key] === 'boolean'
-                ? (optionsMap[toggle.key] as boolean)
-                : toggle.defaultValue;
-            const switchId = `${toggleIdPrefix}-${toggle.key}`;
-            return (
-              <SettingRow key={toggle.key} title={toggle.label} htmlFor={switchId}>
-                <Switch
-                  id={switchId}
-                  checked={checked}
-                  ariaLabel={toggle.label}
-                  onChange={(next) => {
-                    setPendingMode(null);
-                    patchOptions({ [toggle.key]: next });
-                  }}
-                />
-              </SettingRow>
-            );
-          })}
-          {siteConfig.supportsVideoSpeed && optionsMap.x_video_speed !== false && (
-            <SettingRow title="Video speed">
-              <div className="qp-stepper" role="group" aria-label="Video playback speed">
-                <button
-                  type="button"
-                  className="qp-stepper-btn"
-                  aria-label="Decrease video speed"
-                  title="Decrease speed (Shift for 0.01×)"
-                  onClick={(event) =>
-                    stepVideoSpeed(-(event.shiftKey ? FINE_SPEED_STEP : SPEED_STEP))
-                  }
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  className="qp-stepper-val"
-                  aria-label="Reset playback speed to 1×"
-                  title="Click to reset to 1×"
-                  onClick={resetVideoSpeed}
-                >
-                  {formatSpeedNumber(videoSpeed.rate)}×
-                </button>
-                <button
-                  type="button"
-                  className="qp-stepper-btn"
-                  aria-label="Increase video speed"
-                  title="Increase speed (Shift for 0.01×)"
-                  onClick={(event) => stepVideoSpeed(event.shiftKey ? FINE_SPEED_STEP : SPEED_STEP)}
-                >
-                  +
-                </button>
-              </div>
-            </SettingRow>
-          )}
-        </SettingCard>
+        <SiteControlsSection
+          displayName={activeTab.displayName}
+          siteConfig={siteConfig}
+          optionsMap={optionsMap}
+          videoSpeed={videoSpeed}
+          onPatchOptions={patchOptions}
+          onResetSite={resetSiteToDefaults}
+          onStepVideoSpeed={stepVideoSpeed}
+          onResetVideoSpeed={resetVideoSpeed}
+        />
 
         <PopupThemeCard
           theme={theme}
@@ -934,7 +1339,7 @@ function ActiveTabView({
       {toastEl}
 
       <PopupFooter
-        settingsLabel={`All ${activeTab.displayName} settings →`}
+        settingsLabel={`All ${activeTab.displayName} settings`}
         settingsSection={siteConfig.filterSection}
         onOpenSettings={onOpenSettings}
       />
@@ -1006,7 +1411,13 @@ export function QuickPopup({
       stopWatch();
     };
   }, [store]);
-  const { toast, notify } = useToast(TOAST_MS);
+  const { toast, notify, dismiss } = useToast(TOAST_MS);
+  const activeStoragePrefix = activeTab?.storagePrefix ?? null;
+
+  useEffect(() => {
+    void activeStoragePrefix;
+    dismiss();
+  }, [activeStoragePrefix, dismiss]);
 
   const siteSettingsRef = useOwnedClient(
     store,

@@ -37,6 +37,12 @@ export const YT_SHORTS_ALL = anyOf('yt-shorts-all', [
   { selector: 'ytd-reel-shelf-renderer', seen: SEEN },
   { selector: 'ytd-mini-guide-entry-renderer:has(a[href^="/shorts"])', seen: SEEN },
   { selector: 'ytd-guide-entry-renderer:has(a[href^="/shorts"])', seen: SEEN },
+  // Since late 2026 the guide's Shorts link has no `href`. The check keeps channels named "Shorts".
+  { selector: 'ytd-guide-entry-renderer:has(a[title="Shorts"]:not([href]))', seen: '2026-12-22' },
+  {
+    selector: 'ytd-mini-guide-entry-renderer:has(a[title="Shorts"]:not([href]))',
+    seen: '2026-12-22',
+  },
   { selector: 'yt-tab-shape[tab-title="Shorts"]', seen: SEEN },
 ]);
 
@@ -66,10 +72,11 @@ export const YT_AD_SLOTS = anyOf('yt-ad-slots', [
   },
 ]);
 
-/** Watch page AI Ask buttons (action row + in-player quick actions) and `PAyouchat` panel. */
+/** AI Ask buttons (search box, Watch action row, in-player quick actions) and `PAyouchat` panel. */
 export const YT_AI_ASK_CANDIDATE = anyOf('yt-ai-ask', [
   { selector: 'ytd-watch-metadata #flexible-item-buttons yt-button-view-model', seen: SEEN },
   { selector: '#movie_player yt-player-quick-action-buttons button-view-model', seen: SEEN },
+  { selector: 'yt-searchbox button-view-model:has(> button[aria-label])', seen: '2026-12-22' },
   {
     selector: 'ytd-engagement-panel-section-list-renderer[target-id="PAyouchat"]',
     seen: SEEN,

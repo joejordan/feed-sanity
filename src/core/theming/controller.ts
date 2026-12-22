@@ -41,6 +41,7 @@ import {
 } from './compile';
 import { createCssomWatcher, isConnectedRoot } from './cssom-watcher';
 import {
+  DARKREADER_STYLE_SELECTOR,
   ensureDarkReaderLockMeta,
   ensureLayerOrderStyle,
   LAYER_ORDER_STYLE_ID,
@@ -352,7 +353,7 @@ export function createThemeController(
       disableEl(root.querySelector(`#${HEALER_STYLE_ID}`));
       disableEl(root.querySelector(`#${THEME_TRANSITION_STYLE_ID}`));
       if (includeDarkReader) {
-        for (const drStyle of root.querySelectorAll('style.darkreader')) {
+        for (const drStyle of root.querySelectorAll(DARKREADER_STYLE_SELECTOR)) {
           disableEl(drStyle);
         }
       }

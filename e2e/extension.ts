@@ -11,6 +11,7 @@ import { siteStoragePrefix } from '../src/core/site-storage';
 import { THEME_DATA_KEY } from '../src/core/theming/types';
 import { READ_HISTORY_KEY as READ_HISTORY } from '../src/facebook/read-history';
 import { OPEN_OPTIONS } from '../src/platform/messages';
+import { ONBOARDING_PAGE_PATH } from '../src/platform/settings-window';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const EXTENSION = path.join(ROOT, '.output', 'chrome-mv3');
@@ -108,6 +109,29 @@ interface TestFixtures {
   badgeText: () => Promise<string>;
 }
 
+/**
+ * Fresh install opens `/onboarding.html` automatically (covered by `e2e/onboarding.spec.ts`).
+ * Wait briefly for it to appear and close it so test workers keep a single browser tab.
+ */
+export async function closeInitialOnboardingTabs(worker: Worker): Promise<void> {
+  await worker.evaluate(async (onboardingPath) => {
+    const pattern = `${chrome.runtime.getURL(onboardingPath as '/onboarding.html')}*`;
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      const tabs = await chrome.tabs.query({ url: pattern });
+      if (tabs.length > 0) {
+        for (const tab of tabs) {
+          if (tab.id !== undefined) {
+            await chrome.tabs.remove(tab.id).catch(() => undefined);
+          }
+        }
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }, ONBOARDING_PAGE_PATH);
+}
+
 export const test = base.extend<TestFixtures, { extensionBrowser: Browser }>({
   // Starting Chromium with the extension takes several seconds, so each
   // Playwright worker starts it once. Each test starts with empty extension
@@ -140,6 +164,7 @@ export const test = base.extend<TestFixtures, { extensionBrowser: Browser }>({
         { name: 'c_user', value: USER_ID, domain: '.facebook.com', path: '/', secure: true },
       ]);
       const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+      await closeInitialOnboardingTabs(worker);
       await use({ context, worker, blocked });
       await context.close();
     },

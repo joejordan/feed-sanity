@@ -8,6 +8,11 @@ import {
   NAME,
   OPTIONS_TITLE,
 } from './project';
+import {
+  WEBSITE_DETECTOR_SCRIPT,
+  WEBSITE_DEV_MATCHES,
+  websiteMatches,
+} from './src/platform/website-presence';
 import { splitSiteHostPermissions, withoutOptionalSiteScripts } from './src/sites/manifest';
 
 const MANIFEST_ICONS = {
@@ -36,13 +41,15 @@ export default defineConfig({
       ),
     },
   }),
-  manifest: ({ browser, manifestVersion }) => {
+  manifest: ({ browser, manifestVersion, mode }) => {
     const firefox = browser === 'firefox';
     const safari = browser === 'safari';
+    const isDev = mode === 'development';
     // Optional sites' hosts (the experimental ones) are requested at runtime, when the
     // user turns the site on, so they stay out of the install warning, and adding one
     // in an update does not make Chrome disable the extension until users accept it.
     const hosts = splitSiteHostPermissions(browser);
+    const requiredHosts = [...hosts.required, ...websiteMatches(isDev)];
     const toolbarAction = {
       default_title: OPTIONS_TITLE,
       default_icon: firefox ? FIREFOX_TOOLBAR_ICON : ACTIVE_ICON_PATHS,
@@ -53,9 +60,9 @@ export default defineConfig({
       description: DESCRIPTION,
       permissions:
         manifestVersion === 2
-          ? ['storage', 'scripting', ...hosts.required]
+          ? ['storage', 'scripting', ...requiredHosts]
           : ['storage', 'scripting'],
-      ...(manifestVersion === 3 && { host_permissions: hosts.required }),
+      ...(manifestVersion === 3 && { host_permissions: requiredHosts }),
       ...(hosts.optional.length > 0 &&
         (manifestVersion === 2
           ? { optional_permissions: hosts.optional }
@@ -119,6 +126,21 @@ export default defineConfig({
             (host: string) => !optionalHosts.has(host),
           );
         }
+      }
+      // Firefox refuses to install an extension whose `exclude_matches` is an empty
+      // list, which a site with nothing to exclude (Hacker News) would otherwise emit.
+      manifest.content_scripts = manifest.content_scripts?.map(({ exclude_matches, ...script }) =>
+        exclude_matches?.length ? { ...script, exclude_matches } : script,
+      );
+      if (wxt.config.mode === 'development' && manifest.content_scripts) {
+        manifest.content_scripts = manifest.content_scripts.map((script) =>
+          script.js?.includes(WEBSITE_DETECTOR_SCRIPT)
+            ? {
+                ...script,
+                matches: [...new Set([...(script.matches ?? []), ...WEBSITE_DEV_MATCHES])],
+              }
+            : script,
+        );
       }
       if (wxt.config.browser !== 'safari' || !manifest.content_scripts) {
         return;

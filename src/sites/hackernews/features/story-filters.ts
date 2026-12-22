@@ -11,7 +11,7 @@ import type { QuickToggleSpec } from '../../../features/shared/quick-toggles';
 import type { HackerNewsStory } from '../stories';
 import { addStyle } from '../../../core/dom';
 import { testAgeCondition } from '../../../core/filter-engine';
-import { watchOptionChange } from '../../../core/options';
+import { watchOptionChange, watchOptionScope } from '../../../core/options';
 import { HIDDEN_ATTR } from '../../../core/surface';
 import { parseKeywords } from '../../../features/shared/apply-filter-outcome';
 import { createItemFilterController } from '../../../features/shared/item-filters';
@@ -97,7 +97,7 @@ export default defineHackerNewsFeature({
     scope.add(addStyle(THREE_ROW_HIDE_STYLE_ID, THREE_ROW_HIDE_CSS, page.doc));
 
     const isStoryList = hackernewsPageType(location, page.doc) !== 'item';
-    let showDock = options.get('hn_show_filter_dock') === true;
+    let hasStories = false;
     let rawKeywords = String(options.get('hn_keywords') ?? '');
     let keywords = parseKeywords(rawKeywords);
 
@@ -157,22 +157,30 @@ export default defineHackerNewsFeature({
         nounPlural: 'stories',
         scopeTitle: 'Story',
       },
-      shouldMount: () =>
-        showDock && isStoryList && (controller.isPaused() || controller.ledger.totalCount > 0),
-      canSchedule: () => showDock && isStoryList,
+      shouldMount: () => hasStories,
       getExtraState: () => ({
         extraToggles: toggles.dockItems(),
       }),
     });
 
-    watchOptionChange(options, scope, 'hn_show_filter_dock', (val) => {
-      const next = val === true;
-      if (next === showDock) {
-        return;
-      }
-      showDock = next;
-      dockHost.flush();
-    });
+    // Story lists are short, finite pages where often nothing matches, so the dock mounts with
+    // the first story rather than the first hidden one. Otherwise its toggles are unreachable.
+    if (isStoryList) {
+      watchOptionScope(options, scope, 'hn_show_filter_dock', (dockScope) => {
+        dockScope.add(
+          page.stories.onAdd(() => {
+            if (!hasStories) {
+              hasStories = true;
+              dockHost.scheduleFlush();
+            }
+          }),
+        );
+        dockScope.add(() => {
+          hasStories = false;
+          dockHost.flush();
+        });
+      });
+    }
 
     watchOptionChange(options, scope, 'hn_keywords', (val) => {
       const nextRaw = String(val ?? '');

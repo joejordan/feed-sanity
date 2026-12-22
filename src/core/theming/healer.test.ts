@@ -676,6 +676,44 @@ describe('core/theming/healer', () => {
     env.dispose();
   });
 
+  it('waits for Dark Reader to withdraw its start-up paint before judging colors', () => {
+    vi.useFakeTimers();
+    try {
+      const paint = document.createElement('style');
+      paint.className = 'darkreader darkreader--fallback';
+      paint.textContent =
+        'body a { background-color: rgb(24, 26, 27) !important; color: rgb(232, 230, 227) !important; }';
+      document.head.append(paint);
+      const link = document.createElement('a');
+      link.href = '#';
+      link.textContent = '3 comments';
+      link.getBoundingClientRect = () => new DOMRect(0, 0, 70, 12);
+      document.body.append(link);
+
+      const scope = new Scope();
+      const healer = createThemeHealer(createDomEnvironment(), scope);
+      healer.setPalette(midnight, 'light');
+      vi.advanceTimersByTime(1000);
+      expect(link.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+
+      paint.remove();
+      vi.advanceTimersByTime(1000);
+      expect(healer.stats().pendingQueue).toBe(0);
+      expect(link.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+
+      // A Dark Reader that never withdraws must not switch healing off for good.
+      document.head.append(paint);
+      healer.setPalette(null);
+      healer.setPalette(midnight, 'light');
+      vi.advanceTimersByTime(10_000);
+      expect(healer.stats().pendingQueue).toBe(0);
+      expect(link.getAttribute(HEAL_BG_ATTR)).toBe('inverted');
+      scope.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('remaps cross-polarity inverted CTA pills to inverted palette role and heals same-polarity raw inline neutral surfaces', () => {
     document.body.style.backgroundColor = warmPaper.background;
     document.body.innerHTML = `

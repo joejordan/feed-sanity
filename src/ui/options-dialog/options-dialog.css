@@ -506,12 +506,20 @@ dialog.dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   font-size: 11px;
   color: var(--fs-text-secondary);
   white-space: nowrap;
 }
 
+.site-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .site-dot {
+  flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 999px;
@@ -561,9 +569,18 @@ dialog.dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+}
+
+.search-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kbd {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 650;
   padding: 1.5px 5.5px;
@@ -572,6 +589,7 @@ dialog.dialog:not([open]) {
   background: var(--fs-sidebar-bg);
   color: var(--fs-text-secondary);
   box-shadow: inset 0 -1px 0 var(--fs-divider);
+  white-space: nowrap;
 }
 
 .sections {
@@ -847,6 +865,7 @@ dialog.dialog:not([open]) {
 
 .pane-paused-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -936,7 +955,6 @@ dialog.dialog:not([open]) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 100%;
   padding: 5px 8px 5px 12px;
   border-radius: 999px;
 }
@@ -1051,6 +1069,7 @@ dialog.dialog:not([open]) {
 
 .button {
   appearance: none;
+  max-width: 100%;
   padding: 6px 12px;
   border: 1px solid var(--fs-divider);
   border-radius: var(--fs-radius);
@@ -1111,12 +1130,14 @@ dialog.dialog:not([open]) {
 }
 
 .dirty-bar-text {
+  min-width: 0;
   font-weight: 500;
 }
 
 .dirty-bar-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
 }
 

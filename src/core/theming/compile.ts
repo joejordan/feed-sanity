@@ -19,6 +19,7 @@ import {
   accentHoverColor,
   hexToRgbTriplet,
   hexWithAlpha,
+  mixHex,
   normalizeHex,
   parseCssColor,
   sameRgbaApprox,
@@ -246,14 +247,36 @@ function compileBaseChromeCss(
   target: 'host' | 'shadow',
 ): string {
   const selectionRule = `::selection {\n  background-color: ${hexWithAlpha(palette.accent, 0.28)} !important;\n}`;
+  const isDark = palette.colorScheme === 'dark';
+  const popupRowHoverBg = hexWithAlpha(palette.text, isDark ? 0.13 : 0.08);
+  const activeOptionBg = hexWithAlpha(
+    mixHex(palette.accent, palette.text, 0.3),
+    isDark ? 0.2 : 0.15,
+  );
+  const ownExcl = `:not([${OWN_ATTR}], [${OWN_ATTR}] *)`;
+  const popupItemRoles =
+    '[role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
   const popups = resolvePopups(mapping.surfaces);
   const cutoutSurfaceSelectors =
     target === 'shadow' ? popups : [...popups, ...(mapping.surfaces?.softSurfaces ?? [])];
   const cutoutSurfaceRule = `${cutoutSurfaceSelectors.join(',\n')} {\n  --fs-cutout-bg: ${palette.surface};\n}`;
+  // Scope `--fs-surface-bg: surfaceAlt` to non-item direct children of popups so the popup
+  // container itself stays `palette.surface` (even without `extraCss`/`fs-reveal` pins) while
+  // nested cards/dividers step up and direct ARIA items take `ariaOptionRules` cleanly.
+  const popupSurfaceRule = `${popups
+    .flatMap(splitSelectorList)
+    .map((sel) => `${sel} > :not(${popupItemRoles})`)
+    .join(',\n')} {\n  --fs-surface-bg: ${palette.surfaceAlt};\n}`;
+  const ariaOptionRules = [
+    `:is([role="listbox"], [role="menu"])${ownExcl} :is(${popupItemRoles}) {\n  --fs-surface-bg: ${popupRowHoverBg};\n}`,
+    `[role="listbox"]${ownExcl} [role="option"][aria-selected="true"] {\n  --fs-surface-bg: transparent;\n  background-color: ${activeOptionBg} !important;\n  box-shadow: inset 3px 0 0 ${palette.accent} !important;\n}`,
+  ];
   if (target === 'shadow') {
     return [
       `:host {\n  color: ${palette.text};\n  scrollbar-color: ${palette.border} ${palette.background};\n}`,
       cutoutSurfaceRule,
+      popupSurfaceRule,
+      ...ariaOptionRules,
       `:where(${TEXT_INPUT_SELECTOR}, textarea, select, [contenteditable="true"]) {\n  background-color: ${palette.surfaceAlt} !important;\n  border-color: ${palette.border} !important;\n  color: ${palette.text} !important;\n}`,
       `:where([role="separator"], hr) {\n  border-color: ${palette.border} !important;\n  background-color: ${palette.border} !important;\n}`,
       selectionRule,
@@ -261,9 +284,11 @@ function compileBaseChromeCss(
   }
 
   const parts: string[] = [
-    `:root {\n  --fs-cutout-bg: ${palette.background};\n}`,
+    `:root {\n  --fs-cutout-bg: ${palette.background};\n  --fs-surface-bg: ${palette.surface};\n}`,
     `html, body {\n  background-color: ${palette.background} !important;\n  color: ${palette.text} !important;\n  scrollbar-color: ${palette.border} ${palette.background} !important;\n}`,
     cutoutSurfaceRule,
+    popupSurfaceRule,
+    ...ariaOptionRules,
     selectionRule,
     `${LOADER_SCOPE} {\n  color: ${palette.accent} !important;\n}`,
     `${LOADER_SCOPE} circle:first-of-type:not(:only-of-type):not([stroke="none"]) {\n  stroke: ${hexWithAlpha(palette.textMuted, 0.25)} !important;\n}`,

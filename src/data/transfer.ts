@@ -275,13 +275,7 @@ export async function applyBackup(
 
   const tasks: Promise<unknown>[] = [];
   if (optionEntries.length > 0) {
-    tasks.push(
-      (async () => {
-        for (const [key, value] of optionEntries) {
-          await options.set(key, value);
-        }
-      })(),
-    );
+    tasks.push(options.setMany(parsed.options));
   }
   if (parsed.filters !== undefined) {
     tasks.push(filters.set(parsed.filters));
@@ -381,18 +375,16 @@ export async function resetAllData({
   readHistory,
   videoSpeed,
 }: DataStores): Promise<void> {
+  const defaultPatch: Record<string, OptionValue> = {};
   for (const [key, spec] of options.list()) {
-    await options.set(key, spec.default);
+    defaultPatch[key] = spec.default;
   }
-  await filters.set([]);
-  await locators.set({});
-  if (theme) {
-    await theme.set({ ...DEFAULT_THEME_DOCUMENT });
-  }
-  if (readHistory) {
-    await readHistory.set({});
-  }
-  if (videoSpeed) {
-    await videoSpeed.set({ ...DEFAULT_VIDEO_SPEED });
-  }
+  await Promise.all([
+    options.setMany(defaultPatch),
+    filters.set([]),
+    locators.set({}),
+    ...(theme ? [theme.set({ ...DEFAULT_THEME_DOCUMENT })] : []),
+    ...(readHistory ? [readHistory.set({})] : []),
+    ...(videoSpeed ? [videoSpeed.set({ ...DEFAULT_VIDEO_SPEED })] : []),
+  ]);
 }

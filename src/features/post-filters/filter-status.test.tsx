@@ -80,7 +80,11 @@ describe('post_filters silent loading status card', () => {
   };
 
   it('shows a Facebook-style loading card after 2+ silently hidden feed posts and clears on a newer visible post', async () => {
-    await start({ hidden_keywords: 'promo', post_filters_notes: false });
+    await start({
+      hidden_keywords: 'promo',
+      hide_sponsored_posts: false,
+      post_filters_notes: false,
+    });
 
     const visibleFirst = addFeedSlot(posts, feed, 'Hello world', 1);
     expect(statusHost()).toBeNull();
@@ -157,7 +161,11 @@ describe('post_filters silent loading status card', () => {
 
   it('hides automatically after the idle timeout or on feed reset', async () => {
     vi.useFakeTimers();
-    await start({ hidden_keywords: 'promo', post_filters_notes: false });
+    await start({
+      hidden_keywords: 'promo',
+      hide_sponsored_posts: false,
+      post_filters_notes: false,
+    });
 
     addFeedSlot(posts, feed, 'promo one', 1);
     addFeedSlot(posts, feed, 'promo two', 2);
@@ -175,7 +183,11 @@ describe('post_filters silent loading status card', () => {
   });
 
   it('does not re-trigger on delayed onAdd/onUpdate for older hidden posts, and clears when the frontier post turns visible', async () => {
-    await start({ hidden_keywords: 'promo', post_filters_notes: false });
+    await start({
+      hidden_keywords: 'promo',
+      hide_sponsored_posts: false,
+      post_filters_notes: false,
+    });
 
     const p1 = makePost('<p>promo one</p>');
     p1.element.setAttribute(FEED_POSITION, '1');

@@ -12,6 +12,7 @@ import { pageWorldScript } from './page-world-plugin.ts';
 import { PREACT_ALIAS } from './preact-alias.ts';
 import { DESCRIPTION, NAME } from './project.ts';
 import { GRANTS } from './src/platform/userscript-gm.ts';
+import { WEBSITE_PROD_MATCHES } from './src/platform/website-presence.ts';
 import { ALL_USERSCRIPT_EXCLUDES, ALL_USERSCRIPT_MATCHES } from './src/sites/manifest.ts';
 
 const line = (key: string, value = '') => `// @${key.padEnd(12)} ${value}`.trimEnd();
@@ -34,6 +35,7 @@ const header = [
   line('downloadURL', RELEASE_SCRIPT_URL),
   line('updateURL', RELEASE_SCRIPT_URL),
   ...ALL_USERSCRIPT_MATCHES.map((pattern) => line('match', pattern)),
+  ...WEBSITE_PROD_MATCHES.map((pattern) => line('match', pattern)),
   ...ALL_USERSCRIPT_EXCLUDES.map((pattern) => line('exclude', pattern)),
   line('run-at', 'document-start'),
   // Violentmonkey: run outside the page's own script context, as the
@@ -50,7 +52,10 @@ export default defineConfig({
   // Library builds leave `process.env.NODE_ENV` alone. Nothing bundled reads
   // it now, Preact included, but a userscript has no `process`, so the value
   // is filled in here in case a dependency starts to.
-  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  define: {
+    'process.env.NODE_ENV': JSON.stringify('production'),
+    'import.meta.env.FEED_SANITY_VERSION': JSON.stringify(pkg.version),
+  },
   build: {
     outDir: '.output/userscript',
     // Userscript sites such as Greasy Fork do not accept minified code.

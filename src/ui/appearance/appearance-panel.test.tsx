@@ -6,12 +6,7 @@ import { createDomEnvironment } from '../../core/dom-env';
 import { Options } from '../../core/options';
 import { SavedData } from '../../core/saved';
 import { inMemoryStore } from '../../core/testing';
-import {
-  CLICK_EFFECT_OPTIONS,
-  CLICK_FX_OWN_VALUE,
-  LIVE_THEMES,
-  SURFACE_FINISH_OPTIONS,
-} from '../../core/theme-effects';
+import { CLICK_FX_OWN_VALUE, LIVE_THEMES } from '../../core/theme-effects';
 import { WORKBENCH_TEMPLATES } from '../../core/theme-engine/workbench-templates';
 import {
   applyLiveTheme,
@@ -1682,13 +1677,13 @@ describe('appearancePanel & initSiteTheme', () => {
     await userEvent.selectOptions(scatterStyle, 'dew');
     await vi.waitFor(() => expect(saved.get().effects?.click?.params?.style).toBe('dew'));
 
-    // The click effects and the finishes are each too many for one row, so both split into two.
-    expect(screen.getByRole('group', { name: 'Click effects' }).getAttribute('style')).toContain(
-      `repeat(${Math.ceil(CLICK_EFFECT_OPTIONS.length / 2)}, minmax(0`,
-    );
-    expect(screen.getByRole('group', { name: 'Surface finish' }).getAttribute('style')).toContain(
-      `repeat(${Math.ceil(SURFACE_FINISH_OPTIONS.length / 2)}, minmax(0`,
-    );
+    // The click effects and the finishes are each too many for one row, so both use the responsive auto-fit grid.
+    const clickGroup = screen.getByRole('group', { name: 'Click effects' });
+    const surfaceGroup = screen.getByRole('group', { name: 'Surface finish' });
+    expect(clickGroup.classList.contains('fs-segmented-auto')).toBe(true);
+    expect(clickGroup.getAttribute('style')).toBeNull();
+    expect(surfaceGroup.classList.contains('fs-segmented-auto')).toBe(true);
+    expect(surfaceGroup.getAttribute('style')).toBeNull();
 
     // Resetting the engine's tuners keeps the Live Theme; resetting effects keeps the palette.
     await userEvent.click(screen.getByRole('button', { name: 'Reset Jungle Canopy tuners' }));

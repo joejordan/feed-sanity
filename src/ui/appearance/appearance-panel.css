@@ -96,6 +96,7 @@
 
 .theme-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -188,6 +189,7 @@
 
 .theme-audit-bar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -423,6 +425,7 @@
 
 .theme-tuner-box-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -518,6 +521,7 @@
 
 .theme-inline-reset {
   appearance: none;
+  flex-shrink: 0;
   border: 1px solid var(--fs-divider);
   border-radius: 999px;
   padding: 2px 9px;
@@ -525,6 +529,7 @@
   color: var(--fs-text-secondary);
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 

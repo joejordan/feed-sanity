@@ -76,7 +76,12 @@ export function createScopeFilterHost(opts: {
   readonly controller: ScopeFilterHostController;
   readonly env?: ScopeFilterObstacleEnv;
   readonly handlers?: ScopeFilterInstrumentHandlers;
-  readonly shouldMount: () => boolean;
+  /**
+   * What has to be there besides `canSchedule`. By default a rule with items to check, even
+   * before one is hidden, so a floating dock's quick toggles are reachable.
+   */
+  readonly shouldMount?: () => boolean;
+  /** Option and route gate. */
   readonly canSchedule?: () => boolean;
   readonly getExtraState?: () => ScopeFilterHostExtraState;
 }): ScopeFilterHost {
@@ -89,6 +94,14 @@ export function createScopeFilterHost(opts: {
   let lastRenderedActive = false;
 
   const isConnected = (): boolean => Boolean(instrument?.root.isConnected);
+
+  const hasContent =
+    opts.shouldMount ??
+    ((): boolean =>
+      opts.controller.isPaused() ||
+      opts.controller.ledger.totalCount > 0 ||
+      opts.controller.hasItems?.() === true);
+  const shouldMount = (): boolean => opts.canSchedule?.() !== false && hasContent();
 
   const remove = (): void => {
     flushQueued = false;
@@ -110,7 +123,7 @@ export function createScopeFilterHost(opts: {
     if (opts.scope.disposed) {
       return;
     }
-    if (!opts.shouldMount()) {
+    if (!shouldMount()) {
       remove();
       // Preserve automatic `runawayGuard` pauses even when the dock is suppressed on this route.
       if (opts.controller.isPaused() && !opts.controller.isGuardTripped?.()) {
@@ -163,7 +176,7 @@ export function createScopeFilterHost(opts: {
       opts.controller.isPaused() !== lastRenderedPaused ||
       (opts.controller.isGuardTripped?.() === true) !== lastRenderedGuard ||
       opts.controller.hasActiveRules() !== lastRenderedActive ||
-      (opts.controller.ledger.totalCount > 0 && !isConnected())
+      shouldMount() !== isConnected()
     ) {
       scheduleFlush();
     }
@@ -244,12 +257,10 @@ export function createRouteThreadBarHost<Item extends FilterableItem>(opts: {
       ),
     },
     shouldMount: () =>
-      showFilterBar &&
-      opts.isOnRoute() &&
-      (opts.controller.isPaused() ||
-        opts.controller.hasActiveRules() ||
-        opts.controller.ledger.totalCount > 0 ||
-        hadItemsOnRoute),
+      opts.controller.isPaused() ||
+      opts.controller.hasActiveRules() ||
+      opts.controller.ledger.totalCount > 0 ||
+      hadItemsOnRoute,
     canSchedule: () => showFilterBar && opts.isOnRoute(),
     getExtraState: () => ({
       matchPrimary: opts.shieldBinding.isMatchingPrimary(),

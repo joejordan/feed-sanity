@@ -1,6 +1,6 @@
 // Universal per-site enable/disable state backed by `Store` (`v2/sites`).
 // Works identically across Chrome MV3, Firefox MV2, and userscript builds so
-// production sites (Facebook, X) are active out of the box, experimental sites
+// production sites are active out of the box, experimental sites
 // default off until opted in, and every site toggles live with zero page reload.
 
 import type { Store } from './storage';

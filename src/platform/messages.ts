@@ -120,8 +120,7 @@ export function parsePopOutOptionsMessage(message: unknown): PopOutOptionsMessag
 /** Sent from the toolbar popup to the active tab to inspect site, account prefix, and hidden count. */
 export const GET_POPUP_STATE = 'feed-sanity/get-popup-state';
 
-/** Sent by a content script to verify its own extension background runtime is still alive. */
-export const PING_RUNTIME = 'feed-sanity/ping';
+export { OPEN_ONBOARDING, OPEN_SETTINGS_PAGE, PING_RUNTIME } from './website-presence';
 
 /** Sent by Appearance's Import-by-URL UI so fetches bypass host-page `connect-src` CSP. */
 export const FETCH_THEME_URL = 'feed-sanity/fetch-theme-url';

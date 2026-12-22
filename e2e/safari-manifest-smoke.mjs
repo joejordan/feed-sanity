@@ -63,6 +63,17 @@ function verifySafariBuild() {
     manifest.host_permissions.includes('https://truthsocial.com/*'),
     'Safari host_permissions must cover Truth Social',
   );
+  assert.ok(
+    manifest.host_permissions.includes('https://feed-sanity.com/*'),
+    'Safari host_permissions must cover feed-sanity.com for installed detection',
+  );
+  assert.equal(
+    manifest.host_permissions.some(
+      (host) => host.includes('localhost') || host.includes('127.0.0.1'),
+    ),
+    false,
+    'Safari production host_permissions must not include localhost',
+  );
 
   assert.deepEqual(manifest.browser_specific_settings, {
     safari: { strict_min_version: '17.0' },
@@ -74,8 +85,8 @@ function verifySafariBuild() {
   assert.ok(Array.isArray(manifest.content_scripts), 'Safari manifest must have content_scripts');
   assert.equal(
     manifest.content_scripts.length,
-    8,
-    'Safari manifest should only declare the 8 isolated-world site content scripts',
+    9,
+    'Safari manifest should declare the 8 isolated-world site content scripts plus website-detector',
   );
   for (const script of manifest.content_scripts) {
     assert.equal('world' in script, false, 'Safari manifest must not emit unsupported `world` key');
@@ -163,6 +174,12 @@ function verifyNoSafariBleed(dir, label, expectedManifestVersion) {
       'Firefox manifest must not contain Safari browser_specific_settings',
     );
   }
+
+  assert.equal(
+    manifest.content_scripts.some((script) => script.exclude_matches?.length === 0),
+    false,
+    `${label} content scripts must omit an empty exclude_matches, which Firefox rejects`,
+  );
 
   for (const filename of EXPECTED_SAFARI_PAGE_WORLD_FILES) {
     assert.equal(

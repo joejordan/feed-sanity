@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SiteAccessClient } from '../../core/site-access';
 import type { SiteStatus } from '../../core/site-settings';
 import type { UnattachedSupportedTab } from './unsupported-tab-view';
-import { UnsupportedTabView } from './unsupported-tab-view';
+import { PopupFooter, UnsupportedTabView } from './unsupported-tab-view';
 
 // Stable snapshots: `useSyncExternalStore` re-renders only when the set itself changes.
 const NONE: ReadonlySet<string> = new Set();
@@ -136,5 +136,37 @@ describe('UnsupportedTabView site access', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Diagnostics' }));
     expect(onOpenSettings).toHaveBeenCalledWith('Diagnostics');
+  });
+});
+
+describe('PopupFooter font-resilient layout structure', () => {
+  afterEach(cleanup);
+
+  it('keeps the settings arrow pinned outside the truncatable label and preserves accessible names', async () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <PopupFooter
+        settingsLabel="All Truth Social settings"
+        settingsSection="Filtering"
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    const studioBtn = screen.getByRole('button', { name: 'Theme Studio' });
+    expect(studioBtn.querySelector('.qp-btn-label')?.textContent).toBe('Studio');
+    expect(studioBtn.getAttribute('title')).toBe('Theme Studio');
+
+    const settingsBtn = screen.getByRole('button', { name: /All Truth Social settings/i });
+    expect(settingsBtn.getAttribute('title')).toBe('All Truth Social settings');
+    expect(settingsBtn.querySelector('.qp-btn-label')?.textContent).toBe(
+      'All Truth Social settings',
+    );
+    expect(settingsBtn.querySelector('.qp-btn-arrow')?.textContent).toBe('→');
+    expect(settingsBtn.querySelector('.qp-btn-arrow')?.getAttribute('aria-hidden')).toBe('true');
+
+    await userEvent.click(studioBtn);
+    await userEvent.click(settingsBtn);
+    expect(onOpenSettings).toHaveBeenNthCalledWith(1, 'Appearance');
+    expect(onOpenSettings).toHaveBeenNthCalledWith(2, 'Filtering');
   });
 });

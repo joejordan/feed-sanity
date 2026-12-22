@@ -409,6 +409,8 @@ export interface ItemFilterController {
   readonly onFlush: (listener: () => void) => () => void;
   /** True when at least one built-in rule or runnable custom filter is active. */
   readonly hasActiveRules: () => boolean;
+  /** True while at least one item is mounted and followed, which needs an active rule. */
+  readonly hasItems: () => boolean;
   /** True when filtering is currently paused via `setPaused(true)` or auto-paused by `runawayGuard`. */
   readonly isPaused: () => boolean;
   /** True when the active pause was triggered automatically by `runawayGuard`. */
@@ -575,9 +577,11 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
   const diagHub = getDiagnosticsHub(data);
   const diagScopeId = shieldScope?.scopeId ?? `${itemNoun}s`;
   let inspectActiveTracked: TrackedItemInspector | undefined;
+  let activeItems: ReadonlyMap<HTMLElement, Item> | undefined;
 
   const startFiltering = (subScope: Scope): (() => void) => {
     const tracked = new Map<HTMLElement, Item>();
+    activeItems = tracked;
     const applied = new Map<HTMLElement, AppliedFilterState>();
     const checkedRemovers = new Map<HTMLElement, () => void>();
     const ephemeralElements = new Set<HTMLElement>();
@@ -987,6 +991,7 @@ export function createItemFilterController<Item extends FilterableItem, BuiltIn 
     ledger,
     onFlush: (listener) => flushListeners.add(listener),
     hasActiveRules,
+    hasItems: () => (activeItems?.size ?? 0) > 0,
     isPaused: () => paused,
     isGuardTripped,
     setPaused,

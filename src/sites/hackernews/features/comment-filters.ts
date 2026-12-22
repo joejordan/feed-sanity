@@ -2,7 +2,7 @@
 // - Unified `createDomItemStream` + `createItemFilterController` with automatic
 //   `cascadeHide` for flat indent-encoded comment subtrees (faded/downvoted
 //   comments, keyword blocklist, and muted authors)
-// - Optional inline thread filter bar above `table.comment-tree` morphing into
+// - Optional inline filter bar above the comment tree or comment list morphing into
 //   a compact lower-right dock on scroll (`ScopeFilterInstrument`)
 // - Local depth auto-collapse toggle (never calling HN's `toggleCollapse` or
 //   using `.clicky`) and `[OP]` author highlight badges
@@ -32,6 +32,9 @@ import {
 } from '../comments';
 import { defineHackerNewsFeature } from '../feature';
 import { HN_COMMENT_ROW } from '../selectors';
+
+const SPACER_HIDE_STYLE_ID = 'feed_sanity_hn_comment_spacers';
+const SPACER_HIDE_CSS = `tr.athing[${HIDDEN_ATTR}="none"] + tr.spacer { display: none !important; }`;
 
 const COMMENT_UI_STYLE_ID = 'feed_sanity_hn_comment_ui';
 const COMMENT_UI_CSS = `
@@ -172,7 +175,7 @@ const COMMENT_FILTER_OPTIONS: Record<string, OptionSpec> = {
     group: 'Reading Aids',
     title: 'Show inline comment filter bar',
     description:
-      'Display a compact filter bar above the comment tree when comments are filtered, morphing into a lower-right dock on scroll.',
+      'Display a compact filter bar above comments while any comment filter is on, morphing into a lower-right dock on scroll.',
     keywords: ['bar', 'dock', 'toolbar', 'reveal', 'comments', 'counter'],
     default: true,
   },
@@ -227,6 +230,8 @@ export default defineHackerNewsFeature({
   id: 'hn_comment_filters',
   options: COMMENT_FILTER_OPTIONS,
   setup({ page, options, data, scope, badge }) {
+    scope.add(addStyle(SPACER_HIDE_STYLE_ID, SPACER_HIDE_CSS, page.doc));
+
     let maxDepth = parseMaxDepth(String(options.get('hn_max_comment_depth') ?? 'all'));
     let highlightOp = options.get('hn_highlight_op') === true;
     let showFilterBar = options.get('hn_comments_show_filter_bar') === true;
@@ -294,16 +299,22 @@ export default defineHackerNewsFeature({
         nounPlural: 'comments',
         scopeTitle: 'Comment',
         mountInline: (bar) => {
-          const tree = page.doc.querySelector('table.comment-tree');
-          if (!tree) {
+          const list = page.locate(HN_COMMENT_ROW).first(page.doc)?.closest('table');
+          if (!list) {
             return false;
           }
-          tree.before(bar);
+          if (list.id === 'hnmain') {
+            // `/threads` rows sit directly in the page table, below an empty `#bigbox` cell.
+            const cell = list.querySelector('#bigbox > td');
+            cell?.append(bar);
+            return cell !== null;
+          }
+          list.before(bar);
           return true;
         },
       },
       shouldMount: () =>
-        showFilterBar && (controller.isPaused() || controller.ledger.totalCount > 0),
+        controller.hasActiveRules() && page.locate(HN_COMMENT_ROW).first(page.doc) !== null,
       canSchedule: () => showFilterBar,
       getExtraState: () => ({
         extraToggles: toggles.dockItems(),
@@ -458,7 +469,7 @@ export default defineHackerNewsFeature({
         if (!scope.disposed) {
           commentStream.reparse();
           if (controller.hasActiveRules()) {
-            controller.sync();
+            syncFiltering();
           }
           scheduleReadingAids();
         }

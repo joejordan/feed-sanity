@@ -44,6 +44,7 @@ export function previewLeaveProps(onClear: () => void) {
 export interface SwitchProps {
   readonly id?: string;
   readonly checked: boolean;
+  readonly indeterminate?: boolean;
   readonly disabled?: boolean;
   readonly ariaLabel?: string;
   readonly ariaDescribedBy?: string;
@@ -133,14 +134,23 @@ export function TextInput({
 export function Switch({
   id,
   checked,
+  indeterminate = false,
   disabled,
   ariaLabel,
   ariaDescribedBy,
   onChange,
 }: SwitchProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+
   return (
     <span className="fs-switch">
       <input
+        ref={inputRef}
         id={id}
         className="fs-switch-input"
         type="checkbox"
@@ -180,6 +190,7 @@ export interface SettingRowProps {
   readonly title: string;
   readonly description?: string;
   readonly hint?: string;
+  readonly badge?: ReactNode;
   readonly htmlFor?: string;
   readonly descriptionId?: string;
   readonly jumpId?: string;
@@ -233,6 +244,7 @@ export function SettingRow({
   title,
   description,
   hint,
+  badge,
   htmlFor,
   descriptionId,
   jumpId,
@@ -308,6 +320,7 @@ export function SettingRow({
             <span className="fs-row-title">{title}</span>
           )}
           {hint && <span className="fs-row-hint">{hint}</span>}
+          {badge}
         </div>
         {description && (
           <p className="fs-row-desc" id={descriptionId}>
@@ -323,6 +336,8 @@ export function SettingRow({
 export interface SegmentedOption<T extends string> {
   readonly value: T;
   readonly label: string;
+  /** Optional decorative lead icon/indicator rendered before the label. */
+  readonly icon?: ReactNode;
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -331,10 +346,12 @@ export interface SegmentedControlProps<T extends string> {
   readonly armedValue?: T | null;
   readonly ariaLabel: string;
   readonly fullWidth?: boolean;
+  readonly compact?: boolean;
   readonly onChange: (value: T) => void;
+  readonly onPreview?: (value: T | null) => void;
 }
 
-const MAX_SEGMENTS_PER_ROW = 7;
+const MAX_SINGLE_ROW_SEGMENTS = 5;
 
 export function SegmentedControl<T extends string>({
   options,
@@ -342,17 +359,34 @@ export function SegmentedControl<T extends string>({
   armedValue,
   ariaLabel,
   fullWidth = false,
+  compact = false,
   onChange,
+  onPreview,
 }: SegmentedControlProps<T>) {
-  // A long full-width row (eight click effects) splits into two even rows before its labels truncate.
-  const columns =
-    options.length > MAX_SEGMENTS_PER_ROW ? Math.ceil(options.length / 2) : options.length;
+  // Large full-width palettes (surface finishes, click effects) use the CSS auto-fit grid
+  // so wider theme fonts (serif, mono, custom) wrap into clean rows instead of clipping labels.
+  const autoFit = fullWidth && options.length > MAX_SINGLE_ROW_SEGMENTS;
+  const classes = ['fs-segmented'];
+  if (fullWidth) {
+    classes.push('fs-segmented-full');
+  }
+  if (autoFit) {
+    classes.push('fs-segmented-auto');
+  }
+  if (compact) {
+    classes.push('fs-segmented-compact');
+  }
+  const style =
+    fullWidth && !autoFit
+      ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }
+      : undefined;
   return (
     <div
-      className={fullWidth ? 'fs-segmented fs-segmented-full' : 'fs-segmented'}
-      style={fullWidth ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
+      className={classes.join(' ')}
+      style={style}
       role="group"
       aria-label={ariaLabel}
+      {...(onPreview ? previewLeaveProps(() => onPreview(null)) : {})}
     >
       {options.map((opt) => (
         <button
@@ -362,9 +396,12 @@ export function SegmentedControl<T extends string>({
           title={opt.label}
           aria-pressed={value === opt.value}
           data-armed={armedValue === opt.value ? 'true' : undefined}
+          onMouseEnter={onPreview ? () => onPreview(opt.value) : undefined}
+          onFocus={onPreview ? () => onPreview(opt.value) : undefined}
           onClick={() => onChange(opt.value)}
         >
-          {opt.label}
+          {opt.icon}
+          <span className="fs-segmented-label">{opt.label}</span>
         </button>
       ))}
     </div>

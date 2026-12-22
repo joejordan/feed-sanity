@@ -186,17 +186,7 @@ export function createThreadFiltersFeature<P extends ThreadFilterablePage>(
                   ? { dockObstacleAttributes: dockConfig.dockObstacleAttributes }
                   : {}),
               },
-              shouldMount: () => {
-                const onAllowedRoute = dockConfig.shouldShowOnRoute
-                  ? dockConfig.shouldShowOnRoute(page)
-                  : true;
-                return (
-                  showDock &&
-                  onAllowedRoute &&
-                  (controller.isPaused() || controller.ledger.totalCount > 0)
-                );
-              },
-              canSchedule: () => showDock,
+              canSchedule: () => showDock && dockConfig.shouldShowOnRoute?.(page) !== false,
               getExtraState: () => ({
                 extraToggles: toggles.dockItems(),
               }),

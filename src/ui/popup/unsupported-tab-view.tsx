@@ -64,6 +64,7 @@ export function PopupBrandBar({
       {wordmark}
     </button>
   );
+  const supportLabel = `Keep ${NAME} Alive`;
   return (
     <div className="qp-brand-bar" {...dragAttrs}>
       <div className="qp-brand-lockup">
@@ -84,8 +85,8 @@ export function PopupBrandBar({
       <div className="qp-brand-actions">
         {/* No support link in the App Store build (see APP_STORE_BUILD). */}
         {!APP_STORE_BUILD && (
-          <button type="button" className="qp-support-btn" onClick={onSupport}>
-            Keep {NAME} Alive
+          <button type="button" className="qp-support-btn" title={supportLabel} onClick={onSupport}>
+            <span className="qp-btn-label">{supportLabel}</span>
           </button>
         )}
         {headerActions}
@@ -106,10 +107,12 @@ export function PopupFooter({ settingsLabel, settingsSection, onOpenSettings }: 
       <button
         type="button"
         className="qp-btn qp-btn-ghost"
+        aria-label="Theme Studio"
+        title="Theme Studio"
         onClick={() => onOpenSettings('Appearance')}
       >
         <UiIcon name="sparkles" size={13} />
-        Theme Studio
+        <span className="qp-btn-label">Studio</span>
       </button>
       <button
         type="button"
@@ -123,12 +126,16 @@ export function PopupFooter({ settingsLabel, settingsSection, onOpenSettings }: 
       <button
         type="button"
         className="qp-btn primary qp-btn-grow"
+        title={settingsLabel}
         // No argument at all when there is no section, as callers and tests expect.
         onClick={() =>
           settingsSection === undefined ? onOpenSettings() : onOpenSettings(settingsSection)
         }
       >
-        {settingsLabel}
+        <span className="qp-btn-label">{settingsLabel}</span>
+        <span className="qp-btn-arrow" aria-hidden="true">
+          →
+        </span>
       </button>
     </footer>
   );
@@ -413,7 +420,7 @@ export function UnsupportedTabView({
 
       {toastEl}
 
-      <PopupFooter settingsLabel="All settings →" onOpenSettings={onOpenSettings} />
+      <PopupFooter settingsLabel="All settings" onOpenSettings={onOpenSettings} />
     </div>
   );
 }

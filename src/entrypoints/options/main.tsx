@@ -16,14 +16,21 @@ import {
   readSiteAccountsFromSnapshot,
   readStoredAccountId,
   resolveSiteAccountId,
+  siteAccountStorageKey,
   siteStoragePrefix,
 } from '../../core/site-storage';
+import { watchStoreKey } from '../../core/storage';
 import { createThemeLibrary } from '../../core/theming/library';
 import { getTabDiagnosticsMessage, isDiagnosticsReportV2 } from '../../platform/diagnostics-ipc';
 import { extensionPlatform } from '../../platform/extension';
 import { extensionStore, subscribeBrowserEvent } from '../../platform/extension-store';
 import { parseNavigateOptionsMessage } from '../../platform/messages';
-import { findPopInTab, isSiteTab, openDialogInTab } from '../../platform/pop-in';
+import {
+  findLiveSiteStoragePrefix,
+  findPopInTab,
+  isSiteTab,
+  openDialogInTab,
+} from '../../platform/pop-in';
 import { readTabParam, showTab } from '../../platform/settings-window';
 import { extensionPageSiteAccess } from '../../platform/site-access';
 import {
@@ -295,6 +302,11 @@ function StandaloneOptionsApp() {
   const [experimentalUnlocked, setExperimentalUnlocked] = useState(false);
   const [session, setSession] = useState<StandaloneSiteSession | null>(null);
   const [bootstrap, setBootstrap] = useState<StorageBootstrap | null>(null);
+  const [liveAccount, setLiveAccount] = useState<{
+    readonly siteId: SiteId;
+    readonly accountId: string;
+  } | null>(null);
+  const usedBootstrapSnapshotRef = useRef(false);
 
   const siteSettingsRef = useRef<ReturnType<typeof createSiteSettings> | null>(null);
   const themeLibraryRef = useRef<ReturnType<typeof createThemeLibrary> | null>(null);
@@ -362,9 +374,28 @@ function StandaloneOptionsApp() {
     };
   }, []);
 
-  // Load the selected site's options & panels whenever `selectedSiteId` or bootstrap updates.
-  // Keep the previously committed session alive until the replacement is ready so
-  // `<OptionsDialog>` never renders against a disposed `Options`/`SavedData` instance.
+  // Watch the active site's recorded account key so opening or enabling a logged-in
+  // tab while Standalone Settings is open rebinds Settings to that account automatically.
+  useEffect(() => {
+    const pinnedToInitialAccount = selectedSiteId === initial.siteId && Boolean(initial.accountId);
+    if (pinnedToInitialAccount) {
+      return;
+    }
+    return watchStoreKey(extensionStore, siteAccountStorageKey(selectedSiteId), (newValue) => {
+      const nextAccount = readStoredAccountId(newValue);
+      if (!nextAccount) {
+        return;
+      }
+      const nextPrefix = siteStoragePrefix(selectedSiteId, nextAccount);
+      if (activeSessionRef.current?.storagePrefix !== nextPrefix) {
+        setLiveAccount({ siteId: selectedSiteId, accountId: nextAccount });
+      }
+    });
+  }, [selectedSiteId, initial]);
+
+  // Load the selected site's options & panels whenever `selectedSiteId`, `bootstrap`,
+  // or the site's recorded account changes. Keep the previously committed session alive
+  // until the replacement is ready so `<OptionsDialog>` never renders against a disposed instance.
   useEffect(() => {
     const siteSettings = siteSettingsRef.current;
     const themeLibrary = themeLibraryRef.current;
@@ -375,137 +406,192 @@ function StandaloneOptionsApp() {
     let alive = true;
     let committed = false;
     let pendingUiThemeCss: string | undefined;
-    const accountId =
-      selectedSiteId === initial.siteId && initial.accountId
-        ? initial.accountId
-        : resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
-    const storagePrefix = siteStoragePrefix(selectedSiteId, accountId);
+    let createdSession: StandaloneSiteSession | null = null;
+    const syncedAccountId =
+      liveAccount?.siteId === selectedSiteId ? liveAccount.accountId : undefined;
 
-    const preferredTabId = selectedSiteId === initial.siteId ? initial.tabId : undefined;
-    let resolvedLiveTabId: number | undefined = preferredTabId;
-    const nextSession = createStandaloneSiteSession({
-      siteId: selectedSiteId,
-      storagePrefix,
-      store: bootstrap.snapshotStore,
-      siteSettings,
-      ...(siteAccess ? { siteAccess } : {}),
-      themeLibrary,
-      nerdStats,
-      build: extensionPlatform.build,
-      ...(extensionPlatform.getDiagnosticsEnv
-        ? { loadDiagnosticsEnv: extensionPlatform.getDiagnosticsEnv }
-        : {}),
-      ...(browser.tabs?.sendMessage
-        ? {
-            loadLiveDiagnostics: async (opts) => {
-              const tryTab = async (tabId: number): Promise<DiagnosticsReportV2 | null> => {
-                try {
-                  const reply: unknown = await browser.tabs.sendMessage(
-                    tabId,
-                    getTabDiagnosticsMessage(opts),
-                  );
-                  return isDiagnosticsReportV2(reply) && reply.site.id === selectedSiteId
-                    ? reply
-                    : null;
-                } catch {
+    const resolvePrefix = async (): Promise<string> => {
+      if (selectedSiteId === initial.siteId && initial.accountId) {
+        return siteStoragePrefix(selectedSiteId, initial.accountId);
+      }
+      if (syncedAccountId) {
+        return siteStoragePrefix(selectedSiteId, syncedAccountId);
+      }
+      // Prefer an open live tab's exact storagePrefix so Standalone Settings always
+      // writes/reads the same account bucket as the toolbar popup and popped-out menu.
+      try {
+        const livePrefix = await findLiveSiteStoragePrefix(
+          browser.tabs,
+          selectedSiteId,
+          selectedSiteId === initial.siteId ? initial.tabId : undefined,
+        );
+        if (livePrefix) {
+          return livePrefix;
+        }
+      } catch {
+        // Tabs API unavailable or failed; fall back to storage lookup.
+      }
+      if (usedBootstrapSnapshotRef.current) {
+        try {
+          const fresh = await browser.storage.local.get(null);
+          const accountId = resolveSiteAccountId(
+            selectedSiteId,
+            readSiteAccountsFromSnapshot(fresh),
+            Object.keys(fresh),
+          );
+          return siteStoragePrefix(selectedSiteId, accountId);
+        } catch {
+          // Fall back to the initial boot snapshot below.
+        }
+      }
+      const accountId = resolveSiteAccountId(selectedSiteId, bootstrap.accounts, bootstrap.allKeys);
+      return siteStoragePrefix(selectedSiteId, accountId);
+    };
+
+    void resolvePrefix().then((storagePrefix) => {
+      if (!alive) {
+        return;
+      }
+      if (activeSessionRef.current?.storagePrefix === storagePrefix) {
+        bootstrap.snapshotStore.clear();
+        usedBootstrapSnapshotRef.current = true;
+        return;
+      }
+      const storeForSession = usedBootstrapSnapshotRef.current
+        ? extensionStore
+        : bootstrap.snapshotStore;
+      usedBootstrapSnapshotRef.current = true;
+      const preferredTabId = selectedSiteId === initial.siteId ? initial.tabId : undefined;
+      let resolvedLiveTabId: number | undefined = preferredTabId;
+      const nextSession = createStandaloneSiteSession({
+        siteId: selectedSiteId,
+        storagePrefix,
+        store: storeForSession,
+        siteSettings,
+        ...(siteAccess ? { siteAccess } : {}),
+        themeLibrary,
+        nerdStats,
+        build: extensionPlatform.build,
+        ...(extensionPlatform.getDiagnosticsEnv
+          ? { loadDiagnosticsEnv: extensionPlatform.getDiagnosticsEnv }
+          : {}),
+        ...(browser.tabs?.sendMessage
+          ? {
+              loadLiveDiagnostics: async (opts) => {
+                const tryTab = async (tabId: number): Promise<DiagnosticsReportV2 | null> => {
+                  try {
+                    const reply: unknown = await browser.tabs.sendMessage(
+                      tabId,
+                      getTabDiagnosticsMessage(opts),
+                    );
+                    return isDiagnosticsReportV2(reply) && reply.site.id === selectedSiteId
+                      ? reply
+                      : null;
+                  } catch {
+                    return null;
+                  }
+                };
+                const cachedTabId =
+                  resolvedLiveTabId ??
+                  (activeSessionRef.current?.storagePrefix === storagePrefix
+                    ? popInTabRef.current?.id
+                    : undefined);
+                if (cachedTabId !== undefined) {
+                  const direct = await tryTab(cachedTabId);
+                  if (direct) {
+                    resolvedLiveTabId = cachedTabId;
+                    return direct;
+                  }
+                  resolvedLiveTabId = undefined;
+                  recheckPopInTabRef.current();
+                }
+                // Only probe candidate tabs on explicit Refresh/Export (never on periodic 2s polls).
+                if (!opts?.detailedDocks) {
                   return null;
                 }
-              };
-              const cachedTabId =
-                resolvedLiveTabId ??
-                (activeSessionRef.current?.storagePrefix === storagePrefix
-                  ? popInTabRef.current?.id
-                  : undefined);
-              if (cachedTabId !== undefined) {
-                const direct = await tryTab(cachedTabId);
-                if (direct) {
-                  resolvedLiveTabId = cachedTabId;
-                  return direct;
+                try {
+                  const discovered = await findPopInTab(
+                    browser.tabs,
+                    { siteId: selectedSiteId, storagePrefix },
+                    preferredTabId,
+                  );
+                  if (discovered?.id !== undefined) {
+                    resolvedLiveTabId = discovered.id;
+                    return await tryTab(discovered.id);
+                  }
+                } catch {
+                  // Tabs API unavailable or permission absent.
                 }
-                resolvedLiveTabId = undefined;
-                recheckPopInTabRef.current();
-              }
-              if (!opts?.detailedDocks) {
                 return null;
-              }
-              try {
-                const discovered = await findPopInTab(
-                  browser.tabs,
-                  { siteId: selectedSiteId, storagePrefix },
-                  preferredTabId,
-                );
-                if (discovered?.id !== undefined) {
-                  resolvedLiveTabId = discovered.id;
-                  return await tryTab(discovered.id);
-                }
-              } catch {
-                // Tabs API unavailable or permission absent.
-              }
-              return null;
-            },
+              },
+            }
+          : {}),
+        ...(extensionPlatform.fetchThemeUrl
+          ? { fetchThemeUrl: extensionPlatform.fetchThemeUrl }
+          : {}),
+        onUiThemeCss: (css) => {
+          if (!alive) {
+            return;
           }
-        : {}),
-      ...(extensionPlatform.fetchThemeUrl
-        ? { fetchThemeUrl: extensionPlatform.fetchThemeUrl }
-        : {}),
-      onUiThemeCss: (css) => {
-        if (!alive) {
-          return;
-        }
-        if (committed) {
-          triggerDocumentThemeTransition();
-          injectDocumentStyle('fs-options-user-theme', toDocumentCss(css));
-        } else {
-          pendingUiThemeCss = css;
-        }
-      },
-    });
-
-    void nextSession.ready
-      .then(() => {
-        bootstrap.snapshotStore.clear();
-        if (!alive) {
-          return;
-        }
-        const previous = activeSessionRef.current;
-        committed = true;
-        activeSessionRef.current = nextSession;
-        previous?.dispose();
-        if (pendingUiThemeCss !== undefined) {
-          if (previous) {
+          if (committed) {
             triggerDocumentThemeTransition();
+            injectDocumentStyle('fs-options-user-theme', toDocumentCss(css));
+          } else {
+            pendingUiThemeCss = css;
           }
-          injectDocumentStyle('fs-options-user-theme', toDocumentCss(pendingUiThemeCss));
-        }
-        injectDocumentStyle(
-          'fs-options-panel-styles',
-          nextSession.panels.map((panel) => panel.css ?? '').join('\n'),
-        );
-        document.title = `${nextSession.displayName} · ${OPTIONS_TITLE}`;
-        setSession(nextSession);
-      })
-      .catch((error: unknown) => {
-        bootstrap.snapshotStore.clear();
-        nextSession.dispose();
-        log.error('could not load standalone site settings', error);
-        if (
-          alive &&
-          activeSessionRef.current &&
-          activeSessionRef.current.siteId !== selectedSiteId
-        ) {
-          const fallbackSiteId = activeSessionRef.current.siteId;
-          setSelectedSiteId(fallbackSiteId);
-          syncUrlParams(fallbackSiteId, currentSectionRef.current);
-        }
+        },
       });
+      createdSession = nextSession;
+
+      void nextSession.ready
+        .then(() => {
+          bootstrap.snapshotStore.clear();
+          usedBootstrapSnapshotRef.current = true;
+          if (!alive) {
+            return;
+          }
+          const previous = activeSessionRef.current;
+          committed = true;
+          activeSessionRef.current = nextSession;
+          previous?.dispose();
+          if (pendingUiThemeCss !== undefined) {
+            if (previous) {
+              triggerDocumentThemeTransition();
+            }
+            injectDocumentStyle('fs-options-user-theme', toDocumentCss(pendingUiThemeCss));
+          }
+          injectDocumentStyle(
+            'fs-options-panel-styles',
+            nextSession.panels.map((panel) => panel.css ?? '').join('\n'),
+          );
+          document.title = `${nextSession.displayName} · ${OPTIONS_TITLE}`;
+          setSession(nextSession);
+        })
+        .catch((error: unknown) => {
+          bootstrap.snapshotStore.clear();
+          usedBootstrapSnapshotRef.current = true;
+          nextSession.dispose();
+          log.error('could not load standalone site settings', error);
+          if (
+            alive &&
+            activeSessionRef.current &&
+            activeSessionRef.current.siteId !== selectedSiteId
+          ) {
+            const fallbackSiteId = activeSessionRef.current.siteId;
+            setLiveAccount(null);
+            setSelectedSiteId(fallbackSiteId);
+            syncUrlParams(fallbackSiteId, currentSectionRef.current);
+          }
+        });
+    });
 
     return () => {
       alive = false;
       if (!committed) {
-        nextSession.dispose();
+        createdSession?.dispose();
       }
     };
-  }, [selectedSiteId, bootstrap, initial]);
+  }, [selectedSiteId, bootstrap, initial, liveAccount]);
 
   const switchSite = useCallback((nextSiteId: string, requestedSection?: string) => {
     if (!isKnownSiteId(nextSiteId)) {
@@ -516,6 +602,7 @@ function StandaloneOptionsApp() {
       nextSiteId,
     );
     currentSectionRef.current = mappedSection;
+    setLiveAccount(null);
     setTargetSection(mappedSection);
     setSelectedSiteId(nextSiteId);
     syncUrlParams(nextSiteId, mappedSection);
@@ -655,7 +742,7 @@ function StandaloneOptionsApp() {
 
   return (
     <OptionsDialog
-      key={session.siteId}
+      key={session.storagePrefix}
       standalone
       options={session.options}
       panels={session.panels}

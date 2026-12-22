@@ -4,6 +4,7 @@ import type { DomEnvironment } from '../../core/dom-env';
 import type { FilterFields } from '../../core/filter-engine';
 import type { Locate } from '../../core/locator';
 import type { SiteFeedItem } from '../shared/feed';
+import type { XTweetAttachments } from './page-world';
 import {
   classifyContentSignals,
   classifyUrl,
@@ -29,9 +30,7 @@ function extractTweetId(article: Element): string | null {
 }
 
 function hasDomAdSignal(article: Element): boolean {
-  if (article.querySelector('[data-testid="placementTracking"]') !== null) {
-    return true;
-  }
+  // `[data-testid="placementTracking"]` is no sign of an ad: X wraps ordinary video players in it.
   // Ignore ordinary tweet body text whose content happens to be "Ad" or "Promoted".
   return hasBadgeText(article, (raw) => raw === 'Ad' || raw === 'Promoted', {
     maxLength: 16,
@@ -76,8 +75,14 @@ function firstOutsideQuote(
   return null;
 }
 
-/** Lazily extracts canonical Content Signals from an X tweet card. */
-export function readXContentSignals(article: HTMLElement): ContentSignals {
+/**
+ * Lazily extracts canonical Content Signals from an X tweet card. `meta` is the page-world
+ * reader's answer, which knows the media and link card before X draws them.
+ */
+export function readXContentSignals(
+  article: HTMLElement,
+  meta?: Partial<XTweetAttachments>,
+): ContentSignals {
   const quoteRoot = findQuotedTweetRoot(article);
   const tweetTextEl = firstOutsideQuote(article, '[data-testid="tweetText"]', quoteRoot);
   const body = extractBodySignals(tweetTextEl ? [tweetTextEl] : [], {
@@ -87,8 +92,11 @@ export function readXContentSignals(article: HTMLElement): ContentSignals {
     isHashtagAnchor: (_anchor, text, href) => text.startsWith('#') || href.startsWith('/hashtag/'),
   });
 
-  const hasImage = firstOutsideQuote(article, '[data-testid="tweetPhoto"]', quoteRoot) !== null;
-  const hasVideo = firstOutsideQuote(article, X_VIDEO_SELECTOR, quoteRoot) !== null;
+  const hasImage =
+    meta?.hasImage === true ||
+    firstOutsideQuote(article, '[data-testid="tweetPhoto"]', quoteRoot) !== null;
+  const hasVideo =
+    meta?.hasVideo === true || firstOutsideQuote(article, X_VIDEO_SELECTOR, quoteRoot) !== null;
 
   let cardEl: Element | null = null;
   for (const el of article.querySelectorAll('[data-testid="card.wrapper"]')) {
@@ -103,8 +111,10 @@ export function readXContentSignals(article: HTMLElement): ContentSignals {
 
   let externalLinkCount = body.externalLinkUrls.size;
   let internalLinkCount = body.internalLinkUrls.size;
-  if (cardEl) {
-    const cardHref = cardEl.querySelector<HTMLAnchorElement>('a[href]')?.getAttribute('href');
+  const cardHref =
+    cardEl?.querySelector<HTMLAnchorElement>('a[href]')?.getAttribute('href') ?? meta?.linkCardUrl;
+  const hasLinkCard = cardEl !== null || Boolean(cardHref);
+  if (hasLinkCard) {
     const classified = classifyUrl(cardHref, X_INTERNAL_HOSTS);
     if (classified.kind === 'external' && classified.resolvedUrl) {
       if (!body.externalLinkUrls.has(classified.resolvedUrl)) {
@@ -124,7 +134,7 @@ export function readXContentSignals(article: HTMLElement): ContentSignals {
     hasImage,
     hasVideo,
     isQuoted: quoteRoot !== null,
-    hasLinkCard: cardEl !== null,
+    hasLinkCard,
     externalLinkCount,
     internalLinkCount,
     mentionCount: body.mentionCount,
@@ -234,7 +244,7 @@ export class XFeed extends SiteFeed {
           return text && text.length > 0 ? text : null;
         },
         readFields: readXFields,
-        readSignals: readXContentSignals,
+        readSignals: (element, { meta }) => readXContentSignals(element, meta),
         isPermalink: isFocalTweet,
       },
       onBridgeActive,

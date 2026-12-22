@@ -5,7 +5,7 @@
 
 # Feed Sanity
 
-A multi-site browser extension and userscript for filtering, tidying, and theming **Facebook**, **X (Twitter)**, **Instagram**, **Reddit**, and **Gmail**.
+A multi-site browser extension and userscript for filtering, tidying, and theming **Facebook**, **X (Twitter)**, **YouTube**, **Hacker News**, and **Truth Social**. Support for **Instagram**, **Reddit**, and **Gmail** is experimental and starts switched off.
 
 It is built on a site-adapter platform that produces a Firefox MV2 extension, a Chrome MV3 extension, a Safari MV3 extension, and a single-file userscript for Greasemonkey, Tampermonkey, and Violentmonkey.
 
@@ -19,9 +19,12 @@ It is built on a site-adapter platform that produces a Firefox MV2 extension, a 
   - Post detection, post filters (hide, keep visible, add CSS, add class, replace text, optional hidden-post notes), Read posts (with Shift+Click batch marking, Undo, and a floating read bar), and a custom stylesheet URL.
   - Hide suggested posts and ads (detected via Facebook's page-world React data rather than text heuristics), Hide Reels bar and Hide Stories bar across all feeds, Home feed switcher (Home, Friends, Favorites, Groups, Pages, Most recent), stop automatic feed refreshes and stale-session redirects, video scrubber, click-to-pause, video download, and story playback improvements.
 - **X (Twitter)**: Default to Following feed, hide clutter (Grok, Premium upsells, sidebar widgets, Who to follow), feed filters, video scrubber/controls, and customizable playback speed.
-- **Instagram**: Default to Following feed, hide clutter (Reels/Explore/Threads upsells, suggestions), feed filters, video controls, and video download.
-- **Reddit**: Hide clutter (promoted items, sidebar noise, app prompts), feed filters, and video controls.
-- **Gmail**: Hide clutter (sidebar/banner distractions, promotions noise) and thread filters. Strict Trusted Types CSP compliance throughout.
+- **YouTube**: Hide feed ads, Mixes, watched videos, Shorts, and AI clutter, plus Watch player and Live Chat controls.
+- **Hacker News**: Filter stories by keyword, domain, author, points, comments, or age, hide job posts and downvoted comments, collapse deep replies, mark the original poster's comments, and hide clutter.
+- **Truth Social**: Hide ads, Truth+ promos, and sidebar clutter, filter posts and replies (media-only, emoji spam, tag spam), pick the default Home tab and reply sort, and add video controls and video download.
+- **Instagram** (experimental): Default to Following feed, hide clutter (Reels/Explore/Threads upsells, suggestions), feed filters, video controls, and video download.
+- **Reddit** (experimental): Hide clutter (promoted items, sidebar noise, app prompts), feed filters, and video controls.
+- **Gmail** (experimental): Hide clutter (sidebar/banner distractions, promotions noise) and thread filters. Strict Trusted Types CSP compliance throughout.
 - **Diagnostics**: Inspect active features, error counts, post tracking, selector health, and copy a sanitized report with no personal data.
 
 ### Unified 3-tier theming system (`ThemeDocumentV1`)
@@ -43,7 +46,7 @@ For what is planned after the initial release (including site layout presets and
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/entrypoints/`               | Browser entrypoints: per-site `*.content.ts` & `*-page-world.content.ts`, Safari unlisted page-world scripts, `background.ts`, and `popup/`. |
 | `src/core/`                      | Site-agnostic framework: feature registry, options store, `PageWatcher`, `DomEnvironment`, filter engine, `theming/`, `theme-effects/`. |
-| `src/sites/`                     | Per-site adapters (`facebook`, `x`, `instagram`, `reddit`, `gmail`) with each site's `theme-mapping.ts` and site-specific features.     |
+| `src/sites/`                     | Per-site adapters (`facebook`, `x`, `youtube`, `hackernews`, `truthsocial`, `instagram`, `reddit`, `gmail`) with each site's `theme-mapping.ts` and site-specific features.     |
 | `src/facebook/`                  | Facebook DOM layer: locators, post detection, and React bridge readers.                                                                 |
 | `src/features/<name>/`           | Shared and Facebook features (`post-filters`, `read-posts`, `home-feed`, `video-*`, `display-notice`, `custom-stylesheet`), with tests. |
 | `src/ui/`                        | Preact-backed Shadow DOM UI: primitives, Options dialog, `appearance/` studio, `popup/` Quick Control Center, filter rule editor.       |

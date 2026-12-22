@@ -34,7 +34,15 @@ import { xSite } from '../../sites/x';
 import { X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { youtubeSite } from '../../sites/youtube';
 import { QuickPopup } from './quick-popup';
-import { detectActiveMode, SITE_QUICK_CONFIGS } from './starter-modes';
+import {
+  detectActiveMode,
+  evaluateBundleControl,
+  formatHiddenOverrideSummary,
+  getVisibleControlKeys,
+  previewControlModeDelta,
+  SITE_QUICK_CONFIGS,
+  stepOptionSpeed,
+} from './starter-modes';
 
 afterEach(cleanup);
 
@@ -93,12 +101,14 @@ describe('QuickPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep Feed Sanity Alive' }));
     expect(onOpenSiteUrl).toHaveBeenCalledWith(SUPPORT_URL);
 
-    // Starter Mode: Focus applies preset patch immediately and supports Undo.
-    await userEvent.click(screen.getByRole('button', { name: 'Focus' }));
+    // Starter Mode: Calm applies preset patch immediately and supports Undo.
+    await userEvent.click(screen.getByRole('button', { name: 'Calm' }));
     await vi.waitFor(async () => {
       const saved = (await store.get('x/123/options')) as Record<string, unknown>;
       expect(saved.x_default_following).toBe(true);
       expect(saved.x_hide_grok).toBe(true);
+      expect(saved.x_hide_premium).toBe(true);
+      expect(saved.x_replies_media_mode).toBe('media-only');
     });
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await vi.waitFor(async () => {
@@ -242,39 +252,353 @@ describe('QuickPopup', () => {
     expect(screen.queryByRole('group', { name: 'Live effects' })).toBeNull();
   });
 
-  it('collapses Starter Modes for customized setups and requires inline confirmation before overwriting custom settings', async () => {
-    const store = inMemoryStore({
-      // Customized X setup: hides Grok & sidebar, does not match Clean/Focus/Minimal.
+  it('keeps Modes visible for customized setups, applies visible-only tweaks in 1 click, and confirms when overwriting 2+ hidden overrides with named categories', async () => {
+    // 1) Visible-only customization: flipping one Quick Control keeps Modes visible and applies Calm in 1 click.
+    const visibleOnlyStore = inMemoryStore({
       'x/123/options': {
         x_hide_sponsored: true,
         x_hide_suggested: false,
         x_hide_grok: true,
+      },
+    });
+    const first = renderXPopup(visibleOnlyStore);
+    await screen.findByText('Custom');
+    expect(screen.getByRole('button', { name: 'Calm' })).toBeTruthy();
+
+    // Hovering Focus previews its summary and highlights Quick Controls that will change.
+    await userEvent.hover(screen.getByRole('button', { name: 'Focus' }));
+    expect(screen.getByText(/Calm \+ removes right sidebar/i)).toBeTruthy();
+    expect(screen.getAllByText('→ On').length).toBeGreaterThanOrEqual(2);
+    await userEvent.unhover(screen.getByRole('button', { name: 'Focus' }));
+
+    // Clicking Calm applies immediately (0 hidden overrides) with Undo.
+    await userEvent.click(screen.getByRole('button', { name: 'Calm' }));
+    await vi.waitFor(async () => {
+      const saved = (await visibleOnlyStore.get('x/123/options')) as Record<string, unknown>;
+      expect(saved.x_default_following).toBe(true);
+      expect(saved.x_hide_premium).toBe(true);
+    });
+    first.unmount();
+
+    // 2) Single hidden override (below threshold=2) still applies in 1 click.
+    const oneHiddenStore = inMemoryStore({
+      'x/123/options': {
+        x_hide_sponsored: true,
+        x_hide_suggested: true,
+        x_hide_explore: true,
+      },
+    });
+    const oneHidden = renderXPopup(oneHiddenStore);
+    await screen.findByText('Custom');
+    await userEvent.click(screen.getByRole('button', { name: 'Clean' }));
+    await vi.waitFor(async () => {
+      const saved = (await oneHiddenStore.get('x/123/options')) as Record<string, unknown>;
+      expect(saved.x_hide_explore).toBe(false);
+    });
+    oneHidden.unmount();
+
+    // 3) Deep hidden customization (2+ hidden non-default overrides) arms named inline confirmation.
+    const hiddenStore = inMemoryStore({
+      'x/123/options': {
+        x_hide_sponsored: true,
+        x_hide_suggested: true,
+        x_hide_explore: true,
+        x_stop_autoplay: true,
+        x_replies_media_mode: 'media-only',
+        x_replies_hide_tag_only: true,
+      },
+    });
+    renderXPopup(hiddenStore);
+    await screen.findByText('Custom');
+    await userEvent.hover(screen.getByRole('button', { name: 'Clean' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Clean' }));
+
+    // First click arms confirmation, deduplicates shared Reply shields labels, and caps at "A, B & N more".
+    expect(
+      screen.getByText(/Clean: also resets Explore tab, Video autoplay & 1 more/i),
+    ).toBeTruthy();
+    const stillCustom = (await hiddenStore.get('x/123/options')) as Record<string, unknown>;
+    expect(stillCustom.x_hide_explore).toBe(true);
+
+    // Moving off the Mode bar and clicking Cancel must dismiss confirmation AND leave zero ghost hover preview.
+    await userEvent.unhover(screen.getByRole('button', { name: 'Clean' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.getByText(/Custom setup · Hover a mode to preview changes/i)).toBeTruthy();
+
+    // Re-arming and clicking Apply writes Clean, and Undo restores the hidden overrides.
+    await userEvent.click(screen.getByRole('button', { name: 'Clean' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await vi.waitFor(async () => {
+      const saved = (await hiddenStore.get('x/123/options')) as Record<string, unknown>;
+      expect(saved.x_hide_explore).toBe(false);
+      expect(saved.x_stop_autoplay).toBe(false);
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await vi.waitFor(async () => {
+      const saved = (await hiddenStore.get('x/123/options')) as Record<string, unknown>;
+      expect(saved.x_hide_explore).toBe(true);
+      expect(saved.x_stop_autoplay).toBe(true);
+    });
+  });
+
+  it('supports bundle prerequisites, stricter matchValues, hover deltas, inline choice controls, and YouTube speed bounds', async () => {
+    // Facebook with only hide_sponsored_posts switched off -> 1/2 partial bundle,
+    // plus custom home_feed='groups' renders a non-destructive badge outside the 3 inline pills.
+    const fbStore = inMemoryStore({
+      'facebook/1/options': { home_feed: 'groups', hide_sponsored_posts: false },
+    });
+    const fb = render(
+      <QuickPopup
+        store={fbStore}
+        activeTab={{
+          siteId: 'facebook',
+          displayName: 'Facebook',
+          storagePrefix: 'facebook/1',
+          enabled: true,
+          hiddenCount: 0,
+        }}
+        onOpenSettings={vi.fn()}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+
+    await screen.findByText('1/2');
+    expect(screen.getByText('Groups')).toBeTruthy();
+    const adsSwitch = screen.getByRole<HTMLInputElement>('checkbox', {
+      name: 'Hide ads & suggested',
+    });
+    expect(adsSwitch.indeterminate).toBe(true);
+    expect(adsSwitch.checked).toBe(false);
+
+    // Hovering Calm previews choice delta ("→ Friends") and partial Reels & Stories bundle ("→ 1/2").
+    await userEvent.hover(screen.getByRole('button', { name: 'Calm' }));
+    expect(screen.getByText('→ Friends')).toBeTruthy();
+    expect(screen.getByText('→ 1/2')).toBeTruthy();
+    await userEvent.unhover(screen.getByRole('button', { name: 'Calm' }));
+
+    // Clicking the partial bundle enables both sponsored & suggested without losing post_filters.
+    await userEvent.click(adsSwitch);
+    await vi.waitFor(async () => {
+      const saved = (await fbStore.get('facebook/1/options')) as Record<string, unknown>;
+      expect(saved.post_filters).toBe(true);
+      expect(saved.hide_sponsored_posts).toBe(true);
+      expect(saved.hide_suggested_posts).toBe(true);
+    });
+
+    // Clicking again turns both off while keeping post_filters intact (preserves custom Quick Mutes).
+    await userEvent.click(adsSwitch);
+    await vi.waitFor(async () => {
+      const saved = (await fbStore.get('facebook/1/options')) as Record<string, unknown>;
+      expect(saved.post_filters).toBe(true);
+      expect(saved.hide_sponsored_posts).toBe(false);
+      expect(saved.hide_suggested_posts).toBe(false);
+    });
+
+    // Switching Home feed inline pill updates home_feed cleanly.
+    await userEvent.click(screen.getByRole('button', { name: 'Friends' }));
+    await vi.waitFor(async () => {
+      const saved = (await fbStore.get('facebook/1/options')) as Record<string, unknown>;
+      expect(saved.home_feed).toBe('friends');
+    });
+    fb.unmount();
+
+    // Bundle prerequisite failure (post_filters=false) evaluates off even when child flags are true;
+    // Truth Social stricter Focus values (media_mode='all') still match reply-spam as 'on'.
+    const fbAdsBundle = SITE_QUICK_CONFIGS.facebook!.controls.find((c) => c.id === 'ads-suggested');
+    expect(fbAdsBundle?.kind).toBe('bundle');
+    if (fbAdsBundle?.kind === 'bundle') {
+      expect(
+        evaluateBundleControl(fbAdsBundle, {
+          post_filters: false,
+          hide_sponsored_posts: true,
+          hide_suggested_posts: true,
+        }),
+      ).toEqual({ state: 'off', activeCount: 0, totalCount: 2 });
+    }
+    const tsReplyBundle = SITE_QUICK_CONFIGS.truthsocial!.controls.find(
+      (c) => c.id === 'reply-spam',
+    );
+    expect(tsReplyBundle?.kind).toBe('bundle');
+    if (tsReplyBundle?.kind === 'bundle') {
+      const cleanPatch = SITE_QUICK_CONFIGS.truthsocial!.modes[0]!.patch;
+      const calmPatch = SITE_QUICK_CONFIGS.truthsocial!.modes[1]!.patch;
+      const focusPatch = SITE_QUICK_CONFIGS.truthsocial!.modes[2]!.patch;
+      // Clean, Calm, and Focus all block ALL media in Truth Social replies.
+      expect(cleanPatch.ts_replies_media_mode).toBe('all');
+      expect(calmPatch.ts_replies_media_mode).toBe('all');
+      expect(focusPatch.ts_replies_media_mode).toBe('all');
+      expect(evaluateBundleControl(tsReplyBundle, focusPatch)).toEqual({
+        state: 'on',
+        activeCount: 4,
+        totalCount: 4,
+      });
+      // Downgrade preview from Focus -> Clean shows partial 1/4 delta; -> defaults shows → Off.
+      const cleanProjected = {
+        ...SITE_QUICK_CONFIGS.truthsocial!.modeDefaults,
+        ...cleanPatch,
+      };
+      expect(previewControlModeDelta(tsReplyBundle, cleanProjected, focusPatch)).toEqual({
+        label: '→ 1/4',
+        tone: 'neutral',
+      });
+      expect(
+        previewControlModeDelta(
+          tsReplyBundle,
+          SITE_QUICK_CONFIGS.truthsocial!.modeDefaults,
+          focusPatch,
+        ),
+      ).toEqual({ label: '→ Off', tone: 'off' });
+    }
+    expect(formatHiddenOverrideSummary(['A', 'B', 'C', 'D'])).toBe('A, B & 2 more');
+
+    // YouTube stepped playback speed: Auto -> − steps to 0.75×, + from Auto steps to 1.25×, bounds clamp & disable, no-op reset on Auto.
+    const ytSpeedCfg = SITE_QUICK_CONFIGS.youtube!.videoSpeed;
+    expect(ytSpeedCfg?.kind).toBe('option-steps');
+    if (ytSpeedCfg?.kind === 'option-steps') {
+      expect(stepOptionSpeed(ytSpeedCfg, 'native', -1)).toBe('0.75');
+      expect(stepOptionSpeed(ytSpeedCfg, 'native', 1)).toBe('1.25');
+      expect(stepOptionSpeed(ytSpeedCfg, '0.5', -1)).toBe('0.5');
+      expect(stepOptionSpeed(ytSpeedCfg, '4', 1)).toBe('4');
+    }
+
+    const ytStore = inMemoryStore({ 'youtube/1/options': { yt_preferred_speed: 'native' } });
+    render(
+      <QuickPopup
+        store={ytStore}
+        activeTab={{
+          siteId: 'youtube',
+          displayName: 'YouTube',
+          storagePrefix: 'youtube/1',
+          enabled: true,
+          hiddenCount: 0,
+        }}
+        onOpenSettings={vi.fn()}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+    const resetBtn = await screen.findByRole('button', { name: 'Reset playback speed to Auto' });
+    expect(resetBtn.textContent).toBe('Auto');
+    // Reset while already Auto is a no-op (no toast).
+    await userEvent.click(resetBtn);
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+
+    // Decrease from Auto goes to 0.75×, then 0.5× disables the decrease button.
+    const decBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Decrease video speed' });
+    await userEvent.click(decBtn);
+    await vi.waitFor(() => expect(resetBtn.textContent).toBe('0.75×'));
+    await userEvent.click(decBtn);
+    await vi.waitFor(() => expect(decBtn.disabled).toBe(true));
+
+    // Resetting to Auto supports Undo back to 0.5×.
+    await userEvent.click(resetBtn);
+    await vi.waitFor(async () => {
+      const saved = (await ytStore.get('youtube/1/options')) as Record<string, unknown>;
+      expect(saved.yt_preferred_speed).toBe('native');
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await vi.waitFor(async () => {
+      const saved = (await ytStore.get('youtube/1/options')) as Record<string, unknown>;
+      expect(saved.yt_preferred_speed).toBe('0.5');
+    });
+  });
+
+  it('resets all site options, filters, theme, locators, and video speed to defaults with inline confirmation and Undo', async () => {
+    const customFilter = newFilter({
+      name: 'Mute spoilers',
+      conditions: [{ ...newCondition('text'), values: ['spoilers'] }],
+      actions: [{ kind: 'hide', note: true }],
+    });
+    const customTheme = applyThemePreset(DEFAULT_THEME_DOCUMENT, 'catppuccin-mocha');
+    const store = inMemoryStore({
+      'x/123/options': {
+        x_default_following: true,
+        x_hide_grok: true,
         x_hide_sidebar: true,
       },
+      [`x/123/${CUSTOM_FILTERS_KEY}`]: [customFilter],
+      [`x/123/${THEME_DATA_KEY}`]: customTheme,
+      'x/123/x_locators': { tweet: 'article.custom' },
+      [`x/123/${X_VIDEO_SPEED_KEY}`]: { rate: 1.75, custom: true },
     });
 
     renderXPopup(store);
+    await screen.findByText('Catppuccin Mocha');
 
-    // Starter Modes start collapsed behind "Custom · Presets ▾" so custom users aren't exposed to accidental clobbering.
-    const presetsToggle = await screen.findByRole('button', { name: /Custom · Presets/i });
-    expect(screen.queryByRole('button', { name: 'Focus' })).toBeNull();
-
-    // Expanding Presets reveals modes without modifying anything.
-    await userEvent.click(presetsToggle);
-    await userEvent.click(screen.getByRole('button', { name: 'Focus' }));
-
-    // First click only arms confirmation (zero writes yet) and reports changed + hidden setting counts.
-    expect(screen.getByText(/Focus: changes \d+ settings/i)).toBeTruthy();
-    const stillCustom = (await store.get('x/123/options')) as Record<string, unknown>;
-    expect(stillCustom.x_hide_sidebar).toBe(true);
-
-    // Confirming via Apply writes Focus and supports Undo back to custom settings.
-    await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
-    await vi.waitFor(async () => {
-      const saved = (await store.get('x/123/options')) as Record<string, unknown>;
-      expect(saved.x_default_following).toBe(true);
-      expect(saved.x_hide_sidebar).toBe(false);
+    // First click opens inline confirmation without mutating storage yet.
+    await userEvent.click(screen.getByRole('button', { name: 'Reset X (Twitter) to defaults' }));
+    expect(screen.getByText(/Reset all X \(Twitter\) options, filters & theme\?/i)).toBeTruthy();
+    expect(await store.get('x/123/options')).toEqual({
+      x_default_following: true,
+      x_hide_grok: true,
+      x_hide_sidebar: true,
     });
+
+    // Confirming clears every site store back to defaults.
+    await userEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+    await vi.waitFor(async () => {
+      expect(await store.get('x/123/options')).toEqual({});
+      expect(await store.get(`x/123/${CUSTOM_FILTERS_KEY}`)).toEqual([]);
+      expect((await readSavedXTheme(store)).id).toBe('default');
+      expect(await store.get('x/123/x_locators')).toEqual({});
+      expect(await store.get(`x/123/${X_VIDEO_SPEED_KEY}`)).toEqual({ rate: 1, custom: false });
+    });
+
+    // Clicking Undo restores the full prior snapshot cleanly.
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await vi.waitFor(async () => {
+      expect(await store.get('x/123/options')).toEqual({
+        x_default_following: true,
+        x_hide_grok: true,
+        x_hide_sidebar: true,
+      });
+      expect(readFilters(await store.get(`x/123/${CUSTOM_FILTERS_KEY}`))).toHaveLength(1);
+      expect((await readSavedXTheme(store)).id).toBe('catppuccin-mocha');
+      expect(await store.get('x/123/x_locators')).toEqual({ tweet: 'article.custom' });
+      expect(await store.get(`x/123/${X_VIDEO_SPEED_KEY}`)).toEqual({ rate: 1.75, custom: true });
+    });
+
+    // Switching tabs/sites dismisses any active Undo toast so stale cross-site Undo cannot fire.
+    await userEvent.click(screen.getByRole('button', { name: 'Calm' }));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('dismisses active Undo toasts when activeTab changes site or becomes unsupported', async () => {
+    const store = inMemoryStore({
+      'x/123/options': { x_hide_sponsored: true, x_hide_suggested: true },
+    });
+    const { rerender } = render(
+      <QuickPopup
+        store={store}
+        activeTab={{
+          siteId: 'x',
+          displayName: 'X (Twitter)',
+          storagePrefix: 'x/123',
+          enabled: true,
+          hiddenCount: 0,
+        }}
+        onOpenSettings={vi.fn()}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Calm' }));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+
+    rerender(
+      <QuickPopup
+        store={store}
+        activeTab={{
+          siteId: 'facebook',
+          displayName: 'Facebook',
+          storagePrefix: 'facebook/1',
+          enabled: true,
+          hiddenCount: 0,
+        }}
+        onOpenSettings={vi.fn()}
+        onOpenSiteUrl={vi.fn()}
+      />,
+    );
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull());
   });
 
   it('offers Pop out next to Keep Alive only when the host can pop the menu out', async () => {
@@ -318,14 +642,15 @@ describe('QuickPopup', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Keep Feed Sanity Alive' }));
     expect(onOpenSiteUrl).toHaveBeenCalledWith(SUPPORT_URL);
     expect(screen.getByText('Not active on this page')).toBeTruthy();
-    // Production sites (Facebook, X, YouTube) appear by default; disabled experimental sites stay hidden.
+    // Production sites appear by default; disabled experimental sites stay hidden.
     expect(screen.getByText('Facebook')).toBeTruthy();
     expect(screen.getByText('X (Twitter)')).toBeTruthy();
     expect(screen.getByText('YouTube')).toBeTruthy();
+    expect(screen.getByText('Hacker News')).toBeTruthy();
+    expect(screen.getByText('Truth Social')).toBeTruthy();
     expect(screen.queryByText('Instagram')).toBeNull();
     expect(screen.queryByText('Reddit')).toBeNull();
     expect(screen.queryByText('Gmail')).toBeNull();
-    expect(screen.queryByText('Hacker News')).toBeNull();
 
     // Enabling an experimental site via storage makes it appear live in the unsupported tab view,
     // and toggling it off keeps the row mounted in-session (preserving focus / 1-click undo) until reopen.
@@ -356,7 +681,7 @@ describe('QuickPopup', () => {
     expect(onOpenSiteUrl).toHaveBeenCalledWith('https://www.facebook.com/');
   });
 
-  it('matches every site adapter OptionSpec contract and round-trips Clean -> Focus -> Minimal -> Focus -> Clean', () => {
+  it('matches every site adapter OptionSpec contract and round-trips monotonic Clean -> Calm -> Focus -> Calm -> Clean', () => {
     const adapters = [
       facebookSite,
       xSite,
@@ -382,22 +707,112 @@ describe('QuickPopup', () => {
       }
       const specs = new Map(options.list());
 
-      for (const toggle of cfg.toggles) {
-        const spec = specs.get(toggle.key);
-        expect(spec, `${adapter.id} toggle ${toggle.key}`).toBeDefined();
-        expect(toggle.defaultValue).toBe(spec?.default);
+      for (const control of cfg.controls) {
+        if (control.kind === 'toggle') {
+          const spec = specs.get(control.key);
+          expect(spec, `${adapter.id} toggle ${control.key}`).toBeDefined();
+          expect(control.defaultValue).toBe(spec?.default);
+        } else if (control.kind === 'choice') {
+          const spec = specs.get(control.key);
+          expect(spec, `${adapter.id} choice ${control.key}`).toBeDefined();
+          expect(control.defaultValue).toBe(spec?.default);
+          for (const choice of control.choices) {
+            expect(
+              spec?.choices?.some((c) => c.value === choice.value),
+              `${adapter.id} choice ${control.key}=${choice.value}`,
+            ).toBe(true);
+          }
+          for (const otherVal of Object.keys(control.otherLabels ?? {})) {
+            expect(
+              spec?.choices?.some((c) => c.value === otherVal),
+              `${adapter.id} otherLabel ${control.key}=${otherVal}`,
+            ).toBe(true);
+          }
+        } else {
+          for (const [key, def] of Object.entries(control.defaults)) {
+            const spec = specs.get(key);
+            expect(spec, `${adapter.id} bundle ${control.id} default ${key}`).toBeDefined();
+            expect(def).toBe(spec?.default);
+          }
+          for (const patch of [control.onPatch, control.offPatch]) {
+            for (const [key, val] of Object.entries(patch)) {
+              const spec = specs.get(key);
+              expect(spec, `${adapter.id} bundle ${control.id} key ${key}`).toBeDefined();
+              expect(
+                Object.hasOwn(control.defaults, key),
+                `${adapter.id} bundle ${control.id} missing default for ${key}`,
+              ).toBe(true);
+              if (spec?.choices) {
+                expect(
+                  spec.choices.some((choice) => choice.value === val),
+                  `${adapter.id} bundle ${control.id} choice ${key}=${String(val)}`,
+                ).toBe(true);
+              }
+            }
+          }
+          for (const [key, accepted] of Object.entries(control.matchValues ?? {})) {
+            const spec = specs.get(key);
+            expect(spec, `${adapter.id} bundle ${control.id} matchValues key ${key}`).toBeDefined();
+            expect(
+              Object.hasOwn(control.offPatch, key),
+              `${adapter.id} bundle ${control.id} matchValues key ${key} must be in offPatch`,
+            ).toBe(true);
+            expect(
+              accepted.includes(control.onPatch[key]!),
+              `${adapter.id} bundle ${control.id} matchValues ${key} must include onPatch value`,
+            ).toBe(true);
+            if (spec?.choices) {
+              for (const val of accepted) {
+                expect(
+                  spec.choices.some((choice) => choice.value === val),
+                  `${adapter.id} bundle ${control.id} matchValues choice ${key}=${String(val)}`,
+                ).toBe(true);
+              }
+            }
+          }
+        }
       }
 
+      if (cfg.videoSpeed?.kind === 'option-steps') {
+        const spec = specs.get(cfg.videoSpeed.key);
+        expect(spec, `${adapter.id} speed ${cfg.videoSpeed.key}`).toBeDefined();
+        expect(cfg.videoSpeed.defaultValue).toBe(spec?.default);
+        expect(cfg.videoSpeed.neutralIndex).toBeGreaterThanOrEqual(0);
+        expect(cfg.videoSpeed.neutralIndex).toBeLessThan(cfg.videoSpeed.steps.length);
+        expect(cfg.videoSpeed.steps[cfg.videoSpeed.neutralIndex]?.value).toBe('1');
+        for (const step of cfg.videoSpeed.steps) {
+          expect(
+            spec?.choices?.some((c) => c.value === step.value),
+            `${adapter.id} speed step ${step.value}`,
+          ).toBe(true);
+        }
+      }
+
+      expect(cfg.locatorKey.length, `${adapter.id} locatorKey`).toBeGreaterThan(0);
+
+      const visibleKeys = getVisibleControlKeys(cfg.controls);
       for (const [key, def] of Object.entries(cfg.modeDefaults)) {
         const spec = specs.get(key);
         expect(spec, `${adapter.id} modeDefault ${key}`).toBeDefined();
         expect(def).toBe(spec?.default);
+        if (!visibleKeys.has(key)) {
+          expect(
+            cfg.optionLabels[key]?.trim().length ?? 0,
+            `${adapter.id} hidden modeDefault ${key} needs an optionLabels entry`,
+          ).toBeGreaterThan(0);
+        }
+      }
+      for (const labelKey of Object.keys(cfg.optionLabels)) {
+        expect(
+          Object.hasOwn(cfg.modeDefaults, labelKey),
+          `${adapter.id} stale optionLabels key ${labelKey}`,
+        ).toBe(true);
       }
 
-      // Every mode patch key must be registered and valid (including `choices`),
+      // Every mode patch key must be registered, declared in modeDefaults, and valid,
       // and applying `{ ...modeDefaults, ...mode.patch }` must round-trip cleanly!
       let state: Record<string, boolean | string | number> = {};
-      const sequence = ['clean', 'focus', 'minimal', 'focus', 'clean'] as const;
+      const sequence = ['clean', 'calm', 'focus', 'calm', 'clean'] as const;
       for (const modeId of sequence) {
         const mode = cfg.modes.find((m) => m.id === modeId);
         expect(mode).toBeDefined();
@@ -407,6 +822,10 @@ describe('QuickPopup', () => {
         for (const [key, val] of Object.entries(mode.patch)) {
           const spec = specs.get(key);
           expect(spec, `${adapter.id} ${modeId} patch key ${key}`).toBeDefined();
+          expect(
+            Object.hasOwn(cfg.modeDefaults, key),
+            `${adapter.id} ${modeId} missing modeDefault for ${key}`,
+          ).toBe(true);
           if (spec?.choices) {
             expect(
               spec.choices.some((choice) => choice.value === val),
@@ -416,6 +835,29 @@ describe('QuickPopup', () => {
         }
         state = { ...state, ...cfg.modeDefaults, ...mode.patch };
         expect(detectActiveMode(cfg.modes, state, cfg.modeDefaults)).toBe(modeId);
+      }
+
+      // Monotonicity check: any non-note boolean shield/clutter option enabled in an earlier tier
+      // must remain enabled in every stricter tier (Clean -> Calm -> Focus).
+      const [cleanMode, calmMode, focusMode] = cfg.modes;
+      expect(cleanMode && calmMode && focusMode).toBeTruthy();
+      if (cleanMode && calmMode && focusMode) {
+        const resolved = (m: typeof cleanMode) => ({ ...cfg.modeDefaults, ...m.patch });
+        const rClean = resolved(cleanMode);
+        const rCalm = resolved(calmMode);
+        const rFocus = resolved(focusMode);
+        for (const key of Object.keys(cfg.modeDefaults)) {
+          if (key === 'post_filters_notes') {
+            continue;
+          }
+          if (rClean[key] === true) {
+            expect(rCalm[key], `${adapter.id} Calm reverted ${key}`).toBe(true);
+            expect(rFocus[key], `${adapter.id} Focus reverted ${key}`).toBe(true);
+          }
+          if (rCalm[key] === true) {
+            expect(rFocus[key], `${adapter.id} Focus reverted ${key}`).toBe(true);
+          }
+        }
       }
     }
   });
@@ -571,7 +1013,12 @@ describe('QuickPopup', () => {
 
   it('isolates per-key hydration so mutating a hydrated key before load resolves keeps the local choice while sibling keys still hydrate', async () => {
     const backing = inMemoryStore({
-      'x/123/options': { x_hide_sponsored: true, x_hide_suggested: true, x_hide_grok: true },
+      'x/123/options': {
+        x_hide_sponsored: true,
+        x_hide_suggested: true,
+        x_hide_grok: true,
+        x_hide_premium: true,
+      },
       [`x/123/${THEME_DATA_KEY}`]: applyThemePreset(DEFAULT_THEME_DOCUMENT, 'warm-paper'),
     });
     let releaseLoad!: () => void;
@@ -619,7 +1066,7 @@ describe('QuickPopup', () => {
     releaseLoad();
     await vi.waitFor(() => {
       expect(
-        screen.getByRole<HTMLInputElement>('checkbox', { name: 'Hide Grok & drawer' }).checked,
+        screen.getByRole<HTMLInputElement>('checkbox', { name: 'Hide Grok & Premium' }).checked,
       ).toBe(true);
     });
     expect(screen.getByText('Catppuccin Mocha')).toBeTruthy();
@@ -680,7 +1127,7 @@ describe('QuickPopup', () => {
     );
 
     const grokToggle = await screen.findByRole<HTMLInputElement>('checkbox', {
-      name: 'Hide Grok & drawer',
+      name: 'Hide Grok & Premium',
     });
     expect(grokToggle.checked).toBe(false);
 

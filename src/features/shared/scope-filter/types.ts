@@ -99,6 +99,7 @@ export type ScopeFilterHostController = Pick<
   ItemFilterController,
   'ledger' | 'hasActiveRules' | 'isPaused' | 'setPaused' | 'togglePaused'
 > & {
+  readonly hasItems?: ItemFilterController['hasItems'];
   readonly isGuardTripped?: ItemFilterController['isGuardTripped'];
   readonly onFlush?: ItemFilterController['onFlush'];
 };

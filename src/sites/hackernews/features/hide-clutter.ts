@@ -9,6 +9,27 @@ import {
   HN_VOTE_ARROWS,
 } from '../selectors';
 
+// HN prints "name (<span id=karma>) | logout" with the brackets as bare text nodes, so hiding the
+// span alone leaves "name ()". Collapse the bare text and redraw the separator. Sizes are HN's own.
+const HEADER_KARMA_CSS = `
+.pagetop:has(> #karma) {
+  font-size: 0 !important;
+}
+.pagetop:has(> #karma) > a {
+  font-size: 10pt;
+}
+#karma ~ #logout::before {
+  content: '|';
+  display: inline-block;
+  margin: 0 4px;
+}
+@media only screen and (min-width: 300px) and (max-width: 750px) {
+  .pagetop:has(> #karma) > a {
+    font-size: 12px;
+  }
+}
+`.trim();
+
 /** Hides optional Hacker News UI clutter (vote arrows, ranks, scores, karma, footer, reply box) via zero-flash CSS rules. */
 export default createHideClutterFeature<HackerNewsPage>({
   id: 'hn_hide_clutter',
@@ -42,6 +63,7 @@ export default createHideClutterFeature<HackerNewsPage>({
       title: 'Header karma counter',
       description: 'Hide your karma count next to your username in the header.',
       keywords: ['karma', 'header', 'profile'],
+      companionCss: HEADER_KARMA_CSS,
     },
     {
       key: 'hn_hide_footer',

@@ -21,6 +21,8 @@ export interface ClutterRule {
   readonly matchesRoute?: (url: Location) => boolean;
   /** Optional static CSS rule injected immediately alongside dynamic `target` watchers to prevent flash. */
   readonly zeroFlashCss?: string;
+  /** Extra CSS emitted with the generated hide rule (no `target`), for text left around the hidden element. */
+  readonly companionCss?: string;
   /**
    * When provided, watches matching elements and hides the resolved container
    * via ref-counted `hideElement` (returning `null` skips the candidate). When
@@ -105,7 +107,7 @@ export function createHideClutterFeature<P extends ClutterPage>(config: {
           if (!selector) {
             return;
           }
-          const css = `${selector} { display: none !important; }`;
+          const css = `${selector} { display: none !important; }\n${rule.companionCss ?? ''}`;
           removeStyle = addStyleAcrossRoots(ruleScope, styleId, css, rootOpts);
         };
         applyCss();

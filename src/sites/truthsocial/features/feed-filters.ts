@@ -362,11 +362,7 @@ export default defineTruthSocialFeature({
           controller.setPaused(false),
         ),
       },
-      shouldMount: () =>
-        // On post pages, `ts_reply_filters` owns the lower-right dock slot.
-        showDock &&
-        truthSocialPageType() !== 'post' &&
-        (controller.isPaused() || controller.ledger.totalCount > 0),
+      // On post pages, `ts_reply_filters` owns the lower-right dock slot.
       canSchedule: () => showDock && truthSocialPageType() !== 'post',
       getExtraState: () => ({
         shields: shieldBinding.getState(),

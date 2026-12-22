@@ -64,18 +64,14 @@ function isVisibleRow(el: HTMLElement): boolean {
   );
 }
 
-/** Walks sibling rows in O(1) hops to find the next or previous visible matching row. */
-function stepSiblingRow(
-  current: HTMLElement,
-  forward: boolean,
-  rowClass: string,
-): HTMLElement | null {
+/** Walks sibling rows in O(1) hops to the next or previous visible story or comment row. */
+function stepSiblingRow(current: HTMLElement, forward: boolean): HTMLElement | null {
   let cursor = forward ? current.nextElementSibling : current.previousElementSibling;
   while (cursor) {
     if (
       cursor instanceof HTMLElement &&
       cursor.localName === 'tr' &&
-      cursor.classList.contains(rowClass) &&
+      cursor.classList.contains('athing') &&
       isVisibleRow(cursor)
     ) {
       return cursor;
@@ -206,11 +202,10 @@ export default defineHackerNewsFeature({
       };
 
       const findEdgeRow = (first: boolean): HTMLElement | null => {
-        const hasComments = page.doc.querySelector('table.comment-tree') !== null;
-        const rows = page
-          .locate(hasComments ? HN_COMMENT_ROW : HN_STORY_ROW)
-          .all(page.doc)
-          .filter((el): el is HTMLElement => el instanceof HTMLElement && isVisibleRow(el));
+        const comments = page.locate(HN_COMMENT_ROW).all(page.doc);
+        const rows = (
+          comments.length > 0 ? comments : page.locate(HN_STORY_ROW).all(page.doc)
+        ).filter((el): el is HTMLElement => el instanceof HTMLElement && isVisibleRow(el));
         return first ? (rows[0] ?? null) : (rows.at(-1) ?? null);
       };
 
@@ -257,13 +252,10 @@ export default defineHackerNewsFeature({
         const { key } = event;
         if (key === 'j' || key === 'k') {
           const forward = key === 'j';
-          let next: HTMLElement | null;
-          if (focused && isVisibleRow(focused)) {
-            const rowClass = focused.classList.contains('comtr') ? 'comtr' : 'submission';
-            next = stepSiblingRow(focused, forward, rowClass) ?? focused;
-          } else {
-            next = findEdgeRow(forward);
-          }
+          const next =
+            focused && isVisibleRow(focused)
+              ? (stepSiblingRow(focused, forward) ?? focused)
+              : findEdgeRow(forward);
           if (next) {
             event.preventDefault();
             setFocused(next);

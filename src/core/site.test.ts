@@ -9,6 +9,7 @@ import { createBridgeActiveToggle } from './bind';
 import { PageBridge } from './bridge';
 import { defineFeature } from './feature';
 import { CUSTOM_FILTERS_KEY } from './filter-types';
+import { ONBOARDING_STATE_KEY } from './onboarding';
 import { servePageWorld } from './page-world';
 import { SITE_INSTANCE_REPLACE_EVENT, SiteRegistry, scrubCommonPii, startSite } from './site';
 import { readSiteEnabledHint, writeSiteEnabledHint } from './site-hint';
@@ -656,11 +657,14 @@ describe('SiteRegistry, capabilities, and startSite', () => {
       installPageWorld: () => Promise.resolve(),
     };
 
-    // Enabled extension site with valid account ID records `v2/site-account/facebook`.
+    // Enabled extension site with valid account ID records `v2/site-account/facebook` exactly once.
     await startSite(makeAdapter('facebook', '1000123'), extPlatform);
     await vi.waitFor(async () =>
       expect(await store.get(siteAccountStorageKey('facebook'))).toBe('1000123'),
     );
+    expect(
+      setSpy.mock.calls.filter(([key]) => key === siteAccountStorageKey('facebook')),
+    ).toHaveLength(1);
 
     // Repeat boot with identical account ID skips redundant write.
     setSpy.mockClear();
@@ -668,16 +672,82 @@ describe('SiteRegistry, capabilities, and startSite', () => {
     await Promise.resolve();
     expect(setSpy).not.toHaveBeenCalledWith(siteAccountStorageKey('facebook'), expect.anything());
 
-    // Anonymous account, slash-containing ID, disabled site, and userscript (no onPopupStateRequest) do not write.
+    // Anonymous account, slash-containing ID, userscript (no onPopupStateRequest), and disabled site do not write.
     await startSite(makeAdapter('x', 'anonymous'), extPlatform);
     await startSite(makeAdapter('x', 'bad/id'), extPlatform);
-    await store.set(SITES_STORAGE_KEY, { reddit: false });
-    await startSite(makeAdapter('reddit', 'u42'), extPlatform);
     const { onPopupStateRequest: _, ...userscriptStub } = extPlatform;
     await startSite(makeAdapter('gmail', 'u0'), userscriptStub);
+    await store.set(SITES_STORAGE_KEY, { reddit: false });
+    await startSite(makeAdapter('reddit', 'u42'), extPlatform);
     await Promise.resolve();
     expect(await store.get(siteAccountStorageKey('x'))).toBeUndefined();
     expect(await store.get(siteAccountStorageKey('reddit'))).toBeUndefined();
     expect(await store.get(siteAccountStorageKey('gmail'))).toBeUndefined();
+
+    // Enabling an initially-disabled site live records its active account slot immediately.
+    await store.set(SITES_STORAGE_KEY, { reddit: true });
+    await vi.waitFor(async () =>
+      expect(await store.get(siteAccountStorageKey('reddit'))).toBe('u42'),
+    );
+  });
+
+  it('seeds onboarding starter-mode defaults on first visit without overwriting pre-existing saved options', async () => {
+    const store = inMemoryStore({
+      [ONBOARDING_STATE_KEY]: {
+        starterMode: 'focus',
+        siteDefaults: {
+          facebook: { hide_reels: true, hide_stories: true },
+        },
+      },
+    });
+    const observed: Array<boolean> = [];
+    const feature = defineFeature({
+      id: 'reels_test',
+      options: {
+        hide_reels: {
+          section: 'Feed',
+          title: 'Hide reels',
+          description: 'Test option',
+          default: false,
+        },
+      },
+      setup({ options }) {
+        observed.push(options.get('hide_reels'));
+      },
+    });
+    const makeSite = (accountId: string): SiteAdapter => ({
+      id: 'facebook',
+      displayName: 'Facebook',
+      matchesHost: () => true,
+      themeCss: '',
+      accountId: () => accountId,
+      scrubPii: scrubCommonPii,
+      createPage: () => () => ({}),
+      features: [feature],
+      createPanels: () => [],
+    });
+    const platform = {
+      build: 'test',
+      store,
+      setBadge: () => undefined,
+      onOpenOptions: () => () => undefined,
+      installPageWorld: () => Promise.resolve(),
+    };
+
+    // First visit for a fresh account seeds options from `v2/onboarding.siteDefaults`.
+    await startSite(makeSite('user-new'), platform);
+    expect(observed).toEqual([true]);
+    expect(await store.get('v2/facebook/user-new/options')).toEqual({
+      hide_reels: true,
+      hide_stories: true,
+    });
+
+    // An account with pre-existing saved options is never overwritten by onboarding seeds.
+    await store.set('v2/facebook/user-existing/options', { hide_reels: false });
+    await startSite(makeSite('user-existing'), platform);
+    expect(observed).toEqual([true, false]);
+    expect(await store.get('v2/facebook/user-existing/options')).toEqual({
+      hide_reels: false,
+    });
   });
 });

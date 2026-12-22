@@ -139,8 +139,6 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
     displayName: 'Hacker News',
     description:
       'Filters stories by keyword, domain, author, points, comments, or age, collapses deep comment trees, trims clutter, and brings dark themes to HN.',
-    access: 'optional',
-    experimental: true,
     matches: HACKERNEWS_MATCHES,
     excludeMatches: HACKERNEWS_EXCLUDE_MATCHES,
     excludeGlobs: [],
@@ -150,8 +148,6 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
     displayName: 'Truth Social',
     description:
       'Blocks ads, Truth+ promos, and distractions, filters image-only and emoji-spam posts and replies, adds video controls & saves, and themes Truth Social.',
-    access: 'optional',
-    experimental: true,
     matches: TRUTHSOCIAL_MATCHES,
     excludeMatches: TRUTHSOCIAL_EXCLUDE_MATCHES,
     excludeGlobs: [],

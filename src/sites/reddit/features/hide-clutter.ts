@@ -39,6 +39,7 @@ export default createHideClutterFeature<RedditPage>({
       spec: REDDIT_PROMO_BANNER,
       title: 'App promos and signup drawers',
       description: 'Install-app banners, signup prompts, and promotional overlays.',
+      default: true,
     },
   ],
 });

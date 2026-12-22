@@ -1,6 +1,6 @@
 # Verifying a Feed Sanity download
 
-Feed Sanity runs on your Facebook, X, Instagram, Reddit and Gmail pages, so a tampered copy could read whatever those pages show. Install only from the places listed here, and check any file you download by hand.
+Feed Sanity runs on your Facebook, X, YouTube, Hacker News, Truth Social, Instagram, Reddit and Gmail pages, so a tampered copy could read whatever those pages show. Install only from the places listed here, and check any file you download by hand.
 
 ## Where the real Feed Sanity comes from
 

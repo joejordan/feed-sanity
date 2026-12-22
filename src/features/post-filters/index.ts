@@ -152,6 +152,7 @@ class Filtering {
       controller: {
         ledger: this.#ledger,
         hasActiveRules: () => true,
+        hasItems: () => this.#hasFilteredPosts(),
         isPaused: () => this.#paused,
         setPaused: (next) => this.#setPaused(next),
         togglePaused: () => this.#setPaused(!this.#paused),
@@ -178,7 +179,6 @@ class Filtering {
           () => this.#setPaused(false),
         ),
       },
-      shouldMount: () => this.#settings.showDock && (this.#paused || this.#ledger.totalCount > 0),
       canSchedule: () => this.#settings.showDock,
       getExtraState: () => {
         this.#dockToggles[0].checked = this.#settings.suggested;
@@ -279,6 +279,16 @@ class Filtering {
       return;
     }
     this.#dockHost.flush();
+  }
+
+  /** Whether a mounted post is on a kind of page that the settings filter. */
+  #hasFilteredPosts(): boolean {
+    for (const state of this.#states.values()) {
+      if (filtersPageType(this.#settings, state.pageType)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #setPaused(nextPaused: boolean): void {

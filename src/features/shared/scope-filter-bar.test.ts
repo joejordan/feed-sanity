@@ -208,7 +208,9 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     const adLink = document.createElement('a');
     adLink.href = '/promo/status/501';
     const tracking = document.createElement('div');
-    tracking.dataset.testid = 'placementTracking';
+    const adLabel = document.createElement('span');
+    adLabel.textContent = 'Ad';
+    tracking.append(adLabel);
     adTweet.append(adLink, tracking);
     document.body.append(adTweet);
 
@@ -436,7 +438,9 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
     const adLink = document.createElement('a');
     adLink.href = '/promo/status/601';
     const tracking = document.createElement('div');
-    tracking.dataset.testid = 'placementTracking';
+    const adLabel = document.createElement('span');
+    adLabel.textContent = 'Ad';
+    tracking.append(adLabel);
     adTweet.append(adLink, tracking);
     document.body.append(adTweet);
 
@@ -620,6 +624,7 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       onFlush: () => () => undefined,
       hasActiveRules: () => false,
       isPaused: () => paused,
+      hasItems: () => true,
       isGuardTripped: () => false,
       setPaused,
       togglePaused: () => setPaused(!paused),

@@ -337,6 +337,7 @@ export async function startSite<P, F extends PageFactory<P>>(
     ? [
         SITES_STORAGE_KEY,
         EXPERIMENTAL_SITES_KEY,
+        ONBOARDING_STATE_KEY,
         ...(shouldRecordAccount ? [siteAccountKey] : []),
         `${bootPrefix}/options`,
         `${bootPrefix}/${CUSTOM_FILTERS_KEY}`,
@@ -380,6 +381,7 @@ export async function startSite<P, F extends PageFactory<P>>(
   let active = false;
   let generation = 0;
   let initialBootDone = false;
+  let onboardingSeedChecked = false;
   let activeSync: Promise<string[]> = Promise.resolve([]);
   const waitForSiteSync = async (targetSiteId: string): Promise<void> => {
     if (targetSiteId !== site.id) {
@@ -818,6 +820,21 @@ export async function startSite<P, F extends PageFactory<P>>(
   };
   registerCleanup(cancelDisarm);
 
+  const recordActiveAccount = (): void => {
+    if (!shouldRecordAccount || disposed) {
+      return;
+    }
+    void bootStore
+      .get(siteAccountKey)
+      .then((raw) => {
+        if (disposed || readStoredAccountId(raw) === bootAccountId) {
+          return;
+        }
+        return platform.store.set(siteAccountKey, bootAccountId);
+      })
+      .catch(() => undefined);
+  };
+
   if (!initialEnabled) {
     writeSiteEnabledHint(site.id, false);
     // Discard unconsumed preloaded keys so re-enabling or opening Options later
@@ -846,18 +863,6 @@ export async function startSite<P, F extends PageFactory<P>>(
       clearEarlyThemeStyle();
     }
     emitBadge(PAUSED_BADGE);
-  } else if (shouldRecordAccount) {
-    // Record this site's active account slot atomically under its own per-site
-    // key so concurrent multi-tab boots never contend on a shared map.
-    void bootStore
-      .get(siteAccountKey)
-      .then((raw) => {
-        if (disposed || readStoredAccountId(raw) === bootAccountId) {
-          return;
-        }
-        return platform.store.set(siteAccountKey, bootAccountId);
-      })
-      .catch(() => undefined);
   }
 
   const deactivate = (): void => {
@@ -898,10 +903,38 @@ export async function startSite<P, F extends PageFactory<P>>(
     }
     cancelDisarm();
     writeSiteEnabledHint(site.id, true);
+    recordActiveAccount();
     if (liveToggle) {
       await yieldToPaint();
       if (disposed || token !== generation) {
         return [];
+      }
+    }
+    if (!onboardingSeedChecked) {
+      try {
+        const onboardingRaw = await bootStore.get(ONBOARDING_STATE_KEY);
+        if (disposed || token !== generation) {
+          return [];
+        }
+        const seed = readOnboardingSiteDefaults(onboardingRaw, site.id);
+        if (seed) {
+          const existingOptions = await bootStore.get(`${bootPrefix}/options`);
+          if (disposed || token !== generation) {
+            return [];
+          }
+          if (existingOptions === undefined) {
+            await bootStore.set(`${bootPrefix}/options`, seed);
+            if (disposed || token !== generation) {
+              return [];
+            }
+          }
+        }
+        onboardingSeedChecked = true;
+      } catch {
+        if (disposed || token !== generation) {
+          return [];
+        }
+        onboardingSeedChecked = true;
       }
     }
     const current = ensureRuntime();

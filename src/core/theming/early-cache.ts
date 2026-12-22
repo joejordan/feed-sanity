@@ -4,6 +4,7 @@ import { THEME_LAYER_ORDER } from './types';
 export const THEME_STYLE_ID = 'feed_sanity_user_theme';
 export const LAYER_ORDER_STYLE_ID = 'feed_sanity_layer_order';
 export const DARKREADER_LOCK_META_ID = 'feed_sanity_darkreader_lock';
+export const DARKREADER_STYLE_SELECTOR = 'style.darkreader';
 
 const EARLY_THEME_CACHE_PREFIX = '__fs_early_theme__:';
 const MAX_EARLY_CACHE_CHARS = 128_000;

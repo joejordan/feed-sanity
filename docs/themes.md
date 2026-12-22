@@ -2,7 +2,7 @@
 
 Feed Sanity themes use a single self-contained `.fstheme.json` format (`ThemeSpec` v2) validated locally against [`docs/schemas/fstheme.schema.json`](./schemas/fstheme.schema.json).
 
-Every theme runs across Facebook, X, Instagram, Reddit, and Gmail with zero runtime `eval`, strict Trusted Types compliance, automatic WCAG contrast checking, and progressive rendering tiers:
+Every theme runs across Facebook, X, YouTube, Hacker News, Truth Social, Instagram, Reddit, and Gmail with zero runtime `eval`, strict Trusted Types compliance, automatic WCAG contrast checking, and progressive rendering tiers:
 
 | Tier | Runtime Cost | What You Author |
 | --- | --- | --- |

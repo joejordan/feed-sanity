@@ -14,7 +14,15 @@ import { createNetworkTap } from '../../engines/network-tap';
 import { inspectReactElementStructure, isObject, walkFiberUp } from '../../engines/react';
 import { watchOpenShadowAttachments } from '../../engines/shadow';
 
-export interface XTweetMeta {
+/** What the tweet's own data says is attached, which X draws about a second after the tweet. */
+export interface XTweetAttachments {
+  readonly hasImage: boolean;
+  readonly hasVideo: boolean;
+  /** Address of a website card, or null for none, a poll, or a card of X's own (such as a Space). */
+  readonly linkCardUrl: string | null;
+}
+
+export interface XTweetMeta extends XTweetAttachments {
   readonly id: string | null;
   readonly isAd: boolean;
   readonly isSuggested: boolean;
@@ -134,8 +142,26 @@ export function stripPromotedFromTimelineJson(
   return { text: JSON.stringify(parsed), removed };
 }
 
+const WEBSITE_CARD_NAME = /^(?:summary|player|app)/;
+const NO_ATTACHMENTS: XTweetAttachments = { hasImage: false, hasVideo: false, linkCardUrl: null };
+
+/** Reads the outer tweet's attachments. A quoted tweet keeps its own under `quoted_status`. */
+function readTweetAttachments(tweet: Record<string, unknown>): XTweetAttachments {
+  const entities = isObject(tweet.extended_entities) ? tweet.extended_entities : tweet.entities;
+  const media = isObject(entities) && Array.isArray(entities.media) ? entities.media : [];
+  const types = media.map((entry: unknown) => (isObject(entry) ? entry.type : undefined));
+  const card = isObject(tweet.card) ? tweet.card : undefined;
+  const isWebsiteCard = typeof card?.name === 'string' && WEBSITE_CARD_NAME.test(card.name);
+  return {
+    hasImage: types.includes('photo'),
+    hasVideo: types.includes('video') || types.includes('animated_gif'),
+    linkCardUrl: isWebsiteCard && typeof card.url === 'string' ? card.url : null,
+  };
+}
+
 function readTweetMetaFromFiber(element: Element): XTweetMeta {
   let id: string | null = null;
+  let attachments = NO_ATTACHMENTS;
   let isAd = false;
   let isSuggested = false;
 
@@ -159,6 +185,7 @@ function readTweetMetaFromFiber(element: Element): XTweetMeta {
         const rawId = props.tweet.id_str ?? props.tweet.rest_id;
         if (typeof rawId === 'string' && rawId.length > 0) {
           id = rawId;
+          attachments = readTweetAttachments(props.tweet);
         }
       }
       return id && isAd && isSuggested ? true : undefined;
@@ -166,7 +193,7 @@ function readTweetMetaFromFiber(element: Element): XTweetMeta {
     FIBER_DEPTH,
   );
 
-  return { id, isAd, isSuggested };
+  return { id, isAd, isSuggested, ...attachments };
 }
 
 export interface XPageWorldHandle {

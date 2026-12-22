@@ -37,7 +37,7 @@ describe('splitSiteHostPermissions', () => {
     const optionalIds = SITE_MANIFEST.filter((site) => site.access === 'optional').map(
       (site) => site.id,
     );
-    expect(optionalIds).toEqual(['instagram', 'reddit', 'gmail', 'hackernews', 'truthsocial']);
+    expect(optionalIds).toEqual(['instagram', 'reddit', 'gmail']);
     for (const browser of ['chrome', 'firefox']) {
       expect(splitSiteHostPermissions(browser)).toEqual({
         required: [
@@ -46,6 +46,9 @@ describe('splitSiteHostPermissions', () => {
           'https://twitter.com/*',
           'https://www.youtube.com/*',
           'https://youtube.com/*',
+          'https://news.ycombinator.com/*',
+          'https://truthsocial.com/*',
+          'https://www.truthsocial.com/*',
         ],
         optional: [
           'https://www.instagram.com/*',
@@ -53,9 +56,6 @@ describe('splitSiteHostPermissions', () => {
           'https://reddit.com/*',
           'https://sh.reddit.com/*',
           'https://mail.google.com/*',
-          'https://news.ycombinator.com/*',
-          'https://truthsocial.com/*',
-          'https://www.truthsocial.com/*',
         ],
       });
     }
@@ -71,8 +71,6 @@ describe('splitSiteHostPermissions', () => {
       'instagram',
       'reddit',
       'gmail',
-      'hackernews',
-      'truthsocial',
     ]);
     expect(runtimeGrantSites('safari')).toEqual([]);
     expect(runtimeGrantSites('firefox', SITES)).toEqual([OPTIONAL_SITE]);

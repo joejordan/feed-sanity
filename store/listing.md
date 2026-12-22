@@ -19,7 +19,7 @@ Filter, tidy and theme your social feeds and Gmail. Hide ads and clutter, contro
 
 ## Description
 
-Feed Sanity puts you back in charge of your feeds. It works with Facebook, X, Instagram, Reddit and Gmail.
+Feed Sanity puts you back in charge of your feeds. It works with Facebook, X, YouTube, Hacker News and Truth Social, with experimental support for Instagram, Reddit and Gmail.
 
 Hide what you don't want to see. Suggested posts, sponsored posts, Reels and Stories bars, and the clutter around the feed go away with one switch each. Keyword filters and a full rule editor handle the rest: hide, highlight or tag posts by text, author or age.
 
@@ -31,9 +31,9 @@ Make it yours. Pick a color theme or a live animated theme, change fonts and acc
 
 Private by design. Feed Sanity has no account, no server and no analytics. Your settings and filters stay in your browser. The code is open source under the GPL: https://github.com/joejordan/feed-sanity
 
-Instagram, Reddit and Gmail support is experimental and starts switched off.
+The experimental sites start switched off, and Feed Sanity asks for access to one only when you turn it on.
 
-Feed Sanity is an independent project. It is not affiliated with or endorsed by Meta, X Corp., Reddit or Google.
+Feed Sanity is an independent project. It is not affiliated with or endorsed by Meta, X Corp., Google, Y Combinator, Truth Social or Reddit.
 
 ## Category
 

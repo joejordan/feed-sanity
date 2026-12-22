@@ -882,10 +882,12 @@ export function OptionsDialog({
                       ) : (
                         <span className="fs-spinner" aria-hidden="true" />
                       )}
-                      {togglingSite === 'enabling' && 'Enabling…'}
-                      {togglingSite === 'disabling' && 'Pausing…'}
-                      {togglingSite === null &&
-                        (enabledHere ? 'Active on this site' : 'Paused here')}
+                      <span className="site-status-label">
+                        {togglingSite === 'enabling' && 'Enabling…'}
+                        {togglingSite === 'disabling' && 'Pausing…'}
+                        {togglingSite === null &&
+                          (enabledHere ? 'Active on this site' : 'Paused here')}
+                      </span>
                     </span>
                   )}
                 </div>
@@ -910,7 +912,7 @@ export function OptionsDialog({
           >
             <span className="search-trigger-left">
               <UiIcon name="search" size={14} />
-              <span>Search…</span>
+              <span className="search-trigger-label">Search…</span>
             </span>
             <span className="kbd" aria-hidden="true">
               {SEARCH_SHORTCUT_LABEL}

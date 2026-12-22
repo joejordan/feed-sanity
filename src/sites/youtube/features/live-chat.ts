@@ -720,7 +720,6 @@ export default defineYouTubeFeature({
           scopeTitle: 'Live Chat',
           dockObstacleSelector: YT_LIVE_CHAT_OBSTACLE_SELECTOR,
         },
-        shouldMount: () => showDock && (controller.isPaused() || controller.ledger.totalCount > 0),
         canSchedule: () => showDock,
         getExtraState: () => ({
           extraToggles: toggles.dockItems(),

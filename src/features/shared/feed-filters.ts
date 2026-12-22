@@ -358,19 +358,7 @@ export function createFeedFiltersFeature<P extends FeedFilterablePage>(
                 : {}),
             },
             ...(patchFeedShields ? { handlers: { patchShields: patchFeedShields } } : {}),
-            shouldMount: () => {
-              const onAllowedRoute = dockConfig.shouldShowOnRoute
-                ? dockConfig.shouldShowOnRoute(page)
-                : true;
-              return (
-                showDock &&
-                onAllowedRoute &&
-                (controller.isPaused() || controller.ledger.totalCount > 0)
-              );
-            },
-            canSchedule: () =>
-              showDock &&
-              (dockConfig.shouldShowOnRoute ? dockConfig.shouldShowOnRoute(page) : true),
+            canSchedule: () => showDock && dockConfig.shouldShowOnRoute?.(page) !== false,
             getExtraState: () => ({
               ...(shieldsConfig ? { shields: currentShieldState() } : {}),
               extraToggles: toggles.dockItems(),

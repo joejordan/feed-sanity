@@ -2,7 +2,7 @@
   "name": "feed-sanity",
   "version": "1.0.0",
   "private": true,
-  "description": "Filter, tidy, and theme Facebook, X, Instagram, Reddit, and Gmail.",
+  "description": "Filter, tidy, and theme Facebook, X, YouTube, Hacker News, Truth Social, and more.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "packageManager": "pnpm@10.33.2",

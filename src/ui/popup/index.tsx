@@ -86,7 +86,12 @@ export function openQuickPopup(request: QuickPopupRequest): void {
 
 export type { QuickPopupProps } from './quick-popup';
 export type {
-  QuickToggleSpec,
+  QuickBundleControl,
+  QuickChoiceControl,
+  QuickChoiceOption,
+  QuickControlSpec,
+  QuickToggleControl,
+  QuickVideoSpeedConfig,
   SiteQuickConfig,
   StarterModeId,
   StarterModeSpec,

@@ -1,16 +1,16 @@
 # Release notes
 
-Feed Sanity is a multi-site extension and userscript for **Facebook**, **X (Twitter)**, **Instagram**, **Reddit**, and **Gmail**.
+Feed Sanity is a multi-site extension and userscript for **Facebook**, **X (Twitter)**, **YouTube**, **Hacker News**, and **Truth Social**, with experimental support for **Instagram**, **Reddit**, and **Gmail**.
 
 Nothing has been published to stores yet. The version in `package.json` is `1.0.0`, and this document reflects `master` as of 2026-11-27.
 
 ## Summary
 
-- **Five supported sites on one architecture**: Facebook, X, Instagram, Reddit, and Gmail, built from one TypeScript codebase into a Firefox MV2 extension, a Chrome MV3 extension, a Safari MV3 extension, and a single-file userscript.
+- **Eight sites on one architecture**: Facebook, X, YouTube, Hacker News, and Truth Social are on by default; Instagram, Reddit, and Gmail are experimental and start switched off. All are built from one TypeScript codebase into a Firefox MV2 extension, a Chrome MV3 extension, a Safari MV3 extension, and a single-file userscript.
 - **Quick Control Center & Standalone Settings**: Toolbar popup (and draggable userscript overlay) with Starter Modes (`Default`, `Clean`, `Focus`, `Minimal`), per-site toggles, Quick Mute, quick theme swatches, `My Themes` strip, polarity toggle, `Apply to all sites`, and instant-apply Undo toasts, synced live with the full-window standalone Settings page.
 - **Unified 3-tier theming (`ThemeDocumentV1`)**: Canonical `.fstheme.json` theme documents (file or HTTPS URL import) powering `My Themes`, curated `Live Themes`, static `Color Themes`, 10 animated backdrop engines, surface finishes, click FX, Tier 2 declarative multi-layer scenes, Tier 3 opt-in sandboxed GLSL fragment shaders, an adaptive CSSOM compiler, and an on-demand WCAG contrast/layout auto-healer.
 - **Facebook**: Post detection, post filters (hide, keep, style, replace text, mark read, with optional notes in place of hidden posts), hide suggested posts and ads, Hide Reels bar and Hide Stories bar across all feeds, read posts (a read button on each post, Shift+Click to mark everything above, Undo, and a floating read bar), Home feed switcher, stop automatic feed refreshes, video scrubber, click-to-pause, video download, story controls, and a custom stylesheet option.
-- **Cross-site cleanup & video tools**: Default-to-Following feeds, clutter removal, filter rules, and video controls/downloads across X, Instagram, Reddit, and Gmail.
+- **Cross-site cleanup & video tools**: Default-to-Following feeds, clutter removal, filter rules, and video controls/downloads across the other sites.
 - **Verification**: 1,087 unit tests across 125 test files and 71 Playwright end-to-end tests pass alongside strict TypeScript checks, Biome lint, Firefox MV2 smoke tests, and all four build targets.
 
 ## Architecture & core platform
@@ -48,7 +48,7 @@ Every built-in Color Theme, curated Live Theme, user customization, and imported
 
 ### Facebook
 
-- **Post filters**: Keyword hiding, full rule engine (text, element, weekday and age conditions; hide, keep visible, CSS, class, text replace), live re-filtering on post updates, hide suggested posts (on by default), hide ads via page-world React data (off by default), and an optional hidden-post placeholder toggle under Quick Shields.
+- **Post filters**: Keyword hiding, full rule engine (text, element, weekday and age conditions; hide, keep visible, CSS, class, text replace), live re-filtering on post updates, hide suggested posts (on by default), hide ads via page-world React data (on by default), and an optional hidden-post placeholder toggle under Quick Shields.
 - **Read posts**: A read button in each post's header (with a fallback spot when a post has no header row), Shift+Click to mark a post and everything above it as read, compact read notes with Show and Mark unread, a floating read bar with Show/Hide read and Undo, and read history that expires after a set number of days.
 - **Feeds & stability**: Home feed menu (Home, Friends, Favorites, Groups, Pages, Most recent), always-on **Hide Reels bar** and **Hide Stories bar** toggles across all feeds, and stop automatic feed refreshes / stale-session redirects.
 - **Videos & stories**: Bottom video scrubber, click-to-pause (double-click opens viewer), one-click `.mp4` download, story scrubber/pause/download, and keeping stories playing while hovering the story list.
@@ -58,15 +58,27 @@ Every built-in Color Theme, curated Live Theme, user customization, and imported
 
 - Default to Following feed, hide clutter (Grok, Premium upsells, Trends/Who to follow), custom feed filters, video scrubber/controls, customizable video playback speed with popup stepper, and full theming + Display notice.
 
-### Instagram
+### YouTube
+
+- Hide feed ads, Mixes, watched videos, Shorts, and AI clutter, Watch player and Live Chat controls, and full theming.
+
+### Hacker News
+
+- Story filters (keyword, domain, author, points, comments, age), hide YC job posts and downvoted comments, collapse deep replies, `[OP]` badges, front page choice, wider layout, keyboard navigation, and full theming. The site's CSP blocks external stylesheets, so custom CSS has to be typed into Appearance.
+
+### Truth Social
+
+- Hide ads, Truth+ promos, and sidebar clutter, post and reply filters (media, links, tags, mentions, emoji spam), default Home tab and reply sort, `OP` badges, video controls, video download, and full theming. The site's CSP blocks external stylesheets here too.
+
+### Instagram (experimental)
 
 - Default to Following feed, hide clutter (suggested posts, Reels/Threads/Explore upsells), feed filters, video controls, video download, and full theming.
 
-### Reddit
+### Reddit (experimental)
 
 - Hide clutter (promoted posts, sidebar clutter, app prompts), feed filters, video controls, and full theming (including Shadow DOM Web Components).
 
-### Gmail
+### Gmail (experimental)
 
 - Hide clutter, thread filters, full theming, and strict Trusted Types CSP compatibility.
 

@@ -79,7 +79,7 @@ export default createHideClutterFeature<YouTubePage>({
       group: 'Watch Page',
       title: 'Hide AI Ask buttons & panel',
       description:
-        'Hide YouTube AI Ask buttons under the video and inside the player, plus the Ask side panel.',
+        'Hide YouTube AI Ask buttons in the search box, under the video and inside the player, plus the Ask side panel.',
       keywords: ['ai', 'ask', 'gemini', 'youchat', 'assistant'],
       zeroFlashCss:
         'ytd-engagement-panel-section-list-renderer[target-id="PAyouchat"] { display: none !important; }',

@@ -2,6 +2,7 @@ import { OPTIONS_TITLE } from '../project';
 import { LIVE_THEMES } from '../src/core/theme-effects/live-themes';
 import { applyLiveTheme, DEFAULT_THEME_DOCUMENT } from '../src/core/theming/config';
 import { THEME_LIBRARY_KEY } from '../src/core/theming/library';
+import { THEME_FONT_STACKS } from '../src/core/theming/types';
 import { FILTERED_ATTR, FILTERED_HIDDEN } from '../src/features/post-filters/markers';
 import { expect, ORIGIN, test } from './extension';
 
@@ -33,7 +34,12 @@ test('extension toolbar popup controls live Facebook tab (Starter Mode, Quick Th
   expect(popupMetrics.rootHeight).toBeLessThanOrEqual(600);
   expect(popupMetrics.bodyScrollHeight).toBeLessThanOrEqual(popupMetrics.bodyClientHeight + 1);
 
-  // Starter Mode: clicking Focus enables Hide ads (hiding Sourdough School live) and switches mode cleanly!
+  // Starter Modes: Clean · Calm · Focus with live hover preview & coupled Quick Control deltas.
+  await popup.getByRole('button', { name: 'Calm', exact: true }).hover();
+  await expect(popup.getByText(/Clean \+ opens to Friends feed/i)).toBeVisible();
+  await expect(popup.getByText('→ Friends')).toBeVisible();
+
+  // Clicking Focus enables Hide ads (hiding Sourdough School live) and switches mode cleanly!
   await popup.getByRole('button', { name: 'Focus', exact: true }).click();
   await expect(popup.getByRole('button', { name: 'Focus', exact: true })).toHaveAttribute(
     'aria-pressed',
@@ -44,7 +50,12 @@ test('extension toolbar popup controls live Facebook tab (Starter Mode, Quick Th
     .filter({ has: page.locator('h4', { hasText: 'Sourdough School' }) });
   await expect(adPost).toHaveAttribute(FILTERED_ATTR, FILTERED_HIDDEN);
 
-  // Switching back down from Focus -> Clean stays responsive and updates active mode.
+  // Switching Focus -> Calm -> Clean stays responsive and updates active mode.
+  await popup.getByRole('button', { name: 'Calm', exact: true }).click();
+  await expect(popup.getByRole('button', { name: 'Calm', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await popup.getByRole('button', { name: 'Clean', exact: true }).click();
   await expect(popup.getByRole('button', { name: 'Clean', exact: true })).toHaveAttribute(
     'aria-pressed',
@@ -274,6 +285,8 @@ test('extension toolbar popup gates Show beta behind Sites tab and opens standal
   await expect(popup.getByText('Facebook')).toBeVisible();
   await expect(popup.getByText('X (Twitter)')).toBeVisible();
   await expect(popup.getByText('YouTube')).toBeVisible();
+  await expect(popup.getByText('Hacker News')).toBeVisible();
+  await expect(popup.getByText('Truth Social')).toBeVisible();
   // Neither experimental sites nor "Show beta" appear on the main plugin menu until opted in via Sites tab.
   await expect(popup.getByRole('button', { name: 'Show beta' })).toHaveCount(0);
   await expect(popup.getByText('Instagram')).toHaveCount(0);
@@ -480,4 +493,97 @@ test('Stats for Nerds tracks blocked ads and scroll mileage live and opens from 
   await expect(dialog.locator('.ns-odometer-absurd')).toContainText(/raccoons/);
   await dialog.getByRole('button', { name: 'km / m' }).click();
   await expect(dialog.locator('.ns-odometer-digits')).toHaveText(/\b(cm|m|km)$/);
+});
+
+test('toolbar popup keeps all buttons inside 360px without clipping when wide theme fonts are active', async ({
+  page,
+  openPopup,
+}) => {
+  await page.goto(FEED);
+  await expect(page.locator('[aria-posinset]').first()).toBeVisible();
+
+  const popup = await openPopup();
+  await popup.setViewportSize({ width: 360, height: 600 });
+
+  // Apply Christmas Eve (switches --fs-font to Georgia serif and shows live FX controls).
+  const rail = popup.getByRole('group', { name: 'Live Themes' });
+  await rail.getByRole('button', { name: /Christmas Eve, Live Theme/ }).click();
+  await expect(popup.locator('.qp-theme-badge')).toContainText('Christmas Eve');
+
+  const fontStacks = [
+    { name: 'christmas-eve-serif', stack: THEME_FONT_STACKS.serif },
+    { name: 'digital-rain-mono', stack: THEME_FONT_STACKS.mono },
+    { name: 'hackernews-verdana', stack: 'Verdana, Geneva, sans-serif' },
+  ];
+  const siteLabels = [
+    'All Truth Social settings',
+    'All Hacker News settings',
+    'All X (Twitter) settings',
+  ];
+
+  const violations = await popup.evaluate(
+    ({ fontStacks: stacks, siteLabels: labels }) => {
+      const problems: string[] = [];
+      const root = document.querySelector<HTMLElement>('.qp-root');
+      const growLabel = document.querySelector<HTMLElement>(
+        '.qp-footer .qp-btn-grow .qp-btn-label',
+      );
+      const liveMore = document.querySelector<HTMLElement>('.qp-live-more');
+      const liveMoreLabel = liveMore?.querySelector<HTMLElement>('.qp-live-more-label');
+      if (!root || !growLabel || !liveMore || !liveMoreLabel) {
+        return ['missing expected popup layout elements'];
+      }
+      const staticButtons = [...root.querySelectorAll<HTMLElement>('button')]
+        .filter((btn) => !btn.closest('.qp-strip-track') && !btn.closest('.qp-footer'))
+        .map((btn) => ({ btn, inner: btn.querySelector<HTMLElement>('.qp-btn-label') }));
+      const footerButtons = [...root.querySelectorAll<HTMLElement>('.qp-footer button')].map(
+        (btn) => ({ btn, inner: btn.querySelector<HTMLElement>('.qp-btn-label') }),
+      );
+      const checkButtons = (
+        items: ReadonlyArray<{ readonly btn: HTMLElement; readonly inner: HTMLElement | null }>,
+        rootRight: number,
+        context: string,
+      ): void => {
+        for (const { btn, inner } of items) {
+          const rect = btn.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) {
+            continue;
+          }
+          if (rect.right > rootRight + 0.5) {
+            problems.push(
+              `${context}: ${btn.className} overflows root (${Math.round(rect.right)} > ${Math.round(rootRight)})`,
+            );
+          }
+          if (inner && inner.scrollWidth > inner.clientWidth + 1) {
+            problems.push(
+              `${context}: ${btn.className} label clipped (${inner.scrollWidth} > ${inner.clientWidth})`,
+            );
+          }
+        }
+      };
+
+      for (const { name, stack } of stacks) {
+        document.documentElement.style.setProperty('--fs-font', stack);
+        const rootRight = root.getBoundingClientRect().right;
+        checkButtons(staticButtons, rootRight, name);
+        // Single-line 10.5px label renders at ~13px; wrapped 2-line text is >= 25px.
+        if (liveMoreLabel.getBoundingClientRect().height > 18) {
+          problems.push(`${name}: .qp-live-more-label wrapped onto multiple lines`);
+        }
+        if (liveMore.scrollWidth > liveMore.clientWidth + 1) {
+          problems.push(
+            `${name}: .qp-live-more clipped (${liveMore.scrollWidth} > ${liveMore.clientWidth})`,
+          );
+        }
+        for (const label of labels) {
+          growLabel.textContent = label;
+          checkButtons(footerButtons, rootRight, `${name}/${label}`);
+        }
+      }
+      return problems;
+    },
+    { fontStacks, siteLabels },
+  );
+
+  expect(violations).toEqual([]);
 });

@@ -45,6 +45,8 @@ describe('createQuickMuteFilter', () => {
     expect(partOf('@account', 'truthsocial')).toEqual(['author', ['account']]);
     expect(partOf('#breaking', 'truthsocial')).toEqual(['hashtags', ['breaking']]);
     expect(partOf('rumble.com/v123', 'truthsocial')).toEqual(['link_urls', ['rumble.com/v123']]);
+    expect(partOf('@Veritasium', 'youtube')).toEqual(['channel', ['Veritasium']]);
+    expect(partOf('example.com/promo', 'youtube')).toEqual(['link_urls', ['example.com/promo']]);
     expect(partOf('cats, Dogs, cats', 'x')).toEqual(['text', ['cats', 'Dogs']]);
   });
 });

@@ -29,6 +29,57 @@ const answersFor = (probe: PopupTabProbeResult, target: PopInTarget): boolean =>
 export const isSiteTab = (tab: Pick<AutoAttachTab, 'url'>, siteId: string): boolean =>
   matchAttachableSite(tab.url)?.siteId === siteId;
 
+async function probeRankedSiteTabs(
+  tabs: PopInTabsApi,
+  siteId: string,
+  preferredTabId?: number,
+): Promise<
+  Array<{
+    readonly tab: AutoAttachTab & { readonly id: number };
+    readonly probe: Promise<PopupTabProbeResult>;
+  }>
+> {
+  const spec = ATTACHABLE_SITES.find((site) => site.siteId === siteId);
+  if (!spec) {
+    return [];
+  }
+  const rank = (tab: AutoAttachTab): number =>
+    tab.id === preferredTabId ? Number.POSITIVE_INFINITY : (tab.lastAccessed ?? 0);
+  const candidates = (await queryCandidateTabs(tabs, [spec]))
+    .filter(
+      (tab): tab is AutoAttachTab & { readonly id: number } =>
+        tab.id !== undefined && !tab.discarded && isSiteTab(tab, siteId),
+    )
+    .sort((a, b) => rank(b) - rank(a))
+    .slice(0, MAX_PROBED_TABS);
+  // Ask every tab at once, then take answers in rank order: the best tab answering
+  // settles it without waiting out a throttled background tab's timeout.
+  return candidates.map((tab) => ({
+    tab,
+    probe: queryTabPopupState(tabs, tab.id, PROBE_TIMEOUT_MS),
+  }));
+}
+
+/**
+ * Finds the `storagePrefix` of the most recently used live tab on `siteId`
+ * (preferring `preferredTabId`), so Standalone Settings binds to the exact same
+ * account bucket that the toolbar popup and popped-out menu write to.
+ */
+export async function findLiveSiteStoragePrefix(
+  tabs: PopInTabsApi,
+  siteId: string,
+  preferredTabId?: number,
+): Promise<string | undefined> {
+  const probed = await probeRankedSiteTabs(tabs, siteId, preferredTabId);
+  for (const { probe } of probed) {
+    const result = await probe;
+    if (result.kind === 'ok' && result.state.siteId === siteId) {
+      return result.state.storagePrefix;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Finds an open tab "Pop in" can move the Settings window into: one on the target
  * site, signed in to its account, with Feed Sanity running. Prefers `preferredTabId`,
@@ -40,25 +91,7 @@ export async function findPopInTab(
   target: PopInTarget,
   preferredTabId?: number,
 ): Promise<WindowedTab | undefined> {
-  const spec = ATTACHABLE_SITES.find((site) => site.siteId === target.siteId);
-  if (!spec) {
-    return undefined;
-  }
-  const rank = (tab: AutoAttachTab): number =>
-    tab.id === preferredTabId ? Number.POSITIVE_INFINITY : (tab.lastAccessed ?? 0);
-  const candidates = (await queryCandidateTabs(tabs, [spec]))
-    .filter(
-      (tab): tab is AutoAttachTab & { readonly id: number } =>
-        tab.id !== undefined && !tab.discarded && isSiteTab(tab, target.siteId),
-    )
-    .sort((a, b) => rank(b) - rank(a))
-    .slice(0, MAX_PROBED_TABS);
-  // Ask every tab at once, then take answers in rank order: the best tab answering
-  // settles it without waiting out a throttled background tab's timeout.
-  const probed = candidates.map((tab) => ({
-    tab,
-    probe: queryTabPopupState(tabs, tab.id, PROBE_TIMEOUT_MS),
-  }));
+  const probed = await probeRankedSiteTabs(tabs, target.siteId, preferredTabId);
   for (const { tab, probe } of probed) {
     if (answersFor(await probe, target)) {
       return { id: tab.id, windowId: tab.windowId };

@@ -1,6 +1,6 @@
 # Security policy
 
-Feed Sanity runs inside Facebook, X, Instagram, Reddit and Gmail, so security reports get priority over everything else.
+Feed Sanity runs inside Facebook, X, YouTube, Hacker News, Truth Social, Instagram, Reddit and Gmail, so security reports get priority over everything else.
 
 ## Reporting a vulnerability
 

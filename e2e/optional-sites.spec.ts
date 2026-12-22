@@ -27,6 +27,7 @@ import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
 import type { browser } from 'wxt/browser';
 import { EXPERIMENTAL_SITES_KEY, SITES_STORAGE_KEY } from '../src/core/site-settings';
 import { GET_POPUP_STATE } from '../src/platform/messages';
+import { closeInitialOnboardingTabs } from './extension';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const EXTENSION = path.join(ROOT, '.output', 'chrome-mv3');
@@ -77,6 +78,7 @@ async function launch(
     { name: 'loid', value: 'e2eoptional1234.1.1700000000', domain: '.reddit.com', path: '/' },
   ]);
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+  await closeInitialOnboardingTabs(worker);
   return { context, worker, extensionId: new URL(worker.url()).host };
 }
 
@@ -123,6 +125,11 @@ test.describe('optional sites', () => {
       'https://twitter.com/*',
       'https://www.youtube.com/*',
       'https://youtube.com/*',
+      'https://news.ycombinator.com/*',
+      'https://truthsocial.com/*',
+      'https://www.truthsocial.com/*',
+      'https://feed-sanity.com/*',
+      'https://www.feed-sanity.com/*',
     ]);
     expect(manifest.optional_host_permissions).toEqual([
       'https://www.instagram.com/*',
@@ -130,14 +137,12 @@ test.describe('optional sites', () => {
       'https://reddit.com/*',
       'https://sh.reddit.com/*',
       'https://mail.google.com/*',
-      'https://news.ycombinator.com/*',
-      'https://truthsocial.com/*',
-      'https://www.truthsocial.com/*',
     ]);
     const scripts = manifest.content_scripts?.flatMap((script) => script.js) ?? [];
-    expect(
-      scripts.filter((file) => /instagram|reddit|gmail|hackernews|truthsocial/.test(file)),
-    ).toEqual([]);
+    expect(scripts.filter((file) => /instagram|reddit|gmail/.test(file))).toEqual([]);
+    expect(scripts).toEqual(
+      expect.arrayContaining(['content-scripts/hackernews.js', 'content-scripts/truthsocial.js']),
+    );
 
     const { context, worker, extensionId } = await launch(EXTENSION);
     try {

@@ -7,7 +7,7 @@ import {
   parsePopOutOptionsMessage,
   popOutOptionsMessage,
 } from './messages';
-import { findPopInTab, openDialogInTab } from './pop-in';
+import { findLiveSiteStoragePrefix, findPopInTab, openDialogInTab } from './pop-in';
 
 const TARGET = { siteId: 'facebook', storagePrefix: 'v2/facebook/100' };
 
@@ -88,6 +88,30 @@ describe('findPopInTab', () => {
       await findPopInTab(tabsApi([{ id: 1, url: 'https://example.com/', state: {} }]), TARGET),
     ).toBeUndefined();
     expect(await findPopInTab(tabsApi([]), { ...TARGET, siteId: 'not-a-site' })).toBeUndefined();
+  });
+});
+
+describe('findLiveSiteStoragePrefix', () => {
+  it('returns the most recently used live tab storagePrefix for a site (preferring preferredTabId)', async () => {
+    const api = tabsApi([
+      {
+        id: 1,
+        url: 'https://www.facebook.com/',
+        lastAccessed: 10,
+        state: { storagePrefix: 'v2/facebook/100' },
+      },
+      {
+        id: 2,
+        url: 'https://www.facebook.com/',
+        lastAccessed: 40,
+        state: { storagePrefix: 'v2/facebook/200' },
+      },
+      { id: 3, url: 'https://www.facebook.com/', lastAccessed: 90 },
+    ]);
+
+    expect(await findLiveSiteStoragePrefix(api, 'facebook')).toBe('v2/facebook/200');
+    expect(await findLiveSiteStoragePrefix(api, 'facebook', 1)).toBe('v2/facebook/100');
+    expect(await findLiveSiteStoragePrefix(tabsApi([]), 'facebook')).toBeUndefined();
   });
 });
 

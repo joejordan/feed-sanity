@@ -18,7 +18,7 @@ export const HN_STORY_ROW: LocatorSpec = {
   ],
 };
 
-/** Flat sibling comment rows inside an item page's `table.comment-tree`. */
+/** Comment rows in an item page's flat tree, on `/threads`, and on comment lists. */
 export const HN_COMMENT_ROW: LocatorSpec = {
   name: 'hn-comment-row',
   mode: 'first',
@@ -31,7 +31,15 @@ export const HN_COMMENT_ROW: LocatorSpec = {
     {
       selector: 'tr.athing.comtr',
       seen: '2026-12-04',
-      note: 'Fallback matching comment rows on `/threads`, `/newcomments`, and item views.',
+      note: 'Comment rows on `/threads`, which has no `table.comment-tree`.',
+    },
+    {
+      // No `:has()`: a row can be added before its cells while the page streams in, and the
+      // watcher never re-checks it.
+      selector:
+        'html:not([op="item"], [op="leaders"], [op="user"]) table:not(.fatitem) > tbody > tr.athing:not(.submission)',
+      seen: '2026-12-22',
+      note: 'Rows on `/newcomments`, `/bestcomments`, and `/highlights`, which lack `.comtr`. Skips focal comments (`.fatitem`), poll options, and user rows.',
     },
   ],
 };

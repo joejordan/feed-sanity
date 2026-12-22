@@ -74,7 +74,7 @@ test('finds every post in the feed and reads its ID from the time link', async (
   store,
 }) => {
   // A keyword that matches nothing, so no post is hidden.
-  await store({ [OPTIONS_KEY]: { hidden_keywords: 'zebra' } });
+  await store({ [OPTIONS_KEY]: { hide_sponsored_posts: false, hidden_keywords: 'zebra' } });
 
   await page.goto(FEED);
 
@@ -96,7 +96,7 @@ test('hides posts that match a saved keyword behind a note that shows them', asy
   page,
   store,
 }) => {
-  await store({ [OPTIONS_KEY]: { hidden_keywords: 'crypto' } });
+  await store({ [OPTIONS_KEY]: { hide_sponsored_posts: false, hidden_keywords: 'crypto' } });
 
   await page.goto(FEED);
 
@@ -118,7 +118,7 @@ test('hides posts that match a saved keyword behind a note that shows them', asy
   await expect(messageOf(page, 'Cleo Marsh')).toBeHidden();
 
   // Clearing the keywords gives every post back, without a reload.
-  await store({ [OPTIONS_KEY]: { hidden_keywords: '' } });
+  await store({ [OPTIONS_KEY]: { hide_sponsored_posts: false, hidden_keywords: '' } });
   await expectShown(page, 'Cleo Marsh');
   await expect(page.locator(`[${FILTERED_ATTR}]`)).toHaveCount(0);
   await expect(page.locator(`.${FILTER_NOTE_CLASS}`)).toHaveCount(0);
@@ -317,9 +317,14 @@ test('says under Diagnostics when post detection has not started', async ({
   store,
   pressToolbarButton,
 }) => {
-  // Suggested-post hiding, read posts, and keep-feed-posts are on by default and start post detection.
+  // Suggested-post and ad hiding, read posts, and keep-feed-posts are on by default and start post detection.
   await store({
-    [OPTIONS_KEY]: { hide_suggested_posts: false, keep_feed_posts: false, read_posts: false },
+    [OPTIONS_KEY]: {
+      hide_suggested_posts: false,
+      hide_sponsored_posts: false,
+      keep_feed_posts: false,
+      read_posts: false,
+    },
   });
   await page.goto(FEED);
   await pressToolbarButton();
@@ -359,8 +364,10 @@ test('hides suggested posts by default and says why', async ({ page, badgeText }
   await expectHidden(page, 'Knitting Circle');
   await expectShown(page, 'Avery Quill');
   await expectShown(page, 'Bram Okafor');
-  // Ads have no button by the name, and are left alone unless they are hidden too.
-  await expectShown(page, 'Sourdough School');
+  // Ads have no button by the name. They are hidden too, for their own reason.
+  await expect(await expectHidden(page, 'Sourdough School')).toHaveText(
+    `Hidden because it is an ad${NOTE_SHOW}`,
+  );
   await expect.poll(badgeText).toBe('');
 
   await followNote.click();
@@ -377,13 +384,11 @@ test('leaves suggested posts alone with their option off', async ({ page, store,
   await expect.poll(badgeText).toBe('');
 });
 
-test("hides ads with that option on, from React's data read through the page-world bridge", async ({
+test("hides ads by default, from React's data read through the page-world bridge", async ({
   page,
   store,
   badgeText,
 }) => {
-  await store({ [OPTIONS_KEY]: { hide_sponsored_posts: true } });
-
   await page.goto(SUGGESTED_FEED);
 
   // The page-world bridge answers that the post is an ad, from its React data.
@@ -398,8 +403,8 @@ test("hides ads with that option on, from React's data read through the page-wor
   await expect.poll(badgeText).toBe('');
 });
 
-test('leaves ads alone by default', async ({ page, store }) => {
-  await store({ [OPTIONS_KEY]: { hidden_keywords: 'zebra' } });
+test('leaves ads alone with that option off', async ({ page, store }) => {
+  await store({ [OPTIONS_KEY]: { hide_sponsored_posts: false, hidden_keywords: 'zebra' } });
 
   await page.goto(FEED);
 

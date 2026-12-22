@@ -36,7 +36,7 @@ export const POST_FILTER_OPTIONS: OptionSpecs = {
     title: 'Hide ads',
     description: 'Hide sponsored posts in the feed and the Sponsored cards in the Home right rail.',
     keywords: ['sponsored', 'advert', 'promoted'],
-    default: false,
+    default: true,
   },
   post_filters_notes: {
     section: SECTION,

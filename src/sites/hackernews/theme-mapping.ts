@@ -1,6 +1,21 @@
-import type { SiteThemeMapping } from '../../core/theming';
+import type { SiteThemeMapping, ThemePalette } from '../../core/theming';
 import { OWN_ATTR } from '../../core/surface';
+import { minTextContrast, mixHex, WCAG_AA_TEXT_CONTRAST } from '../../core/theming';
 import { TEXT_INPUT_SELECTOR } from '../../core/theming/types';
+
+/**
+ * Dims HN's small meta text (points, author, age, domain) below `textMuted`, which visited titles
+ * use. In dark palettes `textMuted` sits close to `text`, and at HN's 7pt the two look the same.
+ */
+export function hackernewsMetaText(p: ThemePalette): string {
+  for (const weight of [0.35, 0.25, 0.15]) {
+    const dimmed = mixHex(p.textMuted, p.surface, weight);
+    if (minTextContrast(dimmed, p.surfaceAlt, p.surface) >= WCAG_AA_TEXT_CONTRAST) {
+      return dimmed;
+    }
+  }
+  return p.textMuted;
+}
 
 /**
  * Maps Feed Sanity's semantic `ThemePalette` onto Hacker News's quirks-mode
@@ -57,7 +72,9 @@ a:link,
 }
 a:visited,
 .titleline > a:visited,
-.hnmore a:visited,
+.hnmore a:visited {
+  color: ${p.textMuted} !important;
+}
 .subtext,
 .subline,
 .comhead,
@@ -74,7 +91,7 @@ a:visited,
 .age a:link,
 .age a:visited,
 .hnmore a:link {
-  color: ${p.textMuted} !important;
+  color: ${hackernewsMetaText(p)} !important;
 }
 .titleline > a:hover,
 .subtext a:hover,

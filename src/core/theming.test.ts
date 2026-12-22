@@ -54,8 +54,10 @@ import {
   writeEarlyThemeCss,
 } from './theming';
 import {
+  compositeOver,
   MIN_INSET_SURFACE_DELTA_L,
   parseCssColor,
+  rgbaContrastRatio,
   rgbToOklch,
   samePalette,
 } from './theming/color';
@@ -2635,6 +2637,62 @@ describe('first-class multi-site theming engine', () => {
     expect(lateHead.firstElementChild?.id).toBe(LAYER_ORDER_STYLE_ID);
 
     hostMeta.remove();
+  });
+
+  it('elevates nested popup surfaces via --fs-surface-bg and keeps active ARIA listbox options high-contrast across all presets', () => {
+    const canopy = BUILTIN_THEMES.find((t) => t.id === 'rainforest-canopy')!.palette;
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+
+    const darkHostCss = compileHostThemeCss({ palette: canopy }, xThemeMapping);
+    expect(darkHostCss).toContain(`--fs-surface-bg: ${canopy.surface};`);
+    expect(darkHostCss).toContain(
+      '[role="listbox"] > :not([role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"])',
+    );
+    expect(darkHostCss).toContain(`--fs-surface-bg: ${canopy.surfaceAlt};`);
+    expect(darkHostCss).toContain(`--fs-surface-bg: ${hexWithAlpha(canopy.text, 0.13)};`);
+    expect(darkHostCss).toContain(
+      '[role="listbox"]:not([data-feed-sanity], [data-feed-sanity] *) [role="option"][aria-selected="true"]',
+    );
+    expect(darkHostCss).toContain('--fs-surface-bg: transparent;');
+    expect(darkHostCss).toContain(
+      `background-color: ${hexWithAlpha(mixHex(canopy.accent, canopy.text, 0.3), 0.2)} !important;`,
+    );
+    expect(darkHostCss).toContain(`box-shadow: inset 3px 0 0 ${canopy.accent} !important;`);
+
+    const lightHostCss = compileHostThemeCss({ palette: warmPaper }, xThemeMapping);
+    expect(lightHostCss).toContain(`--fs-surface-bg: ${hexWithAlpha(warmPaper.text, 0.08)};`);
+    expect(lightHostCss).toContain(
+      `background-color: ${hexWithAlpha(mixHex(warmPaper.accent, warmPaper.text, 0.3), 0.15)} !important;`,
+    );
+
+    // Shadow DOM must inherit `--fs-surface-bg` / `--fs-cutout-bg` from `:root` / ancestor
+    // light-DOM popups rather than resetting them on `:host`.
+    const shadowCss = compileShadowThemeCss({ palette: canopy }, xThemeMapping);
+    expect(shadowCss).not.toContain(`--fs-surface-bg: ${canopy.surface};`);
+    expect(shadowCss).not.toContain(`--fs-cutout-bg: ${canopy.background};`);
+    expect(shadowCss).toContain(`--fs-surface-bg: ${canopy.surfaceAlt};`);
+    expect(shadowCss).toContain(
+      '[role="listbox"]:not([data-feed-sanity], [data-feed-sanity] *) [role="option"][aria-selected="true"]',
+    );
+
+    // Every built-in preset must maintain distinct selection contrast against its popup surface
+    // while keeping primary text well above WCAG AA (>= 4.5:1) over the active option fill.
+    for (const preset of BUILTIN_THEMES) {
+      const p = preset.palette;
+      const surf = parseCssColor(p.surface)!;
+      const text = parseCssColor(p.text)!;
+      const alpha = p.colorScheme === 'dark' ? 0.2 : 0.15;
+      const tint = parseCssColor(hexWithAlpha(mixHex(p.accent, p.text, 0.3), alpha))!;
+      const activeFill = compositeOver(tint, surf);
+      expect(
+        rgbaContrastRatio(activeFill, surf),
+        `${preset.id} active option vs surface`,
+      ).toBeGreaterThanOrEqual(1.25);
+      expect(
+        rgbaContrastRatio(text, activeFill),
+        `${preset.id} text on active option`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it('keeps Facebook Messenger incoming message bubbles distinct from the chat card background on light and dark themes', () => {

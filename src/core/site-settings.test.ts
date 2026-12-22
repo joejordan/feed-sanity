@@ -42,7 +42,7 @@ describe('site settings and equal site registry', () => {
     const settings = createSiteSettings(store);
     await settings.ready;
 
-    // Production sites (Facebook, X) default enabled; experimental sites (Instagram, Reddit, Gmail)
+    // Production sites default enabled; experimental sites (Instagram, Reddit, Gmail)
     // default disabled, and malformed/unknown keys are ignored.
     expect(settings.list().map((s) => [s.id, s.enabled, Boolean(s.experimental)])).toEqual(
       SITE_MANIFEST.map((s) => [s.id, !s.experimental, Boolean(s.experimental)]),
@@ -52,6 +52,8 @@ describe('site settings and equal site registry', () => {
     expect(isSiteEnabled({}, 'facebook')).toBe(true);
     expect(isSiteEnabled({}, 'x')).toBe(true);
     expect(isSiteEnabled({}, 'youtube')).toBe(true);
+    expect(isSiteEnabled({}, 'hackernews')).toBe(true);
+    expect(isSiteEnabled({}, 'truthsocial')).toBe(true);
     expect(isSiteEnabled({}, 'instagram')).toBe(false);
     expect(isSiteEnabled({}, 'reddit')).toBe(false);
     expect(isSiteEnabled({}, 'gmail')).toBe(false);

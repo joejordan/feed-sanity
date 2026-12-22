@@ -601,7 +601,10 @@ describe('post_filters', () => {
 
     it('does not ask while no filter tests for ads, and never asks about the page post', async () => {
       const ask = vi.fn(() => Promise.resolve(SPONSORED_ANSWER));
-      await start({ hidden_keywords: 'x' }, askingBridge(ask as PageWorld['ask']));
+      await start(
+        { hidden_keywords: 'x', hide_sponsored_posts: false },
+        askingBridge(ask as PageWorld['ask']),
+      );
       const post = posts.add(makePost('<p>text</p>'));
       expect(ask).not.toHaveBeenCalled();
       expect(post.element.hasAttribute(POST_CHECKED)).toBe(true);
@@ -680,7 +683,7 @@ describe('post_filters', () => {
 
   describe('no flash', () => {
     it('marks the page while new feed posts wait to be checked', async () => {
-      await start({ hidden_keywords: 'cats' });
+      await start({ hidden_keywords: 'cats', hide_sponsored_posts: false });
       const html = document.documentElement;
       expect(html.hasAttribute(FEED_FILTERING)).toBe(true);
       const post = posts.add(makePost('<p>hello</p>'));
@@ -702,7 +705,7 @@ describe('post_filters', () => {
     });
 
     it('does nothing while there is nothing to filter', async () => {
-      await start({ hide_suggested_posts: false });
+      await start({ hide_suggested_posts: false, hide_sponsored_posts: false });
       expect(document.documentElement.hasAttribute(FEED_FILTERING)).toBe(false);
       expect(document.documentElement.hasAttribute(RAIL_FILTERING)).toBe(false);
       const post = posts.add(makePost('<p>hello</p>'));

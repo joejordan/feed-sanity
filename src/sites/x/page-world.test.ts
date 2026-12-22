@@ -234,7 +234,12 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
       value: {
         return: {
           memoizedProps: {
-            tweet: { rest_id: '2124521710376423470' },
+            tweet: {
+              rest_id: '2124521710376423470',
+              entities: { media: [{ type: 'photo' }] },
+              extended_entities: { media: [{ type: 'photo' }, { type: 'animated_gif' }] },
+              card: { name: 'poll2choice_text_only', url: 'card://1' },
+            },
             promotedContentAdvertiser: { id: 'adv1' },
             socialContext: { type: 'Topic' },
           },
@@ -249,6 +254,9 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
       id: '2124521710376423470',
       isAd: true,
       isSuggested: true,
+      hasImage: true,
+      hasVideo: true,
+      linkCardUrl: null,
     });
 
     // Organic tweet with `{ type: 'Like' }` socialContext is neither ad nor suggested.
@@ -257,7 +265,11 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
     Object.defineProperty(organic, '__reactFiber$xtest', {
       value: {
         memoizedProps: {
-          tweet: { id_str: '999' },
+          tweet: {
+            id_str: '999',
+            card: { name: 'summary_large_image', url: 'https://t.co/abc' },
+            quoted_status: { entities: { media: [{ type: 'photo' }] } },
+          },
           socialContext: { type: 'Like' },
         },
         return: null,
@@ -269,6 +281,9 @@ describe('x page-world engine (React fiber + transforming Network Tap)', () => {
       id: '999',
       isAd: false,
       isSuggested: false,
+      hasImage: false,
+      hasVideo: false,
+      linkCardUrl: 'https://t.co/abc',
     });
   });
 

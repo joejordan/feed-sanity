@@ -5,9 +5,25 @@ import { CUSTOM_FILTERS_KEY } from '../../core/filter-types';
 import { startSite } from '../../core/site';
 import { HIDDEN_ATTR, OWN_ATTR } from '../../core/surface';
 import { enforceStrictTrustedTypes, inMemoryStore } from '../../core/testing';
-import { applyThemePreset, DEFAULT_THEME_DOCUMENT, THEME_STYLE_ID } from '../../core/theming';
+import {
+  applyThemePreset,
+  BUILTIN_THEMES,
+  contrastRatio,
+  DEFAULT_THEME_DOCUMENT,
+  THEME_STYLE_ID,
+  WCAG_AA_TEXT_CONTRAST,
+} from '../../core/theming';
 import { setUserThemeCss } from '../../ui/mount';
 import { hackernewsSite } from '.';
+import { hackernewsMetaText } from './theme-mapping';
+
+const makePlatform = (store: Platform['store']): Platform => ({
+  build: 'test',
+  store,
+  installPageWorld: () => Promise.resolve(),
+  setBadge: () => undefined,
+  onOpenOptions: () => () => undefined,
+});
 
 function buildStoryRows(opts: {
   readonly id: string;
@@ -151,6 +167,12 @@ function buildCommentRow(opts: {
   td.append(inner);
   tr.append(td);
   return tr;
+}
+
+/** Reshapes a row to the markup of comment lists and focal comments: no `.comtr`, cells on the row. */
+function flattenCommentRow(row: HTMLTableRowElement): void {
+  row.classList.remove('comtr');
+  row.replaceChildren(...(row.querySelector('tr')?.children ?? []));
 }
 
 describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat comment tree, strict Trusted Types)', () => {
@@ -371,6 +393,165 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
     expect(document.querySelector(`[${OWN_ATTR}="hn-feed-dock-badge"]`)?.textContent).toBe('4');
   });
 
+  it('mounts the story dock before anything is hidden, and removes it with its option', async () => {
+    const table = document.createElement('table');
+    const tbody = document.createElement('tbody');
+    tbody.append(
+      ...buildStoryRows({
+        id: '9001',
+        rank: 1,
+        title: 'Ordinary story',
+        href: 'https://example.org/a',
+        domain: 'example.org',
+        points: 4,
+        author: 'alice',
+      }),
+    );
+    table.append(tbody);
+    document.body.append(table);
+    const store = inMemoryStore({ 'v2/hackernews/anonymous/options': { hn_hide_jobs: false } });
+
+    await startSite(hackernewsSite, makePlatform(store));
+
+    const dock = () => document.querySelector(`[${OWN_ATTR}="hn-feed-dock"]`);
+    await vi.waitFor(() => expect(dock()).not.toBeNull());
+    expect(document.querySelector(`[${OWN_ATTR}="hn-feed-dock-badge"]`)?.textContent).toBe('Off');
+
+    await store.set('v2/hackernews/anonymous/options', {
+      hn_hide_jobs: false,
+      hn_show_filter_dock: false,
+    });
+    await vi.waitFor(() => expect(dock()).toBeNull());
+  });
+
+  it.each(['newcomments', 'threads'])(
+    'filters, reveals, and steps through comments on /%s',
+    async (op) => {
+      document.documentElement.setAttribute('op', op);
+      history.replaceState({}, '', `/${op}`);
+      const isThreads = op === 'threads';
+      const rows = [
+        buildCommentRow({ id: 'n1', indent: 0, author: 'alice', text: 'First' }),
+        buildCommentRow({ id: 'n2', indent: 0, author: 'muted_user', text: 'Second' }),
+        buildCommentRow({ id: 'n3', indent: 0, author: 'carol', text: 'Third' }),
+      ] as const;
+      const hnmain = document.createElement('table');
+      hnmain.id = 'hnmain';
+      const mainBody = hnmain.createTBody();
+      const bigbox = mainBody.insertRow();
+      bigbox.id = 'bigbox';
+      const cell = bigbox.insertCell();
+      if (isThreads) {
+        mainBody.append(...rows);
+      } else {
+        // Live comment lists carry no `.comtr`, keep the cells on the row itself, and add spacers.
+        const list = document.createElement('table');
+        const listBody = list.createTBody();
+        for (const row of rows) {
+          row.classList.remove('comtr');
+          row.replaceChildren(...(row.querySelector('tr')?.children ?? []));
+          const spacer = document.createElement('tr');
+          spacer.className = 'spacer';
+          listBody.append(row, spacer);
+        }
+        cell.append(list);
+      }
+      document.body.append(hnmain);
+
+      await startSite(
+        hackernewsSite,
+        makePlatform(
+          inMemoryStore({
+            'v2/hackernews/anonymous/options': {
+              hn_muted_commenters: 'muted_user',
+              hn_keyboard_nav: true,
+            },
+          }),
+        ),
+      );
+
+      await vi.waitFor(() => expect(rows[1].getAttribute(HIDDEN_ATTR)).toBe('none'));
+      expect(rows[0].hasAttribute(HIDDEN_ATTR)).toBe(false);
+      const bar = document.querySelector(`[${OWN_ATTR}="hn-comments-bar"]`);
+      expect(bar?.parentElement).toBe(cell);
+
+      const press = () =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+      press();
+      expect(rows[0].hasAttribute('data-feed-sanity-hn-focus')).toBe(true);
+      press();
+      expect(rows[2].hasAttribute('data-feed-sanity-hn-focus')).toBe(true);
+
+      bar?.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="hn-comments-reveal"]`)?.click();
+      expect(rows[1].hasAttribute(HIDDEN_ATTR)).toBe(false);
+    },
+  );
+
+  it('filters a list comment whose cells stream in after its row', async () => {
+    document.documentElement.setAttribute('op', 'newcomments');
+    history.replaceState({}, '', '/newcomments');
+    const setReadyState = (value: DocumentReadyState) =>
+      Object.defineProperty(document, 'readyState', { value, configurable: true });
+    setReadyState('loading');
+    try {
+      const row = buildCommentRow({ id: 's1', indent: 0, author: 'muted_user', text: 'Late' });
+      flattenCommentRow(row);
+      const cells = [...row.children];
+      row.replaceChildren();
+      const list = document.createElement('table');
+      list.createTBody().append(row);
+      document.body.append(list);
+      await startSite(
+        hackernewsSite,
+        makePlatform(
+          inMemoryStore({
+            'v2/hackernews/anonymous/options': { hn_muted_commenters: 'muted_user' },
+          }),
+        ),
+      );
+      expect(row.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+      row.append(...cells);
+      setReadyState('interactive');
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      expect(row.getAttribute(HIDDEN_ATTR)).toBe('none');
+      expect(document.querySelector(`[${OWN_ATTR}="hn-comments-bar"]`)).not.toBeNull();
+    } finally {
+      setReadyState('complete');
+    }
+  });
+
+  it('never filters the focal comment of a comment permalink', async () => {
+    document.documentElement.setAttribute('op', 'item');
+    history.replaceState({}, '', '/item?id=1');
+    const focal = buildCommentRow({ id: 'f1', indent: 0, author: 'muted_user', text: 'Focal' });
+    flattenCommentRow(focal);
+    const fatitem = document.createElement('table');
+    fatitem.className = 'fatitem';
+    fatitem.createTBody().append(focal);
+    document.body.append(fatitem);
+
+    await startSite(
+      hackernewsSite,
+      makePlatform(
+        inMemoryStore({ 'v2/hackernews/anonymous/options': { hn_muted_commenters: 'muted_user' } }),
+      ),
+    );
+    expect(focal.hasAttribute(HIDDEN_ATTR)).toBe(false);
+  });
+
+  it('keeps meta text dimmer than visited titles yet readable in every built-in theme', () => {
+    for (const { id, palette } of BUILTIN_THEMES) {
+      const meta = hackernewsMetaText(palette);
+      expect(contrastRatio(meta, palette.surface), id).toBeGreaterThanOrEqual(
+        Math.min(WCAG_AA_TEXT_CONTRAST, contrastRatio(palette.textMuted, palette.surface)),
+      );
+      expect(contrastRatio(meta, palette.surface), id).toBeLessThanOrEqual(
+        contrastRatio(palette.textMuted, palette.surface),
+      );
+    }
+  });
+
   it('keeps job listings visible on /jobs and supports keyboard navigation without touching .clicky', async () => {
     document.documentElement.setAttribute('op', 'jobs');
     history.replaceState({}, '', '/jobs');
@@ -402,13 +583,7 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
         hn_keyboard_nav: true,
       },
     });
-    const platform: Platform = {
-      build: 'test',
-      store,
-      installPageWorld: () => Promise.resolve(),
-      setBadge: () => undefined,
-      onOpenOptions: () => () => undefined,
-    };
+    const platform = makePlatform(store);
 
     await startSite(hackernewsSite, platform);
 
@@ -465,13 +640,7 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
           hn_hide_jobs: true,
         },
       });
-      const platform: Platform = {
-        build: 'test',
-        store,
-        installPageWorld: () => Promise.resolve(),
-        setBadge: () => undefined,
-        onOpenOptions: () => () => undefined,
-      };
+      const platform = makePlatform(store);
 
       await startSite(hackernewsSite, platform);
 
@@ -531,13 +700,7 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
         hn_keyboard_nav: true,
       },
     });
-    const platform: Platform = {
-      build: 'test',
-      store,
-      installPageWorld: () => Promise.resolve(),
-      setBadge: () => undefined,
-      onOpenOptions: () => () => undefined,
-    };
+    const platform = makePlatform(store);
 
     await startSite(hackernewsSite, platform);
     await Promise.resolve();
@@ -624,13 +787,7 @@ describe('hackernewsSite adapter (3-row stories, numeric & age filters, flat com
         hn_highlight_op: true,
       },
     });
-    const platform: Platform = {
-      build: 'test',
-      store,
-      installPageWorld: () => Promise.resolve(),
-      setBadge: () => undefined,
-      onOpenOptions: () => () => undefined,
-    };
+    const platform = makePlatform(store);
 
     await startSite(hackernewsSite, platform);
     await Promise.resolve();

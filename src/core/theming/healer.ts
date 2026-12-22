@@ -48,6 +48,7 @@ import {
   softBrandAccent,
   WCAG_AA_TEXT_CONTRAST,
 } from './color';
+import { DARKREADER_STYLE_SELECTOR } from './early-cache';
 import { splitMediaPreserveSelectors, withThemeLayerOrder, wrapThemeLayer } from './types';
 
 export const HEAL_BG_ATTR = 'data-fs-heal-bg';
@@ -127,6 +128,8 @@ const MAX_PENDING_QUEUE = 4000;
 const MAX_HEALED_BEFORE_PRUNE = 400;
 const MAX_SLICE_MS = 4;
 const MUTATION_HEAL_DELAY_MS = 120;
+const DARK_READER_RETRY_MS = 100;
+const DARK_READER_MAX_WAIT_MS = 5000;
 const PRIORITY_LANDMARK_SELECTORS = [
   '[role="dialog"]',
   '[role="menu"]',
@@ -1141,6 +1144,7 @@ export function createThemeHealer(
   let brandAttrObserver: MutationObserver | undefined;
   let brandRecheckTimer: ReturnType<typeof setTimeout> | undefined;
   let scheduledHandle: { readonly kind: 'idle' | 'timeout'; readonly id: number } | undefined;
+  let darkReaderWaitUntil: number | undefined;
   let disposed = false;
 
   const syncHealerStyle = (): void => {
@@ -1479,6 +1483,19 @@ export function createThemeHealer(
 
   const isHealerActive = (): boolean => activePalette !== null || backdropActive;
 
+  // Dark Reader paints every element `#181a1b` in a new tab until it sees our lock meta and
+  // withdraws. Colors measured in that window are not the host's, and heals based on them would
+  // stick (every compact link reads as an inverted button), so hold off. Bounded, in case a
+  // version ignores the lock. Without a palette there is no lock, and no color heals either.
+  const isDarkReaderPainting = (): boolean => {
+    if (!activePalette || !env.doc.head?.querySelector(DARKREADER_STYLE_SELECTOR)) {
+      darkReaderWaitUntil = undefined;
+      return false;
+    }
+    darkReaderWaitUntil ??= performance.now() + DARK_READER_MAX_WAIT_MS;
+    return performance.now() < darkReaderWaitUntil;
+  };
+
   // Pure read phase: computes needed attribute writes without mutating the DOM.
   const planElementHeal = (
     el: Element,
@@ -1794,6 +1811,10 @@ export function createThemeHealer(
       brandRecheckQueue.clear();
       return;
     }
+    if (isDarkReaderPainting()) {
+      brandRecheckTimer = setTimeout(flushBrandRecheck, DARK_READER_RETRY_MS);
+      return;
+    }
     const targets = [...brandRecheckQueue];
     brandRecheckQueue.clear();
     const toPlan = new Set<Element>();
@@ -2104,6 +2125,10 @@ export function createThemeHealer(
   const flushSlice = (deadline?: IdleDeadline): void => {
     scheduledHandle = undefined;
     if (!isHealerActive() || disposed || pendingQueue.size === 0) {
+      return;
+    }
+    if (isDarkReaderPainting()) {
+      scheduleFlush(DARK_READER_RETRY_MS);
       return;
     }
     const started = performance.now();
@@ -2427,6 +2452,7 @@ export function createThemeHealer(
       clearAllHeals();
       activePalette = palette;
       activeHostScheme = nextHostScheme;
+      darkReaderWaitUntil = undefined;
       if (!palette) {
         setWatchersActive(backdropActive);
         if (backdropActive && env.doc.body) {

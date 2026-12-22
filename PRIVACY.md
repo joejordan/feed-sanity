@@ -42,11 +42,13 @@ If you use the userscript, your userscript manager checks this project's GitHub 
 Feed Sanity requests only the minimal permissions required to run locally:
 
 - **`storage`**: Saves your preferences, filter rules, and themes locally in your browser.
-- **`scripting`** *(limited to the supported sites below)*: Starts Feed Sanity in supported tabs that are already open when the extension installs, updates or reloads, or when you allow it on a new site, so you don't have to reload them. Once you allow Instagram, Reddit or Gmail, it registers that site's packaged content scripts so they load on its pages. On Safari it also registers Feed Sanity's page-world scripts at `document_start`, because Safari does not support `world: "MAIN"` content scripts in `manifest.json`. It only runs files that ship with the extension.
+- **`scripting`** *(limited to the supported sites below and `feed-sanity.com`)*: Starts Feed Sanity in supported tabs that are already open when the extension installs, updates or reloads, or when you allow it on a new site, so you don't have to reload them. Once you allow an optional experimental site, it registers that site's packaged content scripts so they load on its pages. On Safari it also registers Feed Sanity's page-world scripts at `document_start`, because Safari does not support `world: "MAIN"` content scripts in `manifest.json`. It only runs files that ship with the extension.
+
+Feed Sanity also runs a tiny read-only presence script on `feed-sanity.com` so the official website can detect that Feed Sanity is installed in your browser, show your installed version, and offer shortcuts to open Settings or the Setup Guide. It sends no data over the network and never reads page content on `feed-sanity.com`.
 
 Feed Sanity only works on eight sites: Facebook (`facebook.com`), X (`x.com` and `twitter.com`), YouTube (`youtube.com`), Instagram (`www.instagram.com`), Reddit (`www.reddit.com`, `reddit.com` and `sh.reddit.com`), Gmail (`mail.google.com`), Hacker News (`news.ycombinator.com`), and Truth Social (`truthsocial.com`). It never asks for access to any other site.
 
-On Chrome, Edge and Firefox, installing Feed Sanity gives it access to its core sites while experimental/optional sites start paused and request host access only when you enable them under **Sites**. If you say no, the site stays off. You can take access away again in your browser's extension settings, and Feed Sanity stops loading on that site. On Safari, Safari asks you to allow each site.
+On Chrome, Edge and Firefox, installing Feed Sanity gives it access to its core sites: Facebook, X, YouTube, Hacker News and Truth Social. The experimental sites (Instagram, Reddit and Gmail) start paused, and Feed Sanity asks for access to one only when you turn it on under **Sites**. If you say no, the site stays off. You can take access away again in your browser's extension settings, and Feed Sanity stops loading on that site. On Safari, Safari asks you to allow each site.
 
 A paused experimental site gets no filtering, theming or other page changes until you turn it on.
 

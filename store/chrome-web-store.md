@@ -18,7 +18,7 @@ Paste these into the Developer Dashboard. The Store listing text is in `listing.
 
 > After install or update, and after the user allows one of the optional sites, injects Feed Sanity's packaged content scripts into supported tabs that are already open, so the extension works without reloading them. For an optional site, it registers the packaged content scripts once the user has allowed that site. It injects only files from the package, never code strings, and only on the supported sites.
 
-**Host permissions** (facebook.com, x.com and twitter.com at install; instagram.com, reddit.com and mail.google.com as optional host permissions)
+**Host permissions** (facebook.com, x.com, twitter.com, youtube.com, news.ycombinator.com and truthsocial.com at install; instagram.com, reddit.com and mail.google.com as optional host permissions)
 
 > Feed Sanity's content scripts run on these sites, and only these, to hide the posts and page parts the user chooses, add video controls and apply themes. Instagram, Reddit and Gmail are experimental and off by default, so their access is optional: Feed Sanity asks for it only when the user turns that site on. It does not request access to any other site.
 

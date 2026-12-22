@@ -300,6 +300,57 @@ describe('xSite adapter and features', () => {
     expect(document.querySelector('#feed_sanity_clutter_x_hide_sidebar')).toBeNull();
   });
 
+  it('hides media and link-card posts from page data before X draws them, spares ordinary videos, and shows the dock at zero', async () => {
+    const makeTweet = (id: string, tweet: Record<string, unknown>): HTMLElement => {
+      const article = document.createElement('article');
+      article.dataset.testid = 'tweet';
+      const link = document.createElement('a');
+      link.href = `/alice/status/${id}`;
+      const body = document.createElement('div');
+      body.dataset.testid = 'tweetText';
+      body.textContent = 'A few written words';
+      article.append(link, body);
+      Object.defineProperty(article, '__reactFiber$xtest', {
+        value: { memoizedProps: { tweet: { id_str: id, ...tweet } }, return: null },
+        enumerable: true,
+      });
+      return article;
+    };
+    const text = makeTweet('1', {});
+    const photo = makeTweet('2', { entities: { media: [{ type: 'photo' }] } });
+    const card = makeTweet('3', { card: { name: 'summary', url: 'https://t.co/abc' } });
+    const video = makeTweet('4', { entities: { media: [{ type: 'video' }] } });
+    const tracking = document.createElement('div');
+    tracking.dataset.testid = 'placementTracking';
+    const player = document.createElement('div');
+    player.dataset.testid = 'videoPlayer';
+    tracking.append(player);
+    video.append(tracking);
+    document.body.append(text, video);
+
+    const { platform, store } = fakePlatform({}, async () => {
+      const handle = startXPageWorld({});
+      cleanups.push(handle.dispose);
+    });
+    expect(await startSite(xSite, platform)).toEqual([]);
+
+    // Nothing is hidden by default: X wraps ordinary players in the element it wraps ads in.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-feed-sanity="x-feed-dock"]')).not.toBeNull(),
+    );
+    expect(video.hasAttribute(HIDDEN_ATTR)).toBe(false);
+
+    await store.set('v2/x/424242/options', {
+      [X_POST_SHIELD_KEYS.mediaMode]: 'all',
+      [X_POST_SHIELD_KEYS.linkMode]: 'external',
+    });
+    document.body.append(photo, card);
+    await vi.waitFor(() => expect(photo.getAttribute(HIDDEN_ATTR)).toBe('none'));
+    expect(card.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(video.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(text.hasAttribute(HIDDEN_ATTR)).toBe(false);
+  });
+
   it('splits X status routes into focal post protection + reply scope with Content Shields, promoted reply hiding, bar-and-dock, and clean SPA handoff', async () => {
     history.replaceState({}, '', '/alice/status/999');
 

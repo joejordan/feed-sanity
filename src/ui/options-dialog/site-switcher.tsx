@@ -169,10 +169,12 @@ export function SiteSwitcherCard({
               ) : (
                 <span className="fs-spinner" aria-hidden="true" />
               )}
-              {togglingSite === 'enabling' && 'Enabling…'}
-              {togglingSite === 'disabling' && 'Pausing…'}
-              {togglingSite === null &&
-                (enabledHere ? 'Active · Switch site' : 'Paused · Switch site')}
+              <span className="site-status-label">
+                {togglingSite === 'enabling' && 'Enabling…'}
+                {togglingSite === 'disabling' && 'Pausing…'}
+                {togglingSite === null &&
+                  (enabledHere ? 'Active · Switch site' : 'Paused · Switch site')}
+              </span>
             </span>
           </span>
         </button>

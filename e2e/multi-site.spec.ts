@@ -990,7 +990,11 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       // Watch recommendations and comments stay visible by default unless explicitly opted in.
       await expect(page.locator('#shorts-shelf-section')).toBeHidden();
       await expect(page.locator('#nav-shorts')).toBeHidden();
+      await expect(page.locator('#guide-shorts')).toBeHidden();
+      await expect(page.locator('#guide-channel')).toBeVisible();
       await expect(page.locator('#btn-ask')).toBeHidden();
+      await expect(page.locator('#btn-search-ask')).toBeHidden();
+      await expect(page.locator('#btn-search')).toBeVisible();
       await expect(page.locator('#btn-save')).toBeVisible();
       await expect(page.locator('#watch-related-organic')).toBeVisible();
       await expect(page.locator('ytd-comments#comments')).toBeVisible();
@@ -1542,7 +1546,6 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       await installUserscriptHarness(
         page,
         {
-          'v2/sites': { hackernews: true },
           'v2/hackernews/anonymous/options': {
             hn_hide_jobs: true,
             hn_keywords: 'crypto\n',
@@ -1709,7 +1712,6 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       await installUserscriptHarness(
         page,
         {
-          'v2/sites': { truthsocial: true },
           'v2/truthsocial/anonymous/options': {
             ts_hide_ads: true,
             ts_hide_truth_plus: true,
