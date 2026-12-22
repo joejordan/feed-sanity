@@ -80,7 +80,10 @@ function resumeAnim(anim: Animation): void {
   anim.play();
 }
 
-export function createForegroundLayer(doc: Document): ForegroundLayer {
+/** The layer covers the whole page, or `within` when a scene is shown in one part of it. */
+export function createForegroundLayer(doc: Document, within?: HTMLElement): ForegroundLayer {
+  // Read each time: a page can replace its root element.
+  const parentOf = (): HTMLElement | null => within ?? doc.documentElement ?? doc.body;
   let host: HTMLDivElement | null = null;
   let root: ParentNode | null = null;
   let retired = false;
@@ -293,8 +296,8 @@ export function createForegroundLayer(doc: Document): ForegroundLayer {
   };
 
   const mount = (): ParentNode | null => {
-    const target = doc.documentElement ?? doc.body;
-    if (!target) {
+    const parent = parentOf();
+    if (!parent) {
       return null;
     }
     if (!host || !root) {
@@ -305,9 +308,9 @@ export function createForegroundLayer(doc: Document): ForegroundLayer {
       host = doc.createElement('div');
       host.setAttribute(OWN_ATTR, FOREGROUND_OWN_VALUE);
       host.setAttribute('aria-hidden', 'true');
-      host.style.cssText = `position:fixed;inset:0;z-index:${FOREGROUND_Z_INDEX};pointer-events:none;overflow:hidden;contain:strict;opacity:${retired ? 0 : 1};transition:opacity ${THEME_TRANSITION_MS}ms ${THEME_TRANSITION_EASING};${hidden ? 'display:none;' : ''}`;
+      host.style.cssText = `position:${within ? 'absolute;container-type:size' : 'fixed'};inset:0;z-index:${FOREGROUND_Z_INDEX};pointer-events:none;overflow:hidden;contain:strict;opacity:${retired ? 0 : 1};transition:opacity ${THEME_TRANSITION_MS}ms ${THEME_TRANSITION_EASING};${hidden ? 'display:none;' : ''}`;
       root = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
-      target.append(host);
+      parent.append(host);
       // Arrives the way its backdrop does, on the compositor and with no frame of ours.
       if (!retired && !hidden && typeof host.animate === 'function') {
         host.animate([{ opacity: 0 }, { opacity: 1 }], {
@@ -391,7 +394,7 @@ export function createForegroundLayer(doc: Document): ForegroundLayer {
         return;
       }
       if (!host.isConnected) {
-        (doc.documentElement ?? doc.body)?.append(host);
+        parentOf()?.append(host);
       }
       if (resweep && (hostHiddenState || videoPlayingState)) {
         needsAnimationSweep = true;

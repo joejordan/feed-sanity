@@ -98,6 +98,14 @@ export function readGlobalThemeRevision(raw: unknown): number {
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
 }
 
+/** The global theme a site has yet to adopt, given the last revision it adopted. */
+export function pendingGlobalTheme(
+  global: GlobalThemeOverride | undefined,
+  adoptedRevision: number,
+): GlobalThemeOverride | undefined {
+  return global && global.revision > adoptedRevision ? global : undefined;
+}
+
 function readGlobalThemeOverride(raw: unknown): GlobalThemeOverride | undefined {
   if (!isRecord(raw)) {
     return undefined;

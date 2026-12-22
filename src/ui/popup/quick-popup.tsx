@@ -20,6 +20,7 @@ import type { UnattachedSupportedTab } from './unsupported-tab-view';
 import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
 import { CUSTOM_FILTERS_KEY, readFilters } from '../../core/filter-types';
 import { createLogger } from '../../core/log';
+import { detectActiveMode } from '../../core/onboarding';
 import { createSiteSettings } from '../../core/site-settings';
 import { isRecord, readStoreMany, watchStoreKey } from '../../core/storage';
 import { loadLiveThemes, peekLiveThemes } from '../../core/theme-effects/load-live-themes';
@@ -71,7 +72,6 @@ import { useThemePreview } from '../use-theme-preview';
 import { PopupThemeCard, useAnalyzedSavedThemes } from './popup-theme-card';
 import {
   createQuickMuteFilter,
-  detectActiveMode,
   diffStarterMode,
   evaluateBundleControl,
   formatHiddenOverrideSummary,

@@ -12,6 +12,7 @@ import type { OptionsPanel } from '../options-dialog/panel';
 import { createLogger } from '../../core/log';
 import {
   createThemeController,
+  pendingGlobalTheme,
   readGlobalThemeRevision,
   resolveTheme,
   THEME_GLOBAL_REV_KEY,
@@ -51,12 +52,12 @@ export function connectGlobalThemeSync({
     if (disposed) {
       return;
     }
-    const global = library.getGlobalTheme();
-    const targetRev = global?.revision ?? 0;
     const seenRev = Math.max(globalRev.get(), lastAdoptedRev);
-    if (!global || targetRev <= seenRev) {
+    const global = pendingGlobalTheme(library.getGlobalTheme(), seenRev);
+    if (!global) {
       return;
     }
+    const targetRev = global.revision;
     lastAdoptedRev = targetRev;
     try {
       const sameDoc = JSON.stringify(saved.get()) === JSON.stringify(global.document);

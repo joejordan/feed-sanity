@@ -98,7 +98,6 @@ export type {
 } from './starter-modes';
 export { QuickPopup } from './quick-popup';
 export {
-  detectActiveMode,
   getSiteQuickConfig,
   QUICK_THEME_PRESET_IDS,
   SITE_QUICK_CONFIGS,

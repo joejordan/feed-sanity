@@ -7,8 +7,8 @@ export const SETTINGS_WINDOW_HEIGHT = 720;
 
 /** The first-install Onboarding window. */
 export const ONBOARDING_PAGE_PATH = '/onboarding.html';
-export const ONBOARDING_WINDOW_WIDTH = 740;
-export const ONBOARDING_WINDOW_HEIGHT = 680;
+export const ONBOARDING_WINDOW_WIDTH = 940;
+export const ONBOARDING_WINDOW_HEIGHT = 720;
 
 /** What the Settings page opens on. Every field is read back by `options/main.tsx`. */
 export interface SettingsPageTarget {

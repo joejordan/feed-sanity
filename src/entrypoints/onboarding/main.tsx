@@ -1,27 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
-import type { OnboardingStarterMode } from '../../core/onboarding';
-import type { OptionValue } from '../../core/options';
+import type { CurrentMode, OnboardingStarterMode } from '../../core/onboarding';
+import type { CurrentTheme } from '../../core/theming/current-theme';
 import type { ThemeDocumentV1 } from '../../core/theming/document';
-import type { OnboardingApplyChoice } from '../../ui/onboarding/onboarding-app';
 import { createLogger } from '../../core/log';
-import {
-  buildOnboardingSiteDefaults,
-  ONBOARDING_STATE_KEY,
-  readOnboardingState,
-  readOptionPatch,
-  saveOnboardingState,
-} from '../../core/onboarding';
+import { affectsCurrentMode, completeOnboarding, readCurrentMode } from '../../core/onboarding';
 import { createSiteSettings } from '../../core/site-settings';
 import {
-  readStoredAccountId,
-  siteAccountStorageKey,
-  siteStoragePrefix,
-} from '../../core/site-storage';
+  NO_CURRENT_THEME,
+  readCurrentTheme,
+  sameCurrentTheme,
+} from '../../core/theming/current-theme';
 import { createThemeLibrary } from '../../core/theming/library';
 import { BUILD_BROWSER } from '../../platform/build-target';
-import { extensionStore } from '../../platform/extension-store';
+import { extensionStore, subscribeBrowserEvent } from '../../platform/extension-store';
 import { openSettingsWindow } from '../../platform/settings-window';
 import { extensionPageSiteAccess } from '../../platform/site-access';
 import {
@@ -29,16 +22,26 @@ import {
   EXTENSION_THEME_TOKENS_CSS,
   injectDocumentStyle,
   toDocumentCss,
-  triggerDocumentThemeTransition,
 } from '../../ui/document-theme';
 import onboardingCss from '../../ui/onboarding/onboarding.css?inline';
 import { OnboardingApp } from '../../ui/onboarding/onboarding-app';
+import quicksandUrl from '../../ui/onboarding/quicksand-variable.woff2?url';
 import { SITE_QUICK_CONFIGS } from '../../ui/popup/starter-modes';
 import { BrandMark, BrandWordmark, primitivesCss } from '../../ui/primitives';
 import baseThemeCss from '../../ui/theme.css?inline';
 
 const log = createLogger('onboarding-page');
 const siteAccess = extensionPageSiteAccess();
+
+/** The brand headline face, shipped unmodified (see `public/THIRD_PARTY_NOTICES.txt`). */
+const HEADLINE_FONT_CSS = `
+@font-face {
+  font-family: "Quicksand";
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("${quicksandUrl}") format("woff2");
+}
+`;
 
 const LOADING_CSS = `
 .ob-loading {
@@ -68,66 +71,49 @@ injectDocumentStyle(
   [
     toDocumentCss(baseThemeCss),
     EXTENSION_THEME_TOKENS_CSS,
+    HEADLINE_FONT_CSS,
     primitivesCss,
     onboardingCss,
     LOADING_CSS,
   ].join('\n'),
 );
 
+// Fetches the headline font alongside the storage reads, before any heading needs it.
+void document.fonts.load('700 1em Quicksand').catch(() => undefined);
+
 const preloadedSiteSettings = createSiteSettings(extensionStore);
 const preloadedThemeLibrary = createThemeLibrary(extensionStore);
 
-async function applyStarterModeToExistingAccounts(
-  siteDefaults: Readonly<Record<string, Readonly<Record<string, OptionValue>>>>,
-): Promise<void> {
-  const siteIds = Object.keys(siteDefaults);
-  if (siteIds.length === 0) {
-    return;
-  }
-  try {
-    const accountKeys = siteIds.map(siteAccountStorageKey);
-    const accountRows = await browser.storage.local.get(accountKeys);
-    const targets: Array<{
-      readonly optionsKey: string;
-      readonly patch: Readonly<Record<string, OptionValue>>;
-    }> = [];
-    const seenKeys = new Set<string>();
-    const addTarget = (
-      siteId: string,
-      accountId: string,
-      patch: Readonly<Record<string, OptionValue>>,
-    ): void => {
-      const optionsKey = `${siteStoragePrefix(siteId, accountId)}/options`;
-      if (!seenKeys.has(optionsKey)) {
-        seenKeys.add(optionsKey);
-        targets.push({ optionsKey, patch });
-      }
-    };
-    for (const siteId of siteIds) {
-      const patch = siteDefaults[siteId];
-      if (!patch) {
-        continue;
-      }
-      // Always update the `'anonymous'` bucket (used by YouTube, Hacker News, logged-out
-      // visits, and standalone Settings before first login) plus any recorded account.
-      addTarget(siteId, 'anonymous', patch);
-      const recordedAccount = readStoredAccountId(accountRows[siteAccountStorageKey(siteId)]);
-      if (recordedAccount) {
-        addTarget(siteId, recordedAccount, patch);
-      }
-    }
-    if (targets.length === 0) {
-      return;
-    }
-    const existingRows = await browser.storage.local.get(targets.map((t) => t.optionsKey));
-    const updates: Record<string, Record<string, OptionValue>> = {};
-    for (const { optionsKey, patch } of targets) {
-      updates[optionsKey] = { ...(readOptionPatch(existingRows[optionsKey]) ?? {}), ...patch };
-    }
-    await browser.storage.local.set(updates);
-  } catch (error: unknown) {
-    log.error('could not apply starter mode to existing accounts', error);
-  }
+/** Dresses this page in `doc`, or in the default colors for `null`. */
+function previewTheme(doc: ThemeDocumentV1 | null): void {
+  injectDocumentStyle('fs-onboarding-user-theme', compileDocumentUiTheme(doc));
+}
+
+interface CurrentSetup {
+  readonly theme: CurrentTheme;
+  readonly mode: CurrentMode;
+}
+
+/** Waits for settings and themes to load, then reads the theme and mode the enabled sites use. */
+async function loadCurrentSetup(): Promise<CurrentSetup> {
+  await Promise.all([preloadedSiteSettings.ready, preloadedThemeLibrary.ready]);
+  const siteIds = preloadedSiteSettings
+    .list()
+    .filter((site) => site.enabled)
+    .map((site) => site.id);
+  const [theme, mode] = await Promise.all([
+    readCurrentTheme(extensionStore, siteIds, preloadedThemeLibrary.getGlobalTheme()).catch(
+      (error: unknown) => {
+        log.error('could not read the current theme', error);
+        return NO_CURRENT_THEME;
+      },
+    ),
+    readCurrentMode(extensionStore, siteIds, SITE_QUICK_CONFIGS).catch((error: unknown) => {
+      log.error('could not read the current mode', error);
+      return 'custom' as const;
+    }),
+  ]);
+  return { theme, mode };
 }
 
 async function closeOwnWindow(): Promise<void> {
@@ -144,29 +130,48 @@ async function closeOwnWindow(): Promise<void> {
 }
 
 function StandaloneOnboarding() {
-  const [ready, setReady] = useState(false);
-  const [initialMode, setInitialMode] = useState<OnboardingStarterMode>('clean');
+  const [current, setCurrent] = useState<CurrentSetup | null>(null);
   const committedRef = useRef(false);
   const closingRef = useRef(false);
 
   useEffect(() => {
     let alive = true;
-    void Promise.all([
-      preloadedSiteSettings.ready,
-      preloadedThemeLibrary.ready,
-      extensionStore.get(ONBOARDING_STATE_KEY).catch(() => undefined),
-    ]).then(([, , rawOnboarding]) => {
-      if (!alive) {
+    let latestRead = 0;
+    let dressed = false;
+    const refreshCurrentSetup = async (): Promise<void> => {
+      latestRead++;
+      const read = latestRead;
+      const next = await loadCurrentSetup();
+      if (!alive || read !== latestRead) {
         return;
       }
-      const state = readOnboardingState(rawOnboarding);
-      if (state.starterMode) {
-        setInitialMode(state.starterMode);
+      if (!dressed) {
+        // Ahead of the guide's first paint, so it never flashes the default colors.
+        dressed = true;
+        previewTheme(next.theme.kind === 'shared' ? next.theme.document : null);
       }
-      setReady(true);
-    });
+      setCurrent((prev) => ({
+        mode: next.mode,
+        theme: prev && sameCurrentTheme(prev.theme, next.theme) ? prev.theme : next.theme,
+      }));
+    };
+    void refreshCurrentSetup();
+    // Switching a site on or off changes which themes and modes count.
+    const stopSites = preloadedSiteSettings.onChange(() => void refreshCurrentSetup());
+    // Settings saved elsewhere while the guide is open must not be overwritten by the mode
+    // it suggests for a new install.
+    const stopStorage = subscribeBrowserEvent(
+      () => browser.storage?.onChanged,
+      (changes: Record<string, unknown>, area: string) => {
+        if (area === 'local' && Object.keys(changes).some(affectsCurrentMode)) {
+          void refreshCurrentSetup();
+        }
+      },
+    );
     return () => {
       alive = false;
+      stopSites();
+      stopStorage();
     };
   }, []);
 
@@ -179,21 +184,8 @@ function StandaloneOnboarding() {
     return () => globalThis.removeEventListener('pagehide', cleanup);
   }, []);
 
-  const handlePreviewTheme = useCallback((doc: ThemeDocumentV1 | null) => {
-    triggerDocumentThemeTransition();
-    injectDocumentStyle('fs-onboarding-user-theme', compileDocumentUiTheme(doc));
-  }, []);
-
-  const handleCommitSetup = useCallback(async (choice: OnboardingApplyChoice) => {
-    const siteDefaults = buildOnboardingSiteDefaults(choice.starterMode, SITE_QUICK_CONFIGS);
-    await Promise.all([
-      saveOnboardingState(extensionStore, {
-        completedAt: Date.now(),
-        starterMode: choice.starterMode,
-        siteDefaults,
-      }),
-      applyStarterModeToExistingAccounts(siteDefaults),
-    ]);
+  const handleCommitSetup = useCallback(async (mode: OnboardingStarterMode | null) => {
+    await completeOnboarding(extensionStore, mode, SITE_QUICK_CONFIGS);
     committedRef.current = true;
   }, []);
 
@@ -210,7 +202,7 @@ function StandaloneOnboarding() {
     closingRef.current = true;
     const markDone = committedRef.current
       ? Promise.resolve()
-      : saveOnboardingState(extensionStore, { completedAt: Date.now() }).catch(() => undefined);
+      : completeOnboarding(extensionStore, null, SITE_QUICK_CONFIGS).catch(() => undefined);
     void markDone
       .then(() => beforeClose?.())
       .catch((error: unknown) => {
@@ -227,14 +219,14 @@ function StandaloneOnboarding() {
     completeAndClose();
   }, [completeAndClose]);
 
-  if (!ready) {
+  if (!current) {
     return (
       <div className="ob-loading" role="status">
         <span className="ob-loading-lockup" aria-hidden="true">
           <BrandMark size={28} />
           <BrandWordmark height={20} />
         </span>
-        <span className="ob-loading-text">Preparing setup…</span>
+        <span className="ob-loading-text">Getting things ready…</span>
       </div>
     );
   }
@@ -245,8 +237,9 @@ function StandaloneOnboarding() {
       themeLibrary={preloadedThemeLibrary}
       {...(siteAccess ? { siteAccess } : {})}
       browserTarget={BUILD_BROWSER}
-      initialStarterMode={initialMode}
-      onPreviewTheme={handlePreviewTheme}
+      currentMode={current.mode}
+      currentTheme={current.theme}
+      onPreviewTheme={previewTheme}
       onCommitSetup={handleCommitSetup}
       onOpenUrl={handleOpenUrl}
       onOpenSettings={handleOpenSettings}

@@ -11,6 +11,11 @@ export interface BackdropContext {
   readonly effects: ThemeEffectsConfig;
   /** True when Calm FX mode is active (suppress foreground overlays & soften lively motion). */
   readonly calm?: boolean;
+  /**
+   * Where decorations in front of the page go, for a scene shown in one part of the window.
+   * It must be positioned. Defaults to the whole page.
+   */
+  readonly foregroundParent?: HTMLElement | undefined;
 }
 
 export interface BackdropInstance {

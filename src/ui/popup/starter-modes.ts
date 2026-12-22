@@ -1,14 +1,13 @@
 import type { Filter } from '../../core/filter-types';
+import type { ModePatch, OnboardingStarterMode } from '../../core/onboarding';
 import type { OptionChoice, OptionValue } from '../../core/options';
 import { newAction, newCondition, newFilter } from '../../core/filter-types';
 
-export type StarterModeId = 'clean' | 'calm' | 'focus';
+export type StarterModeId = OnboardingStarterMode;
 
-export interface StarterModeSpec {
-  readonly id: StarterModeId;
+export interface StarterModeSpec extends ModePatch {
   readonly label: string;
   readonly summary: string;
-  readonly patch: Readonly<Record<string, OptionValue>>;
 }
 
 export interface QuickControlBase {
@@ -1108,30 +1107,6 @@ export function previewControlModeDelta(
   const choiceLabel =
     control.choices.find((c) => c.value === next)?.label ?? control.otherLabels?.[next] ?? next;
   return { label: `→ ${choiceLabel}`, tone: 'on' };
-}
-
-export function detectActiveMode(
-  modes: readonly StarterModeSpec[],
-  saved: Readonly<Record<string, OptionValue>>,
-  defaults: Readonly<Record<string, OptionValue>>,
-): StarterModeId | null {
-  const keys = Object.keys(defaults);
-  for (let i = modes.length - 1; i >= 0; i--) {
-    const mode = modes[i];
-    if (!mode) {
-      continue;
-    }
-    const checkKeys = keys.length > 0 ? keys : Object.keys(mode.patch);
-    const matches = checkKeys.every((key) => {
-      const expected = Object.hasOwn(mode.patch, key) ? mode.patch[key] : defaults[key];
-      const actual = saved[key] === undefined ? defaults[key] : saved[key];
-      return actual === expected;
-    });
-    if (matches) {
-      return mode.id;
-    }
-  }
-  return null;
 }
 
 /** True when any mode-tracked key in `saved` differs from its factory default. */

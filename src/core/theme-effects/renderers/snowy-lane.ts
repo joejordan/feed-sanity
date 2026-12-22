@@ -420,7 +420,7 @@ function drawSleigh(c: CanvasRenderingContext2D, s: number, gallop: number): voi
   }
 }
 
-const createSnowyLaneCanvas: SceneFactory = (canvas) => {
+const createSnowyLaneCanvas: SceneFactory = (canvas, { foregroundParent }) => {
   const c = canvas.getContext('2d', { alpha: false });
   if (!c) {
     return null;
@@ -456,7 +456,7 @@ const createSnowyLaneCanvas: SceneFactory = (canvas) => {
   let seenClicks = -1;
 
   // Everything drawn in front of the page.
-  const foreground = createForegroundLayer(doc);
+  const foreground = createForegroundLayer(doc, foregroundParent);
   let frost: Array<{ readonly canvas: ForegroundCanvas; readonly fade: Animation | null }> = [];
   let frostKey = '';
   let closeFlakes: Array<{ readonly el: HTMLElement; readonly fall: Animation }> = [];
@@ -544,13 +544,15 @@ const createSnowyLaneCanvas: SceneFactory = (canvas) => {
         foreground.add(el);
         const sway = 24 + rand() * 46;
         const duration = (11 + rand() * 9) * 1000;
+        // How far down is a share of the layer, which is only the window's height on a real page.
+        const unit = foregroundParent ? 'cqh' : 'vh';
         const fall = el.animate(
           [
             { transform: 'translate(0, 0)' },
-            { transform: `translate(${sway.toFixed(0)}px, 28vh)`, offset: 0.25 },
-            { transform: `translate(${(-sway * 0.4).toFixed(0)}px, 56vh)`, offset: 0.5 },
-            { transform: `translate(${(sway * 0.7).toFixed(0)}px, 84vh)`, offset: 0.75 },
-            { transform: 'translate(0, 112vh)' },
+            { transform: `translate(${sway.toFixed(0)}px, 28${unit})`, offset: 0.25 },
+            { transform: `translate(${(-sway * 0.4).toFixed(0)}px, 56${unit})`, offset: 0.5 },
+            { transform: `translate(${(sway * 0.7).toFixed(0)}px, 84${unit})`, offset: 0.75 },
+            { transform: `translate(0, 112${unit})` },
           ],
           { duration, iterations: Number.POSITIVE_INFINITY, delay: -rand() * duration },
         );

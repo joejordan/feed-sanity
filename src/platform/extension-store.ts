@@ -88,6 +88,9 @@ export const extensionStore: Store = {
   async set(key, value) {
     await getLocalStorage().set({ [key]: value });
   },
+  async setMany(entries) {
+    await getLocalStorage().set({ ...entries });
+  },
   onChange(key, listener) {
     const handler = (
       changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,

@@ -1,4 +1,6 @@
+import type { Store } from './storage';
 import { SITE_MANIFEST } from '../sites/manifest';
+import { readStoreMany } from './storage';
 
 const KNOWN_SITE_IDS: ReadonlySet<string> = new Set(SITE_MANIFEST.map((site) => site.id));
 
@@ -62,6 +64,22 @@ export function resolveSiteAccountId(
     }
   }
   return recorded || 'anonymous';
+}
+
+/** The storage prefix each of `siteIds` uses now, for the last account recorded there. */
+export async function readActiveSitePrefixes(
+  store: Store,
+  siteIds: readonly string[],
+): Promise<Record<string, string>> {
+  const accounts = readSiteAccountsFromSnapshot(
+    await readStoreMany(store, siteIds.map(siteAccountStorageKey)),
+  );
+  return Object.fromEntries(
+    siteIds.map((siteId) => [
+      siteId,
+      siteStoragePrefix(siteId, resolveSiteAccountId(siteId, accounts)),
+    ]),
+  );
 }
 
 /**

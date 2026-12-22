@@ -427,6 +427,21 @@ describe('Foreground decoration layer', () => {
     vi.restoreAllMocks();
   });
 
+  it('stays inside the element it is given, for a scene shown in one part of the window', () => {
+    installCanvasRecorder();
+    const pane = document.body.appendChild(document.createElement('div'));
+    const layer = createForegroundLayer(document, pane);
+    layer.addCanvas('top:0;left:0');
+    expect(foregroundHost()?.parentElement).toBe(pane);
+    expect(foregroundHost()?.style.position).toBe('absolute');
+    // Preact may rebuild the pane's children: the layer goes back where it was.
+    pane.replaceChildren();
+    layer.tend();
+    expect(foregroundHost()?.parentElement).toBe(pane);
+    layer.destroy();
+    pane.remove();
+  });
+
   it('is only in the page while it holds something, and never takes a click', () => {
     installCanvasRecorder();
     const layer = createForegroundLayer(document);

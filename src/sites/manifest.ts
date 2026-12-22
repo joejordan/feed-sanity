@@ -72,8 +72,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'facebook',
     displayName: 'Facebook',
-    description:
-      'Filters ads and suggested posts, locks your Home feed, stops surprise refreshes, and adds video controls and themes.',
+    description: 'Hide ads, suggested posts and Reels. Stop surprise refreshes.',
     hasPageWorld: true,
     matches: FACEBOOK_MATCHES,
     excludeMatches: FACEBOOK_EXCLUDE_MATCHES,
@@ -82,8 +81,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'x',
     displayName: 'X (Twitter)',
-    description:
-      'Drops promoted posts before render, opens to Following, clears Grok and sidebar clutter, and adds custom video speeds and themes.',
+    description: 'Hide promoted posts and Grok, and open on Following.',
     hasPageWorld: true,
     matches: X_MATCHES,
     excludeMatches: X_EXCLUDE_MATCHES,
@@ -92,8 +90,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'youtube',
     displayName: 'YouTube',
-    description:
-      'Filters feed ads, Mixes, and watched videos, hides Shorts and AI clutter, adds Watch player & Live Chat controls, and themes YouTube.',
+    description: "Hide feed ads, Shorts, Mixes and videos you've already watched.",
     hasPageWorld: true,
     matches: YOUTUBE_MATCHES,
     excludeMatches: YOUTUBE_EXCLUDE_MATCHES,
@@ -102,8 +99,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'instagram',
     displayName: 'Instagram',
-    description:
-      'Hides sponsored and suggested posts, defaults to Following, trims sidebar clutter, and adds video saves and themes.',
+    description: 'Hide sponsored and suggested posts, and open on Following.',
     access: 'optional',
     experimental: true,
     hasPageWorld: true,
@@ -114,8 +110,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'reddit',
     displayName: 'Reddit',
-    description:
-      'Filters promoted and recommended posts, clears sidebars and app promos, and adds video controls and full theming.',
+    description: 'Hide promoted and recommended posts, app prompts and the sidebar.',
     access: 'optional',
     experimental: true,
     hasPageWorld: true,
@@ -126,8 +121,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'gmail',
     displayName: 'Gmail',
-    description:
-      'Blocks inbox ad rows, filters noisy threads, hides Gemini and workspace clutter, and themes Gmail including message frames.',
+    description: 'Hide inbox ads, Gemini buttons and the Chat and Meet rail.',
     access: 'optional',
     experimental: true,
     matches: GMAIL_MATCHES,
@@ -137,8 +131,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'hackernews',
     displayName: 'Hacker News',
-    description:
-      'Filters stories by keyword, domain, author, points, comments, or age, collapses deep comment trees, trims clutter, and brings dark themes to HN.',
+    description: 'Filter stories by topic, site or author. Fold deep replies.',
     matches: HACKERNEWS_MATCHES,
     excludeMatches: HACKERNEWS_EXCLUDE_MATCHES,
     excludeGlobs: [],
@@ -146,8 +139,7 @@ export const SITE_MANIFEST: readonly SiteManifestEntry[] = [
   {
     id: 'truthsocial',
     displayName: 'Truth Social',
-    description:
-      'Blocks ads, Truth+ promos, and distractions, filters image-only and emoji-spam posts and replies, adds video controls & saves, and themes Truth Social.',
+    description: 'Hide ads, Truth+ promos, emoji spam and image-only replies.',
     matches: TRUTHSOCIAL_MATCHES,
     excludeMatches: TRUTHSOCIAL_EXCLUDE_MATCHES,
     excludeGlobs: [],

@@ -132,6 +132,8 @@ export interface SceneFallbackOptions {
 export interface SceneHooks {
   /** Replaces this scene with the next fallback (for example after WebGL context loss). */
   readonly fallback: (options?: SceneFallbackOptions) => void;
+  /** See `BackdropContext.foregroundParent`. */
+  readonly foregroundParent?: HTMLElement | undefined;
 }
 
 export type SceneFactory = (canvas: HTMLCanvasElement, hooks: SceneHooks) => Scene | null;
@@ -261,7 +263,7 @@ export function createSceneCanvas(doc: Document): HTMLCanvasElement {
 export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropInstance {
   let ctx = initial;
   let palette = resolveScenePalette(initial);
-  const { doc, container } = initial;
+  const { doc, container, foregroundParent } = initial;
   const win = doc.defaultView ?? globalThis;
   const abort = new AbortController();
   const { signal } = abort;
@@ -865,6 +867,7 @@ export function mountScene(initial: BackdropContext, spec: SceneSpec): BackdropI
     generation += 1;
     const current = generation;
     const hooks: SceneHooks = {
+      foregroundParent,
       fallback: (options) => {
         if (destroyed || current !== generation) {
           return;

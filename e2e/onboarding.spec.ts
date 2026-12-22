@@ -3,7 +3,8 @@ import { chromium, expect, test } from '@playwright/test';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
 import type { browser } from 'wxt/browser';
 import { ONBOARDING_STATE_KEY } from '../src/core/onboarding';
-import { THEME_LIBRARY_KEY } from '../src/core/theming/library';
+import { siteStoragePrefix } from '../src/core/site-storage';
+import { THEME_GLOBAL_REV_KEY, THEME_LIBRARY_KEY } from '../src/core/theming/library';
 import {
   PRESENCE_ACTIONS_ATTR,
   PRESENCE_BROWSER_ATTR,
@@ -76,21 +77,22 @@ test.describe('onboarding & website detector', () => {
         page.url().startsWith(`chrome-extension://${extId}/onboarding.html`),
       );
       await expect(
-        onboarding.getByRole('heading', { name: /Welcome to Feed Sanity/i }),
+        onboarding.getByRole('heading', { name: /Your feed, minus the noise/i }),
       ).toBeVisible();
 
-      // Walk through the wizard: Welcome -> Sites -> Mode & Theme -> Ready.
-      await onboarding.getByRole('button', { name: 'Continue' }).click();
-      await expect(onboarding.getByRole('heading', { name: 'Choose your sites' })).toBeVisible();
-
-      await onboarding.getByRole('button', { name: 'Continue' }).click();
-      await onboarding.getByRole('button', { name: /Calm/i }).click();
-      await onboarding.getByRole('button', { name: /Midnight Slate/i }).click();
-      await onboarding.getByRole('button', { name: 'Apply & continue' }).click();
-
+      // Walk through the wizard: Welcome -> Sites -> Mode -> Theme -> Done.
+      await onboarding.getByRole('button', { name: 'Start setup' }).click();
       await expect(
-        onboarding.getByRole('heading', { name: /You're ready for calmer feeds/i }),
+        onboarding.getByRole('heading', { name: 'Where do you want some quiet?' }),
       ).toBeVisible();
+
+      await onboarding.getByRole('button', { name: 'Continue' }).click();
+      await onboarding.getByRole('button', { name: 'Calm' }).click();
+      await onboarding.getByRole('button', { name: 'Continue' }).click();
+      await onboarding.getByRole('button', { name: /Midnight Slate/i }).click();
+      await onboarding.getByRole('button', { name: 'Save and finish' }).click();
+
+      await expect(onboarding.getByRole('heading', { name: /Enjoy the quiet/i })).toBeVisible();
 
       // Verify saved onboarding state and global theme in extension storage.
       const stored = await worker.evaluate(
@@ -106,7 +108,7 @@ test.describe('onboarding & website detector', () => {
       ).toBe('midnight-slate');
 
       // Close onboarding via Done button.
-      await onboarding.getByRole('button', { name: 'Done' }).click();
+      await onboarding.getByRole('button', { name: 'Done', exact: true }).click();
       await expect.poll(() => onboarding.isClosed()).toBe(true);
 
       // 2. Visiting feed-sanity.com announces installed attributes & supports website action events.
@@ -155,8 +157,80 @@ test.describe('onboarding & website detector', () => {
       }, WEBSITE_OPEN_ONBOARDING_EVENT);
       const reopenedOnboarding = await reopenOnboardingPromise;
       await expect(
-        reopenedOnboarding.getByRole('heading', { name: /Welcome to Feed Sanity/i }),
+        reopenedOnboarding.getByRole('heading', { name: /Your feed, minus the noise/i }),
       ).toBeVisible();
+
+      // 4. The theme step starts on what the enabled sites wear, even as sites are switched off.
+      await worker.evaluate(
+        async (key) => chrome.storage.local.set({ [key]: Number.MAX_SAFE_INTEGER }),
+        `${siteStoragePrefix('youtube', 'anonymous')}/${THEME_GLOBAL_REV_KEY}`,
+      );
+      await reopenedOnboarding.reload();
+      const selectedTheme = reopenedOnboarding
+        .getByRole('group', { name: 'Theme' })
+        .getByRole('button', { pressed: true });
+      await reopenedOnboarding.getByRole('button', { name: 'Start setup' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await expect(selectedTheme).toContainText('Keep as is');
+      await reopenedOnboarding.getByRole('button', { name: 'Step 2 of 5: Sites' }).click();
+      await reopenedOnboarding
+        .getByRole('checkbox', { name: 'Enable Feed Sanity on YouTube' })
+        .click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await expect(selectedTheme).toContainText('Midnight Slate');
+
+      // 5. Passing through setup again leaves settings changed since then alone.
+      const facebookOptions = `${siteStoragePrefix('facebook', 'anonymous')}/options`;
+      const readFacebookOptions = (): Promise<unknown> =>
+        worker.evaluate(async (key) => (await chrome.storage.local.get(key))[key], facebookOptions);
+      expect(await readFacebookOptions()).toMatchObject({ home_feed: 'friends' });
+      const ownSettings = { hide_sponsored_posts: false, home_feed: 'groups' };
+      await reopenedOnboarding.reload();
+      await reopenedOnboarding.getByRole('button', { name: 'Start setup' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await expect(
+        reopenedOnboarding.getByRole('button', { name: 'Calm', pressed: true }),
+      ).toBeVisible();
+      // The guide notices settings saved elsewhere while it is open.
+      await worker.evaluate(async ([key, value]) => chrome.storage.local.set({ [key]: value }), [
+        facebookOptions,
+        ownSettings,
+      ] as const);
+      await expect(
+        reopenedOnboarding.getByRole('button', { name: 'Keep my settings', pressed: true }),
+      ).toBeVisible();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Save and finish' }).click();
+      await expect(
+        reopenedOnboarding.getByText('Your own settings stay on for 4 sites'),
+      ).toBeVisible();
+      expect(await readFacebookOptions()).toEqual(ownSettings);
+
+      // A save the browser refuses says so instead of finishing.
+      await reopenedOnboarding.getByRole('button', { name: 'Step 3 of 5: Mode' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Focus' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Continue' }).click();
+      await reopenedOnboarding.evaluate(() => {
+        chrome.storage.local.set = () => Promise.reject(new Error('QUOTA_BYTES'));
+      });
+      await reopenedOnboarding.getByRole('button', { name: 'Save and finish' }).click();
+      await expect(reopenedOnboarding.getByRole('alert')).toContainText("didn't save");
+      expect(await readFacebookOptions()).toEqual(ownSettings);
+
+      // 6. Picking a Live Theme plays its scene behind the sample feed, and nowhere else.
+      await reopenedOnboarding.getByRole('button', { name: 'Show all 13' }).click();
+      await reopenedOnboarding.getByRole('button', { name: 'Christmas Eve' }).click();
+      await expect(reopenedOnboarding.locator('.sf-scene canvas')).toHaveCount(1);
+      await expect(
+        reopenedOnboarding.locator('.sf-pane > [data-feed-sanity="theme-foreground"]'),
+      ).toHaveCount(1);
+      await reopenedOnboarding.getByRole('button', { name: 'Midnight Slate' }).click();
+      await expect(reopenedOnboarding.locator('.sf-scene')).toHaveCount(0);
+      await expect(reopenedOnboarding.locator('[data-feed-sanity="theme-foreground"]')).toHaveCount(
+        0,
+      );
     } finally {
       await context.close();
     }

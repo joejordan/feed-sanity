@@ -225,6 +225,7 @@ export {
   EMPTY_THEME_LIBRARY,
   type GlobalThemeOverride,
   MAX_LIBRARY_THEMES,
+  pendingGlobalTheme,
   readGlobalThemeRevision,
   readThemeLibraryState,
   type SavedThemeEntry,

@@ -14,6 +14,8 @@ export interface Store {
   /** Optional native multi-key read to collapse startup storage IPC into one round-trip. */
   readonly getMany?: (keys: readonly string[]) => Promise<Record<string, unknown>>;
   set: (key: string, value: unknown) => Promise<void>;
+  /** Optional native multi-key write that saves every entry or none of them. */
+  readonly setMany?: (entries: Readonly<Record<string, unknown>>) => Promise<void>;
   /**
    * Calls `listener` whenever the value under `key` is saved, by this tab or
    * another. A store that cannot see saves never calls it. May return an
@@ -38,6 +40,18 @@ export async function readStoreMany(
   }
   const entries = await Promise.all(keys.map(async (key) => [key, await store.get(key)] as const));
   return Object.fromEntries(entries);
+}
+
+/** Writes `entries` in one native call when `store.setMany` exists, else concurrently via `set`. */
+export async function writeStoreMany(
+  store: Store,
+  entries: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  if (store.setMany) {
+    await store.setMany(entries);
+    return;
+  }
+  await Promise.all(Object.entries(entries).map(([key, value]) => store.set(key, value)));
 }
 
 /** Subscribes to `key` on `store` and returns a guaranteed cleanup callback. */

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SUPPORT_URL, WEBSITE_URL } from '../../../project';
 import { CUSTOM_FILTERS_KEY, newCondition, newFilter, readFilters } from '../../core/filter-types';
+import { detectActiveMode } from '../../core/onboarding';
 import { Options } from '../../core/options';
 import { EXPERIMENTAL_SITES_KEY, SITES_STORAGE_KEY } from '../../core/site-settings';
 import { inMemoryStore } from '../../core/testing';
@@ -35,7 +36,6 @@ import { X_VIDEO_SPEED_KEY } from '../../sites/x/features/video-speed-model';
 import { youtubeSite } from '../../sites/youtube';
 import { QuickPopup } from './quick-popup';
 import {
-  detectActiveMode,
   evaluateBundleControl,
   formatHiddenOverrideSummary,
   getVisibleControlKeys,

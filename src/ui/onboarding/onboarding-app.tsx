@@ -1,37 +1,53 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { OnboardingStarterMode } from '../../core/onboarding';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import type { CurrentMode, OnboardingStarterMode, SettledMode } from '../../core/onboarding';
 import type { SiteAccessClient } from '../../core/site-access';
 import type { SiteSettingsClient, SiteStatus } from '../../core/site-settings';
+import type { CurrentTheme } from '../../core/theming/current-theme';
 import type { ThemeDocumentV1 } from '../../core/theming/document';
 import type { ThemeLibraryClient } from '../../core/theming/library';
-import { NAME, WEBSITE_URL } from '../../../project';
-import { applyThemePreset, DEFAULT_THEME_DOCUMENT } from '../../core/theming/config';
+import { NAME } from '../../../project';
+import { LIVE_THEMES } from '../../core/theme-effects/live-themes';
+import {
+  applyThemePreset,
+  DEFAULT_THEME_DOCUMENT,
+  describeThemeDocument,
+  liveThemeToDocument,
+} from '../../core/theming/config';
+import { NO_CURRENT_THEME } from '../../core/theming/current-theme';
+import { analyzeThemeDocument } from '../../core/theming/document';
 import { findThemePreset } from '../../core/theming/presets';
 import { SITE_QUICK_CONFIGS } from '../popup/starter-modes';
-import {
-  Badge,
-  BrandMark,
-  BrandWordmark,
-  getSiteMark,
-  SettingCard,
-  Switch,
-  UiIcon,
-} from '../primitives';
+import { isLiveThemeInSeason, orderLiveThemes } from '../popup/theme-order';
+import { Badge, BrandMark, BrandWordmark, getSiteMark, Switch, UiIcon } from '../primitives';
 import { useSiteGrants } from '../use-site-grants';
+import { QUIET_LEVEL, SampleFeed } from './sample-feed';
 
-export type OnboardingStepId = 'welcome' | 'sites' | 'vibe' | 'ready';
+export type OnboardingStepId = 'welcome' | 'sites' | 'mode' | 'theme' | 'ready';
 
-const STEPS: readonly { readonly id: OnboardingStepId; readonly label: string }[] = [
-  { id: 'welcome', label: 'Welcome' },
-  { id: 'sites', label: 'Sites' },
-  { id: 'vibe', label: 'Mode & Theme' },
-  { id: 'ready', label: 'Ready' },
+interface OnboardingStep {
+  readonly id: OnboardingStepId;
+  readonly label: string;
+  /** The primary button's label on this step. */
+  readonly next: string;
+}
+
+const FIRST_STEP: OnboardingStep = { id: 'welcome', label: 'Welcome', next: 'Start setup' };
+
+const STEPS: readonly OnboardingStep[] = [
+  FIRST_STEP,
+  { id: 'sites', label: 'Sites', next: 'Continue' },
+  { id: 'mode', label: 'Mode', next: 'Continue' },
+  { id: 'theme', label: 'Theme', next: 'Save and finish' },
+  { id: 'ready', label: 'Done', next: 'Done' },
 ];
 
+/** How long the welcome screen shows the sample feed at its noisiest before it settles. */
+const WELCOME_NOISE_MS = 1600;
+
 interface StarterModeCardSpec {
-  readonly id: OnboardingStarterMode;
+  readonly id: SettledMode;
   readonly label: string;
-  readonly level: 1 | 2 | 3;
   readonly summary: string;
 }
 
@@ -39,23 +55,29 @@ const STARTER_MODE_CARDS: readonly StarterModeCardSpec[] = [
   {
     id: 'clean',
     label: 'Clean',
-    level: 1,
-    summary:
-      'Removes ads, sponsored posts, and suggested clutter while keeping your feeds familiar.',
+    summary: 'Hides ads, sponsored posts and suggestions. Your sites still look like themselves.',
   },
   {
     id: 'calm',
     label: 'Calm',
-    level: 2,
-    summary: 'Everything in Clean, plus hides Reels/Shorts rails, sidebars, and noisy AI prompts.',
+    summary: 'Clean, plus Reels and Shorts go, and most sites open on the people you follow.',
   },
   {
     id: 'focus',
     label: 'Focus',
-    level: 3,
-    summary: 'Distraction-free reading across feeds with maximum decluttering and quieter layouts.',
+    summary: 'Calm, plus Stories and sidebars go, and most videos wait for you to press play.',
   },
 ];
+
+/** Only offered while sites have settings no mode matches. Choosing it changes nothing. */
+const KEEP_SETTINGS_CARD: StarterModeCardSpec = {
+  id: 'custom',
+  label: 'Keep my settings',
+  summary: 'Your sites are set up their own way. Picking a mode below replaces those settings.',
+};
+
+/** Bars in a mode's icon, each dimmed from that quiet level on. The last one always stays. */
+const MODE_GLYPH_BARS = [1, 2, 3, 4] as const;
 
 const CURATED_THEME_IDS = [
   'midnight-slate',
@@ -67,40 +89,87 @@ const CURATED_THEME_IDS = [
   'botanical-matcha',
 ] as const;
 
-export const NATIVE_THEME_CHOICE = 'native';
-
-const SWATCH_SLOTS = ['bg', 'surface', 'accent'] as const;
+/** Two full rows of tiles. */
+const MAX_COLOR_CHOICES = 8;
+/** Live Themes shown before the rest are asked for: one full row. */
+const LIVE_ROW_COUNT = 4;
 
 interface OnboardingThemeChoice {
   readonly id: string;
   readonly name: string;
-  readonly tag: string;
-  readonly swatches: readonly [string, string, string];
+  readonly tag?: string;
+  /** What picking this puts on every site. Left out when it changes nothing. */
+  readonly document?: ThemeDocumentV1;
+  /** A picture of a Live Theme's scene, as a CSS background. */
+  readonly swatch?: string;
+  readonly tagline?: string;
 }
 
-const CURATED_THEMES = CURATED_THEME_IDS.map((id) => findThemePreset(id)).filter(
-  (preset): preset is NonNullable<typeof preset> => preset !== undefined,
-);
+const NATIVE_CHOICE: OnboardingThemeChoice = {
+  id: 'native',
+  name: 'No theme',
+  document: DEFAULT_THEME_DOCUMENT,
+};
 
-const THEME_CHOICES: readonly OnboardingThemeChoice[] = [
-  {
-    id: NATIVE_THEME_CHOICE,
-    name: 'Site native',
-    tag: 'Default',
-    swatches: ['#f8fafc', '#0e1a3d', '#5be9e0'],
-  },
-  ...CURATED_THEMES.map((preset) => ({
+/** Only offered while sites wear different themes. Choosing it changes nothing. */
+const MIXED_CHOICE: OnboardingThemeChoice = {
+  id: 'mixed',
+  name: 'Keep as is',
+  tag: 'Differs by site',
+};
+
+const CURATED_CHOICES: readonly OnboardingThemeChoice[] = CURATED_THEME_IDS.map((id) =>
+  findThemePreset(id),
+)
+  .filter((preset): preset is NonNullable<typeof preset> => preset !== undefined)
+  .map((preset) => ({
     id: preset.id,
     name: preset.name,
-    tag: preset.palette.colorScheme === 'dark' ? 'Dark' : 'Light',
-    swatches: [preset.palette.background, preset.palette.surface, preset.palette.accent] as const,
-  })),
-];
+    document: applyThemePreset(DEFAULT_THEME_DOCUMENT, preset.id),
+  }));
 
-function resolveSelectedTheme(presetId: string): ThemeDocumentV1 | null {
-  return presetId === NATIVE_THEME_CHOICE
-    ? null
-    : applyThemePreset(DEFAULT_THEME_DOCUMENT, presetId);
+const LIVE_CHOICES: readonly OnboardingThemeChoice[] = LIVE_THEMES.map((liveTheme) => ({
+  id: liveTheme.id,
+  name: liveTheme.name,
+  ...(isLiveThemeInSeason(liveTheme.id, new Date()) ? { tag: 'In season' } : {}),
+  document: liveThemeToDocument(liveTheme),
+  swatch: liveTheme.swatch,
+  tagline: liveTheme.tagline,
+}));
+
+const BUILTIN_CHOICES = [...CURATED_CHOICES, ...LIVE_CHOICES];
+
+/** The tile for the theme the user's sites already wear, which the theme step starts on. */
+function currentThemeChoice(current: CurrentTheme): OnboardingThemeChoice {
+  if (current.kind === 'none') {
+    return NATIVE_CHOICE;
+  }
+  if (current.kind === 'mixed') {
+    return MIXED_CHOICE;
+  }
+  const { fingerprint } = analyzeThemeDocument(current.document);
+  const builtin = BUILTIN_CHOICES.find(
+    (choice) =>
+      choice.document && analyzeThemeDocument(choice.document).fingerprint === fingerprint,
+  );
+  return (
+    builtin ?? {
+      id: `custom-${fingerprint}`,
+      name: describeThemeDocument(current.document).label,
+      tag: 'Your theme',
+      document: current.document,
+    }
+  );
+}
+
+/** The first `count` choices, with the selected one always among them. */
+function firstChoices(
+  choices: readonly OnboardingThemeChoice[],
+  count: number,
+  selected: OnboardingThemeChoice | undefined,
+): readonly OnboardingThemeChoice[] {
+  const first = choices.slice(0, count);
+  return !selected || first.includes(selected) ? first : [...first.slice(0, count - 1), selected];
 }
 
 function sameSiteStatuses(a: readonly SiteStatus[], b: readonly SiteStatus[]): boolean {
@@ -110,35 +179,99 @@ function sameSiteStatuses(a: readonly SiteStatus[], b: readonly SiteStatus[]): b
   );
 }
 
-function toolbarPinHint(browserTarget: string | undefined): {
+function toolbarHint(browserTarget: string | undefined): {
+  readonly step: OnboardingStepId;
   readonly title: string;
   readonly description: string;
 } {
   if (browserTarget === 'firefox') {
     return {
-      title: 'Pin Feed Sanity to your Firefox toolbar',
-      description:
-        'Click the Extensions button in the toolbar, open the gear menu next to Feed Sanity, and choose Pin to Toolbar for one-click Quick Controls.',
+      step: 'ready',
+      title: 'Pin it to your toolbar',
+      description: `Click the Extensions button in the toolbar, open the gear menu next to ${NAME}, and choose Pin to Toolbar. Its button changes the mode, theme and filters for whatever site you're on.`,
     };
   }
   if (browserTarget === 'safari') {
+    // Safari runs nothing until the user allows it, so this can't wait for the last step.
     return {
-      title: 'Allow Feed Sanity in Safari',
-      description:
-        'Enable Feed Sanity in Safari → Settings → Extensions and allow access on the sites you visit so filtering and themes activate automatically.',
+      step: 'welcome',
+      title: `Let ${NAME} run in Safari`,
+      description: `In Safari's Settings, open Extensions, turn on ${NAME}, and allow it on the sites you want quieter. It can't hide anything until you do.`,
     };
   }
   return {
-    title: 'Pin Feed Sanity to your browser toolbar',
-    description:
-      'Click the puzzle-piece Extensions icon in your toolbar, then click the pin next to Feed Sanity so Quick Controls stay one click away.',
+    step: 'ready',
+    title: 'Pin it to your toolbar',
+    description: `Click the puzzle piece in your toolbar, then the pin next to ${NAME}. Its button changes the mode, theme and filters for whatever site you're on.`,
   };
 }
 
-export interface OnboardingApplyChoice {
-  readonly starterMode: OnboardingStarterMode;
-  readonly themePresetId: string;
-  readonly themeDocument: ThemeDocumentV1 | null;
+function modeLabelOf(mode: OnboardingStarterMode): string {
+  return STARTER_MODE_CARDS.find((card) => card.id === mode)?.label ?? 'Clean';
+}
+
+function setupSummary(siteCount: number, mode: SettledMode, theme: OnboardingThemeChoice): string {
+  if (siteCount === 0) {
+    return `Every site is switched off right now, so ${NAME} won't change anything. Go back to turn one on, or do it later in Settings.`;
+  }
+  const where = siteCount === 1 ? 'one site' : `${siteCount} sites`;
+  const settings =
+    mode === 'custom'
+      ? `Your own settings stay on for ${where}`
+      : `${modeLabelOf(mode)} mode is on for ${where}`;
+  if (theme === MIXED_CHOICE) {
+    return `${settings}. Your sites keep the themes they have now.`;
+  }
+  const look = theme === NATIVE_CHOICE ? '' : `, with the ${theme.name} theme`;
+  return `${settings}${look}.`;
+}
+
+/** Joins names as "Instagram, Reddit and Gmail" (British style: no comma before "and"). */
+const NAME_LIST = new Intl.ListFormat('en-GB');
+
+/** A step's heading, focusable so `OnboardingApp` can move focus to it, and its opening text. */
+function StepIntro({
+  title,
+  hero = false,
+  children,
+}: {
+  readonly title: string;
+  readonly hero?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <>
+      <h1 className={hero ? 'ob-title ob-title-hero' : 'ob-title'} tabIndex={-1}>
+        {title}
+      </h1>
+      <p className="ob-lede">{children}</p>
+    </>
+  );
+}
+
+function ThemeTilePreview({ choice }: { readonly choice: OnboardingThemeChoice }) {
+  if (choice.swatch) {
+    return (
+      <span className="ob-theme-preview" aria-hidden="true" style={{ background: choice.swatch }} />
+    );
+  }
+  const palette = choice.document?.palette;
+  if (!palette) {
+    return <span className="ob-theme-preview" data-plain={choice.id} aria-hidden="true" />;
+  }
+  return (
+    <span
+      className="ob-theme-preview"
+      aria-hidden="true"
+      style={{ background: palette.background }}
+    >
+      <span className="ob-theme-post" style={{ background: palette.surface }}>
+        <span style={{ background: palette.text }} />
+        <span style={{ background: palette.textMuted }} />
+        <span style={{ background: palette.accent }} />
+      </span>
+    </span>
+  );
 }
 
 export interface OnboardingAppProps {
@@ -146,9 +279,14 @@ export interface OnboardingAppProps {
   readonly themeLibrary: ThemeLibraryClient;
   readonly siteAccess?: SiteAccessClient;
   readonly browserTarget?: string;
-  readonly initialStarterMode?: OnboardingStarterMode;
+  /** The mode the enabled sites are on. It can change as sites are switched on and off. */
+  readonly currentMode?: CurrentMode;
+  /** The theme the enabled sites wear. It can change as sites are switched on and off. */
+  readonly currentTheme?: CurrentTheme;
+  /** Dresses the page in the selected theme, now and whenever it changes. */
   readonly onPreviewTheme?: (doc: ThemeDocumentV1 | null) => void;
-  readonly onCommitSetup: (choice: OnboardingApplyChoice) => Promise<void>;
+  /** Finishes setup, with the mode to put every site on or `null` to leave them as they are. */
+  readonly onCommitSetup: (mode: OnboardingStarterMode | null) => Promise<void>;
   readonly onOpenUrl: (url: string) => void;
   readonly onOpenSettings: () => void;
   readonly onFinish: () => void;
@@ -159,15 +297,16 @@ export function OnboardingApp({
   themeLibrary,
   siteAccess,
   browserTarget,
-  initialStarterMode = 'clean',
+  currentMode = 'none',
+  currentTheme = NO_CURRENT_THEME,
   onPreviewTheme,
   onCommitSetup,
   onOpenUrl,
   onOpenSettings,
   onFinish,
 }: OnboardingAppProps) {
-  const siteIdPrefix = useId();
-  const expToggleId = useId();
+  const idPrefix = useId();
+  const expToggleId = `${idPrefix}-experimental`;
   const [stepIndex, setStepIndex] = useState(0);
   const [sites, setSites] = useState<SiteStatus[]>(() => siteSettings.list());
   const [showExperimental, setShowExperimental] = useState<boolean>(
@@ -175,13 +314,52 @@ export function OnboardingApp({
       siteSettings.isExperimentalUnlocked() ||
       siteSettings.list().some((site) => site.experimental && site.enabled),
   );
-  const [starterMode, setStarterMode] = useState<OnboardingStarterMode>(initialStarterMode);
-  const [selectedThemeId, setSelectedThemeId] = useState<string>(NATIVE_THEME_CHOICE);
+  // Only a picked mode or theme is ever written, so passing through setup changes nothing.
+  // The one exception is Clean on a new install, which has no settings to lose.
+  const [pickedMode, setPickedMode] = useState<OnboardingStarterMode | null>(null);
+  const [savedMode, setSavedMode] = useState<OnboardingStarterMode | null>(null);
+  const activeMode = savedMode ?? currentMode;
+  const modeToSave = pickedMode ?? (activeMode === 'none' ? 'clean' : null);
+  const selectedMode: SettledMode = pickedMode ?? (activeMode === 'none' ? 'clean' : activeMode);
+  const [pickedTheme, setPickedTheme] = useState<OnboardingThemeChoice | null>(null);
+  const readChoice = useMemo(() => currentThemeChoice(currentTheme), [currentTheme]);
+  // The user's own theme gets a new tile each time it is read, so match a picked one by look.
+  const currentChoice = pickedTheme?.id === readChoice.id ? pickedTheme : readChoice;
+  /** The last theme saved here, and the one the sites wore before the first save. */
+  const [saved, setSaved] = useState<{
+    readonly theme: OnboardingThemeChoice;
+    readonly startingTheme: OnboardingThemeChoice;
+  } | null>(null);
+  const startingTheme = saved?.startingTheme ?? currentChoice;
+  const wornTheme = saved?.theme ?? currentChoice;
+  const selectedTheme = pickedTheme ?? wornTheme;
+  const [showAllLive, setShowAllLive] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const grants = useSiteGrants(siteAccess);
   const aliveRef = useRef(true);
-  const appliedThemeInSessionRef = useRef(false);
+  const bodyRef = useRef<HTMLElement>(null);
+  const shownStepRef = useRef(0);
+  const [settled, setSettled] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), WELCOME_NOISE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    onPreviewTheme?.(selectedTheme.document ?? null);
+  }, [selectedTheme, onPreviewTheme]);
+
+  // Each step starts at the top, with its heading focused so screen readers announce it.
+  useEffect(() => {
+    if (shownStepRef.current === stepIndex) {
+      return;
+    }
+    shownStepRef.current = stepIndex;
+    bodyRef.current?.scrollTo?.(0, 0);
+    bodyRef.current?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true });
+  }, [stepIndex]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -200,18 +378,33 @@ export function OnboardingApp({
     };
   }, [siteSettings]);
 
-  const selectedThemePreset = useMemo(
-    () => (selectedThemeId === NATIVE_THEME_CHOICE ? undefined : findThemePreset(selectedThemeId)),
-    [selectedThemeId],
+  // Once a theme is saved over mixed ones, there is nothing left to keep as is.
+  const showStartingTheme =
+    startingTheme === MIXED_CHOICE
+      ? wornTheme === MIXED_CHOICE
+      : startingTheme !== NATIVE_CHOICE && !BUILTIN_CHOICES.includes(startingTheme);
+  const liveSelected = LIVE_CHOICES.includes(selectedTheme);
+  const colorChoices = firstChoices(
+    [NATIVE_CHOICE, ...(showStartingTheme ? [startingTheme] : []), ...CURATED_CHOICES],
+    MAX_COLOR_CHOICES,
+    liveSelected ? undefined : selectedTheme,
   );
+  // The one in use leads, then any in season. Picking a tile never moves it.
+  const orderedLiveChoices = useMemo(
+    () =>
+      orderLiveThemes(wornTheme.id, [], new Date(), LIVE_CHOICES.length).flatMap(
+        ({ liveTheme }) => LIVE_CHOICES.find((choice) => choice.id === liveTheme.id) ?? [],
+      ),
+    [wornTheme],
+  );
+  const liveChoices = showAllLive
+    ? orderedLiveChoices
+    : firstChoices(orderedLiveChoices, LIVE_ROW_COUNT, liveSelected ? selectedTheme : undefined);
 
-  const handleSelectTheme = useCallback(
-    (presetId: string) => {
-      setSelectedThemeId(presetId);
-      onPreviewTheme?.(resolveSelectedTheme(presetId));
-    },
-    [onPreviewTheme],
-  );
+  const handleSelectTheme = (choice: OnboardingThemeChoice): void => {
+    // "Keep as is" picks nothing, so it goes away if the sites stop differing.
+    setPickedTheme(choice.document ? choice : null);
+  };
 
   const handleToggleSite = (site: SiteStatus, nextEnabled: boolean): void => {
     const grant = nextEnabled ? grants.request(site.id) : undefined;
@@ -234,34 +427,33 @@ export function OnboardingApp({
     void siteSettings.setExperimentalUnlocked(next).catch(() => undefined);
   };
 
-  const commitChoices = useCallback(async (): Promise<boolean> => {
+  const commitChoices = async (): Promise<boolean> => {
     setSaving(true);
     setSaveError(null);
     try {
-      const themeDocument = resolveSelectedTheme(selectedThemeId);
-      const shouldRevertTheme = themeDocument === null && appliedThemeInSessionRef.current;
-      let themeSave: Promise<unknown> = Promise.resolve();
-      if (themeDocument) {
-        themeSave = themeLibrary.applyToAllSites(themeDocument).then(() => {
-          appliedThemeInSessionRef.current = true;
-        });
-      } else if (shouldRevertTheme) {
-        themeSave = themeLibrary.applyToAllSites(DEFAULT_THEME_DOCUMENT).then(() => {
-          appliedThemeInSessionRef.current = false;
-        });
-      }
-      await Promise.all([
-        themeSave,
-        onCommitSetup({
-          starterMode,
-          themePresetId: selectedThemeId,
-          themeDocument,
-        }),
-      ]);
+      // "No theme" is written even if it was already on: it also clears themes set on
+      // single sites, which the guide doesn't list.
+      const themeSave =
+        pickedTheme?.document && (pickedTheme === NATIVE_CHOICE || pickedTheme !== wornTheme)
+          ? themeLibrary.applyToAllSites(pickedTheme.document).then(() => {
+              setSaved({ theme: pickedTheme, startingTheme });
+              setPickedTheme(null);
+            })
+          : undefined;
+      const modeSave = onCommitSetup(modeToSave).then(() => {
+        if (modeToSave) {
+          setSavedMode(modeToSave);
+          setPickedMode(null);
+        }
+      });
+      // Waits for both, so a save still running can't undo a pick made after the other failed.
+      const saves = [themeSave, modeSave];
+      await Promise.allSettled(saves);
+      await Promise.all(saves);
       return true;
     } catch {
       if (aliveRef.current) {
-        setSaveError('Could not save your setup choices. Please try again.');
+        setSaveError("Your choices didn't save. Try again.");
       }
       return false;
     } finally {
@@ -269,16 +461,16 @@ export function OnboardingApp({
         setSaving(false);
       }
     }
-  }, [onCommitSetup, selectedThemeId, starterMode, themeLibrary]);
+  };
 
-  const currentStep = STEPS[stepIndex] ?? { id: 'welcome' as const, label: 'Welcome' };
+  const currentStep = STEPS[stepIndex] ?? FIRST_STEP;
 
   const advanceStep = (): void => {
     setStepIndex((index) => Math.min(index + 1, STEPS.length - 1));
   };
 
   const goNext = (): void => {
-    if (currentStep.id === 'vibe') {
+    if (currentStep.id === 'theme') {
       void commitChoices().then((ok) => {
         if (ok && aliveRef.current) {
           advanceStep();
@@ -292,13 +484,6 @@ export function OnboardingApp({
   const goBack = (): void => {
     setStepIndex((index) => Math.max(index - 1, 0));
   };
-
-  let nextButtonLabel = 'Continue';
-  if (saving) {
-    nextButtonLabel = 'Applying…';
-  } else if (currentStep.id === 'vibe') {
-    nextButtonLabel = 'Apply & continue';
-  }
 
   const { productionSites, experimentalSites, enabledSites } = useMemo(() => {
     const production: SiteStatus[] = [];
@@ -316,12 +501,21 @@ export function OnboardingApp({
     }
     return { productionSites: production, experimentalSites: experimental, enabledSites: enabled };
   }, [sites]);
-  const pinHint = toolbarPinHint(browserTarget);
-  const activeModeLabel =
-    STARTER_MODE_CARDS.find((card) => card.id === starterMode)?.label ?? 'Clean';
+  const hint = toolbarHint(browserTarget);
+  const toolbarNote = currentStep.id === hint.step && (
+    <div className="ob-note">
+      <BrandMark size={26} />
+      <div>
+        <h2 className="ob-note-title">{hint.title}</h2>
+        <p className="ob-note-text">{hint.description}</p>
+      </div>
+    </div>
+  );
+  const modeCards =
+    activeMode === 'custom' ? [KEEP_SETTINGS_CARD, ...STARTER_MODE_CARDS] : STARTER_MODE_CARDS;
 
   const renderSiteRow = (site: SiteStatus) => {
-    const switchId = `${siteIdPrefix}-${site.id}`;
+    const switchId = `${idPrefix}-${site.id}`;
     const missingAccess = grants.missing.has(site.id);
     const declined = missingAccess && grants.declined === site.id;
     const needsAccess = missingAccess && site.enabled && !declined;
@@ -336,19 +530,18 @@ export function OnboardingApp({
             <label className="ob-site-name" htmlFor={switchId}>
               {site.displayName}
             </label>
-            {site.experimental && <Badge tone="warning">Experimental</Badge>}
             {needsAccess && <Badge tone="warning">Needs access</Badge>}
           </div>
           <p className="ob-site-desc">{site.description}</p>
           {declined && (
             <p className="ob-access-note" role="status">
-              Access to {site.displayName} was not granted, so it stays off.
+              Your browser didn't allow access to {site.displayName}, so it stays off.
             </p>
           )}
           {needsAccess && siteAccess?.request && (
             <p className="ob-access-note" role="status">
               <span>
-                Allow access so {NAME} can run on {site.displayName}.
+                {NAME} needs your permission to run on {site.displayName}.
               </span>
               <button
                 type="button"
@@ -356,7 +549,7 @@ export function OnboardingApp({
                 disabled={grants.granting === site.id}
                 onClick={() => void grants.request(site.id)}
               >
-                {grants.granting === site.id ? 'Requesting…' : 'Grant access'}
+                {grants.granting === site.id ? 'Asking…' : 'Allow access'}
               </button>
             </p>
           )}
@@ -372,231 +565,154 @@ export function OnboardingApp({
     );
   };
 
+  const renderThemeTile = (choice: OnboardingThemeChoice) => {
+    const tag = choice === wornTheme && choice.document?.palette ? 'Current' : choice.tag;
+    return (
+      <button
+        key={choice.id}
+        type="button"
+        className="ob-theme-card"
+        title={choice.tagline}
+        aria-pressed={selectedTheme === choice}
+        disabled={saving}
+        onClick={() => handleSelectTheme(choice)}
+      >
+        <ThemeTilePreview choice={choice} />
+        <span className="ob-theme-name">{choice.name}</span>
+        {tag && <span className="ob-theme-tag">{tag}</span>}
+      </button>
+    );
+  };
+
+  const sampleLevel = currentStep.id === 'welcome' && !settled ? 0 : QUIET_LEVEL[selectedMode];
+
   return (
-    <div className="ob-shell">
+    <div className="ob-shell" data-step={currentStep.id}>
       <header className="ob-header">
-        <div className="ob-brand">
-          <BrandMark size={24} />
-          <BrandWordmark height={17} />
-        </div>
-        <nav aria-label="Setup steps">
-          <ol className="ob-steps">
-            {STEPS.map((step, index) => {
-              const active = index === stepIndex;
-              const done = index < stepIndex;
-              return (
-                <li key={step.id}>
-                  <button
-                    type="button"
-                    className="ob-step-btn"
-                    aria-current={active ? 'step' : undefined}
-                    data-done={done ? 'true' : undefined}
-                    onClick={() => {
-                      if (!saving && index <= stepIndex) {
-                        setStepIndex(index);
-                      }
-                    }}
-                  >
-                    <span className="ob-step-num" aria-hidden="true">
-                      {done ? <UiIcon name="check" size={11} /> : index + 1}
-                    </span>
-                    <span>{step.label}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </nav>
+        <BrandMark size={26} />
+        <BrandWordmark height={18} />
       </header>
 
-      <main className="ob-body">
+      <main ref={bodyRef} className="ob-body">
         {currentStep.id === 'welcome' && (
           <>
-            <section className="ob-hero">
-              <span className="ob-hero-eyebrow">
-                <UiIcon name="sparkles" size={12} />
-                Quick Setup
-              </span>
-              <h1 className="ob-title">Welcome to {NAME}</h1>
-              <p className="ob-subtitle">
-                Your feed, minus the noise. Strip promoted posts, declutter sidebars, control video
-                playback, and restyle the web with calm local-first themes.
-              </p>
-            </section>
-
-            <div className="ob-pillars">
-              <article className="ob-pillar">
-                <span className="ob-pillar-icon" aria-hidden="true">
-                  <UiIcon name="shield" size={16} />
-                </span>
-                <h2 className="ob-pillar-title">100% Local &amp; Private</h2>
-                <p className="ob-pillar-desc">
-                  Zero telemetry, zero accounts, and zero remote tracking. Every rule and theme
-                  stays strictly in your browser storage.
-                </p>
-              </article>
-
-              <article className="ob-pillar">
-                <span className="ob-pillar-icon" aria-hidden="true">
-                  <UiIcon name="sliders" size={16} />
-                </span>
-                <h2 className="ob-pillar-title">Instant Live Controls</h2>
-                <p className="ob-pillar-desc">
-                  Switch between Clean, Calm, and Focus modes or mute keywords from the toolbar
-                  popup with zero page reloads.
-                </p>
-              </article>
-
-              <article className="ob-pillar">
-                <span className="ob-pillar-icon" aria-hidden="true">
-                  <UiIcon name="palette" size={16} />
-                </span>
-                <h2 className="ob-pillar-title">Theme Studio</h2>
-                <p className="ob-pillar-desc">
-                  Keep native site styles or apply curated palettes and Live Themes consistently
-                  across every supported site.
-                </p>
-              </article>
-            </div>
-
-            <div className="ob-pin-card">
-              <span className="ob-pin-badge" aria-hidden="true">
-                <BrandMark size={20} />
-              </span>
-              <div className="ob-pin-copy">
-                <h2 className="ob-pin-title">{pinHint.title}</h2>
-                <p className="ob-pin-desc">{pinHint.description}</p>
-              </div>
-            </div>
+            <StepIntro title="Your feed, minus the noise." hero>
+              {NAME} hides the ads, suggested posts and clutter that crowd out the people you
+              follow. Pick your sites, how quiet you want them, and a theme if you like.
+            </StepIntro>
+            <p className="ob-promise">
+              <UiIcon name="shield" size={16} />
+              There&apos;s no account, and nothing you do is tracked. Your settings stay in this
+              browser.
+            </p>
+            {toolbarNote}
           </>
         )}
 
         {currentStep.id === 'sites' && (
           <>
-            <div className="ob-section-head">
-              <h1 className="ob-section-title">Choose your sites</h1>
-              <p className="ob-section-desc">
-                Production sites are ready out of the box. You can pause or re-enable any site live
-                at any time.
-              </p>
-            </div>
+            <StepIntro title="Where do you want some quiet?">
+              {NAME} leaves a site alone when its switch is off. You can change these any time in
+              Settings.
+            </StepIntro>
 
-            <SettingCard title="Supported sites">
-              <ul className="ob-site-list">{productionSites.map(renderSiteRow)}</ul>
-            </SettingCard>
+            <ul className="ob-site-list">{productionSites.map(renderSiteRow)}</ul>
 
             {experimentalSites.length > 0 && (
-              <>
+              <div className="ob-exp">
                 <div className="ob-exp-bar">
                   <div className="ob-site-meta">
-                    <div className="ob-site-name-row">
-                      <label className="ob-site-name" htmlFor={expToggleId}>
-                        Experimental sites
-                      </label>
-                      <Badge tone="warning">Beta</Badge>
-                    </div>
+                    <label className="ob-site-name" htmlFor={expToggleId}>
+                      Show sites we&apos;re still testing
+                    </label>
                     <p className="ob-site-desc">
-                      Early support for sites that are still being worked on. Enabling one asks your
-                      browser for access to that site only.
+                      {NAME_LIST.format(experimentalSites.map((site) => site.displayName))} are
+                      newer and may have rough edges.
+                      {siteAccess?.request &&
+                        ' Your browser asks for permission when you turn one on.'}
                     </p>
                   </div>
                   <Switch
                     id={expToggleId}
                     checked={showExperimental}
-                    ariaLabel="Show experimental sites"
+                    ariaLabel="Show sites we're still testing"
                     onChange={handleToggleExperimental}
                   />
                 </div>
-
                 {showExperimental && (
-                  <SettingCard title="Experimental sites">
-                    <ul className="ob-site-list">{experimentalSites.map(renderSiteRow)}</ul>
-                  </SettingCard>
+                  <ul className="ob-site-list">{experimentalSites.map(renderSiteRow)}</ul>
                 )}
-              </>
+              </div>
             )}
           </>
         )}
 
-        {currentStep.id === 'vibe' && (
+        {currentStep.id === 'mode' && (
           <>
-            <div className="ob-section-head">
-              <h1 className="ob-section-title">Pick your starting mode &amp; theme</h1>
-              <p className="ob-section-desc">
-                Choose how quiet you want your feeds to start and preview a theme right here. Every
-                setting can be customized per site later.
-              </p>
-            </div>
-
-            <div>
-              <div className="fs-kicker-row">
-                <h2 className="fs-kicker">Starter Mode</h2>
-                <Badge tone="accent">{activeModeLabel}</Badge>
-              </div>
-              <div className="ob-mode-grid" role="group" aria-label="Starter mode">
-                {STARTER_MODE_CARDS.map((card) => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    className="ob-mode-card"
-                    aria-pressed={starterMode === card.id}
-                    onClick={() => setStarterMode(card.id)}
-                  >
-                    <div className="ob-mode-top">
-                      <span className="ob-mode-label">{card.label}</span>
-                      <span className="ob-mode-bars" aria-hidden="true">
+            <StepIntro title="How quiet should it get?">
+              Try each one and watch the sample feed. You can fine-tune every site later.
+            </StepIntro>
+            <div className="ob-mode-list" role="group" aria-label="Mode">
+              {modeCards.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  className="ob-mode-card"
+                  aria-pressed={selectedMode === card.id}
+                  aria-labelledby={`${idPrefix}-mode-${card.id}`}
+                  aria-describedby={`${idPrefix}-mode-${card.id}-desc`}
+                  onClick={() => setPickedMode(card.id === 'custom' ? null : card.id)}
+                >
+                  <span className="ob-mode-glyph" aria-hidden="true">
+                    {card.id === 'custom' ? (
+                      <UiIcon name="sliders" size={26} />
+                    ) : (
+                      MODE_GLYPH_BARS.map((bar) => (
                         <span
-                          className="ob-mode-bar"
-                          data-on={card.level >= 1 ? 'true' : undefined}
+                          key={bar}
+                          data-dim={bar <= QUIET_LEVEL[card.id] ? 'true' : undefined}
                         />
-                        <span
-                          className="ob-mode-bar"
-                          data-on={card.level >= 2 ? 'true' : undefined}
-                        />
-                        <span
-                          className="ob-mode-bar"
-                          data-on={card.level >= 3 ? 'true' : undefined}
-                        />
-                      </span>
-                    </div>
-                    <p className="ob-mode-desc">{card.summary}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="fs-kicker-row">
-                <h2 className="fs-kicker">Global Theme (Optional)</h2>
-                <span className="fs-row-hint">
-                  {selectedThemePreset
-                    ? selectedThemePreset.name
-                    : 'Keep each site’s native colors'}
-                </span>
-              </div>
-              <div className="ob-theme-grid" role="group" aria-label="Starter theme">
-                {THEME_CHOICES.map((choice) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    className="ob-theme-card"
-                    aria-pressed={selectedThemeId === choice.id}
-                    onClick={() => handleSelectTheme(choice.id)}
-                  >
-                    <span className="ob-swatch-strip" aria-hidden="true">
-                      {choice.swatches.map((color, index) => (
-                        <span
-                          key={SWATCH_SLOTS[index]}
-                          className="ob-swatch-dot"
-                          style={{ background: color }}
-                        />
-                      ))}
+                      ))
+                    )}
+                  </span>
+                  <span className="ob-mode-copy">
+                    <span id={`${idPrefix}-mode-${card.id}`} className="ob-mode-label">
+                      {card.label}
                     </span>
-                    <span className="ob-theme-name">{choice.name}</span>
-                    <span className="ob-theme-tag">{choice.tag}</span>
+                    <span id={`${idPrefix}-mode-${card.id}-desc`} className="ob-mode-desc">
+                      {card.summary}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {currentStep.id === 'theme' && (
+          <>
+            <StepIntro title="Want a change of scenery?">
+              Pick one look for all your sites. Live Themes add a moving scene.
+            </StepIntro>
+            <div className="ob-theme-groups" role="group" aria-label="Theme">
+              <section aria-label="Live Themes">
+                <div className="ob-theme-bar">
+                  <h2 className="ob-subhead">Live Themes</h2>
+                  <button
+                    type="button"
+                    className="ob-link"
+                    aria-expanded={showAllLive}
+                    onClick={() => setShowAllLive(!showAllLive)}
+                  >
+                    {showAllLive ? 'Show fewer' : `Show all ${LIVE_CHOICES.length}`}
                   </button>
-                ))}
-              </div>
+                </div>
+                <div className="ob-theme-grid">{liveChoices.map(renderThemeTile)}</div>
+              </section>
+              <section aria-label="Color themes">
+                <h2 className="ob-subhead">Color themes</h2>
+                <div className="ob-theme-grid">{colorChoices.map(renderThemeTile)}</div>
+              </section>
             </div>
             {saveError && (
               <p className="ob-save-error" role="alert">
@@ -608,33 +724,14 @@ export function OnboardingApp({
 
         {currentStep.id === 'ready' && (
           <>
-            <section className="ob-hero">
-              <span className="ob-hero-eyebrow">
-                <UiIcon name="check" size={12} />
-                All Set
-              </span>
-              <h1 className="ob-title">You&apos;re ready for calmer feeds</h1>
-              <p className="ob-subtitle">
-                {NAME} is active and saved locally. Open any enabled site below to see it in action,
-                or jump into full Settings to fine-tune filters and Live Themes.
-              </p>
-              <div className="ob-summary-row">
-                <Badge tone="success">
-                  {enabledSites.length} {enabledSites.length === 1 ? 'site' : 'sites'} enabled
-                </Badge>
-                <Badge tone="accent">{activeModeLabel} mode</Badge>
-                <Badge tone="neutral">
-                  {selectedThemePreset ? `${selectedThemePreset.name} theme` : 'Native site colors'}
-                </Badge>
-              </div>
-            </section>
+            <StepIntro title="That's it. Enjoy the quiet.">
+              {setupSummary(enabledSites.length, selectedMode, selectedTheme)}
+            </StepIntro>
 
             {enabledSites.length > 0 && (
-              <div>
-                <div className="fs-kicker-row">
-                  <h2 className="fs-kicker">Open a site</h2>
-                </div>
-                <div className="ob-launch-grid">
+              <section>
+                <h2 className="ob-subhead">Go see the difference</h2>
+                <div className="ob-launch-list">
                   {enabledSites.map((site) => {
                     const launchUrl = SITE_QUICK_CONFIGS[site.id]?.launchUrl;
                     if (!launchUrl) {
@@ -647,79 +744,80 @@ export function OnboardingApp({
                         className="ob-launch-btn"
                         onClick={() => onOpenUrl(launchUrl)}
                       >
-                        <span className="ob-launch-left">
-                          <span className="ob-site-mark" aria-hidden="true">
-                            {getSiteMark(site.id, site.displayName)}
-                          </span>
-                          <span className="ob-launch-name">{site.displayName}</span>
+                        <span className="ob-site-mark" aria-hidden="true">
+                          {getSiteMark(site.id, site.displayName)}
                         </span>
-                        <UiIcon name="externalLink" size={14} className="ob-launch-ext" />
+                        {site.displayName}
+                        <UiIcon name="externalLink" size={13} className="ob-launch-ext" />
                       </button>
                     );
                   })}
                 </div>
-              </div>
+              </section>
             )}
 
-            <div className="ob-pin-card">
-              <span className="ob-pin-badge" aria-hidden="true">
-                <UiIcon name="globe" size={17} />
-              </span>
-              <div className="ob-pin-copy">
-                <h2 className="ob-pin-title">
-                  Visit {WEBSITE_URL.replace(/^https?:\/\//, '')} anytime
-                </h2>
-                <p className="ob-pin-desc">
-                  You can verify release builds, browse docs, or launch Settings and this setup
-                  guide directly from the official site.
-                </p>
-              </div>
-            </div>
+            {toolbarNote}
           </>
         )}
       </main>
 
       <footer className="ob-footer">
-        <div className="ob-footer-group">
-          {currentStep.id === 'welcome' ? (
-            <button
-              type="button"
-              className="ob-btn ob-btn-ghost"
-              disabled={saving}
-              onClick={onFinish}
-            >
-              Skip setup
-            </button>
-          ) : (
-            <button type="button" className="ob-btn" disabled={saving} onClick={goBack}>
-              Back
-            </button>
-          )}
-        </div>
+        {currentStep.id === 'welcome' ? (
+          <button
+            type="button"
+            className="ob-btn ob-btn-ghost"
+            disabled={saving}
+            onClick={onFinish}
+          >
+            Skip setup
+          </button>
+        ) : (
+          <button type="button" className="ob-btn ob-btn-ghost" disabled={saving} onClick={goBack}>
+            Back
+          </button>
+        )}
 
-        <div className="ob-footer-group">
-          {currentStep.id === 'ready' ? (
-            <>
-              <button type="button" className="ob-btn" onClick={onOpenSettings}>
-                <UiIcon name="sliders" size={14} />
-                Open Settings
-              </button>
-              <button type="button" className="ob-btn ob-btn-primary" onClick={onFinish}>
-                Done
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="ob-btn ob-btn-primary"
-              disabled={saving}
-              onClick={goNext}
-            >
-              {nextButtonLabel}
+        <nav aria-label="Setup steps">
+          <ol className="ob-steps">
+            {STEPS.map((step, index) => (
+              <li key={step.id}>
+                <button
+                  type="button"
+                  className="ob-step-btn"
+                  aria-label={`Step ${index + 1} of ${STEPS.length}: ${step.label}`}
+                  aria-current={index === stepIndex ? 'step' : undefined}
+                  title={step.label}
+                  data-done={index < stepIndex ? 'true' : undefined}
+                  disabled={saving || index > stepIndex}
+                  onClick={() => setStepIndex(index)}
+                />
+              </li>
+            ))}
+          </ol>
+        </nav>
+
+        <div className="ob-footer-actions">
+          {currentStep.id === 'ready' && (
+            <button type="button" className="ob-btn" onClick={onOpenSettings}>
+              Open Settings
             </button>
           )}
+          <button
+            type="button"
+            className="ob-btn ob-btn-primary"
+            disabled={saving}
+            onClick={currentStep.id === 'ready' ? onFinish : goNext}
+          >
+            {saving ? 'Saving…' : currentStep.next}
+          </button>
         </div>
       </footer>
+
+      <SampleFeed
+        level={sampleLevel}
+        modeLabel={selectedMode === 'custom' ? undefined : modeLabelOf(selectedMode)}
+        theme={selectedTheme.document}
+      />
     </div>
   );
 }

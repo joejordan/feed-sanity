@@ -86,11 +86,15 @@ export interface LiveThemeSlot {
   readonly inSeason: boolean;
 }
 
-/** The active Live Theme, any in season, recently applied ones, then catalogue order. */
+/**
+ * The first `count` Live Themes (the rail's worth by default): the active one, any in
+ * season, recently applied ones, then catalogue order.
+ */
 export function orderLiveThemes(
   activeLiveThemeId: string | undefined,
   recents: readonly RecentThemeKey[],
   date: Date,
+  count = LIVE_RAIL_COUNT,
 ): readonly LiveThemeSlot[] {
   const slots = LIVE_THEME_METAS.map((liveTheme) => ({
     liveTheme,
@@ -108,5 +112,5 @@ export function orderLiveThemes(
     return recentIndex === -1 ? 2 + LIVE_RECENT_COUNT : 2 + recentIndex;
   };
   // `sort` is stable, so equal ranks keep catalogue order.
-  return slots.sort((a, b) => rank(a) - rank(b)).slice(0, LIVE_RAIL_COUNT);
+  return slots.sort((a, b) => rank(a) - rank(b)).slice(0, count);
 }
