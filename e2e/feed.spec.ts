@@ -230,6 +230,24 @@ test('opens the options dialog from the toolbar button', async ({ page, pressToo
   ).toBeVisible();
 });
 
+test('opens the setup guide in its own window from the options dialog', async ({
+  page,
+  context,
+  pressToolbarButton,
+}) => {
+  await page.goto(FEED);
+  await pressToolbarButton();
+
+  const [setupGuide] = await Promise.all([
+    context.waitForEvent('page'),
+    dialog(page).getByRole('button', { name: 'Setup guide' }).click(),
+  ]);
+  await expect(setupGuide).toHaveURL(/\/onboarding\.html/);
+  await expect(setupGuide.getByRole('button', { name: 'Start setup' })).toBeVisible();
+  await setupGuide.close();
+  await expect(dialog(page)).toBeVisible();
+});
+
 test('saves a setting changed in the options dialog to extension storage', async ({
   page,
   pressToolbarButton,

@@ -12,6 +12,7 @@ import {
   isThemeUrlFetchResult,
   NAVIGATE_OPTIONS,
   navigateOptionsMessage,
+  OPEN_ONBOARDING,
   OPEN_OPTIONS,
   openOptionsMessage,
   parseFetchThemeUrlMessage,
@@ -44,6 +45,22 @@ describe('extensionPlatform', () => {
     await browser.runtime.sendMessage(openOptionsMessage('Appearance'));
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenLastCalledWith('Appearance');
+  });
+
+  it('says whether the background opened the setup guide', async () => {
+    // Nothing is listening yet, so the message can't be delivered.
+    await expect(extensionPlatform.openSetupGuide?.()).resolves.toBe(false);
+
+    let ok = true;
+    browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message === OPEN_ONBOARDING) {
+        sendResponse({ ok });
+      }
+      return true;
+    });
+    await expect(extensionPlatform.openSetupGuide?.()).resolves.toBe(true);
+    ok = false;
+    await expect(extensionPlatform.openSetupGuide?.()).resolves.toBe(false);
   });
 
   it('answers popup state requests with the active tab metadata', async () => {

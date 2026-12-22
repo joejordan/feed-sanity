@@ -98,14 +98,12 @@ export default defineBackground(() => {
     if (sender.id !== browser.runtime.id) {
       return;
     }
-    if (
-      (message === OPEN_SETTINGS_PAGE || message === OPEN_ONBOARDING) &&
-      isTrustedWebsiteOrExtensionSender(sender)
-    ) {
-      return enqueueWindowAction(
-        message === OPEN_SETTINGS_PAGE ? () => openSettingsWindow({}) : openOnboardingWindow,
-        sendResponse,
-      );
+    if (message === OPEN_SETTINGS_PAGE && isTrustedWebsiteOrExtensionSender(sender)) {
+      return enqueueWindowAction(() => openSettingsWindow({}), sendResponse);
+    }
+    // The in-page Settings dialog asks for this from any supported site.
+    if (message === OPEN_ONBOARDING) {
+      return enqueueWindowAction(openOnboardingWindow, sendResponse);
     }
     const themeUrl = parseFetchThemeUrlMessage(message);
     if (themeUrl !== null) {

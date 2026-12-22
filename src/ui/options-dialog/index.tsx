@@ -60,6 +60,8 @@ export interface OpenOptionsDialogConfig {
   readonly initialSection?: string;
   /** Opens these settings in their own window; resolves true once it shows, closing the dialog. */
   readonly onPopOut?: (section?: string) => Promise<boolean>;
+  /** Shows the setup guide in its own window; resolves true once it is showing. */
+  readonly onOpenSetupGuide?: () => Promise<boolean>;
 }
 
 /**
@@ -107,6 +109,7 @@ export async function openOptionsDialog(
       {...(config.onToggleSite ? { onToggleSite: config.onToggleSite } : {})}
       {...(config.onSiteEnabledChange ? { onSiteEnabledChange: config.onSiteEnabledChange } : {})}
       {...(config.initialSection ? { initialSection: config.initialSection } : {})}
+      {...(config.onOpenSetupGuide ? { onOpenSetupGuide: config.onOpenSetupGuide } : {})}
       registerSectionJump={(jump) => {
         if (closeOpen === close || jump !== undefined) {
           jumpOpenSection = jump;

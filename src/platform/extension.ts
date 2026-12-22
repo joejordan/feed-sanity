@@ -13,6 +13,7 @@ import {
   fetchThemeUrlMessage,
   GET_POPUP_STATE,
   isThemeUrlFetchResult,
+  OPEN_ONBOARDING,
   PING_RUNTIME,
   parseOpenOptionsMessage,
   parseThemePreviewMessage,
@@ -95,6 +96,16 @@ async function sendBadge(force = false): Promise<void> {
         }
       }
     }
+  }
+}
+
+/** Whether the background did what `message` asks. False when it can't be reached. */
+async function askBackground(message: unknown): Promise<boolean> {
+  try {
+    const reply: unknown = await browser.runtime.sendMessage(message);
+    return isRecord(reply) && reply.ok === true;
+  } catch {
+    return false;
   }
 }
 
@@ -219,13 +230,7 @@ export const extensionPlatform: Platform = {
     if (!isExtensionContextAlive()) {
       return true;
     }
-    return Promise.resolve()
-      .then(() => browser.runtime.sendMessage(PING_RUNTIME))
-      .then(
-        (reply) =>
-          !(typeof reply === 'object' && reply !== null && (reply as { ok?: unknown }).ok === true),
-        () => true,
-      );
+    return askBackground(PING_RUNTIME).then((ok) => !ok);
   },
   async fetchThemeUrl(url) {
     try {
@@ -241,14 +246,8 @@ export const extensionPlatform: Platform = {
       };
     }
   },
-  async popOutOptions(request) {
-    try {
-      const reply: unknown = await browser.runtime.sendMessage(popOutOptionsMessage(request));
-      return isRecord(reply) && reply.ok === true;
-    } catch {
-      return false;
-    }
-  },
+  popOutOptions: (request) => askBackground(popOutOptionsMessage(request)),
+  openSetupGuide: () => askBackground(OPEN_ONBOARDING),
   // Content scripts have no permissions API, so the background reads the grants.
   ...(RUNTIME_GRANT_SITES.length > 0 && {
     createSiteAccess: () =>

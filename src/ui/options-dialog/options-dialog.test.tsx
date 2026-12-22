@@ -506,6 +506,42 @@ describe('openOptionsDialog', () => {
     await click('button[aria-label=Close]');
   });
 
+  it('opens the setup guide from the sidebar and search, and says so when it fails', async () => {
+    fakeBrowser.reset();
+    const options = await loadedOptions();
+    const onOpenSetupGuide = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    const sites = definePanel<null>({
+      section: 'Sites',
+      ready: Promise.resolve(),
+      read: () => null,
+      save: () => Promise.resolve(),
+      Panel: () => null,
+    });
+    const { container } = render(
+      <OptionsDialog options={options} panels={[sites]} onOpenSetupGuide={onOpenSetupGuide} />,
+    );
+    const heading = () => container.querySelector('.pane-heading')?.textContent;
+    const openedOn = heading();
+    await userEvent.click(screen.getByRole('button', { name: 'Setup guide' }));
+    expect(onOpenSetupGuide).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/setup guide didn't open/)).toBeNull();
+
+    onOpenSetupGuide.mockResolvedValue(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Search options' }));
+    await userEvent.type(screen.getByRole('combobox', { name: 'Jump to setting' }), 'welcome');
+    await userEvent.keyboard('{Enter}');
+    expect(onOpenSetupGuide).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(/setup guide didn't open/)).toBeTruthy();
+    expect(heading()).toBe(openedOn);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Search options' }));
+
+    const opening = Promise.withResolvers<boolean>();
+    onOpenSetupGuide.mockReturnValue(opening.promise);
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Setup guide' }));
+    expect(onOpenSetupGuide).toHaveBeenCalledTimes(3);
+    await act(async () => opening.resolve(true));
+  });
+
   it('closes the in-page dialog once its pop-out window shows, and stays open when it fails', async () => {
     fakeBrowser.reset();
     const options = await loadedOptions();

@@ -663,7 +663,7 @@ export async function startSite<P, F extends PageFactory<P>>(
     };
   };
 
-  const { popOutOptions } = platform;
+  const { popOutOptions, openSetupGuide } = platform;
   const openOptions = (initialSection?: string): void => {
     if (disposed) {
       return;
@@ -692,6 +692,7 @@ export async function startSite<P, F extends PageFactory<P>>(
             onSiteEnabledChange: (listener) =>
               settings.onChange(() => listener(settings.isEnabled(site.id))),
             ...(initialSection ? { initialSection } : {}),
+            ...(openSetupGuide ? { onOpenSetupGuide: openSetupGuide } : {}),
             ...(popOutOptions
               ? {
                   onPopOut: (section?: string) =>

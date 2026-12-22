@@ -754,6 +754,9 @@ function StandaloneOptionsApp() {
       {...(targetSection ? { initialSection: targetSection } : {})}
       onSectionChange={handleSectionChange}
       registerSectionJump={registerSectionJump}
+      {...(extensionPlatform.openSetupGuide
+        ? { onOpenSetupGuide: extensionPlatform.openSetupGuide }
+        : {})}
       {...(handlePopIn ? { onPopIn: handlePopIn } : {})}
     />
   );

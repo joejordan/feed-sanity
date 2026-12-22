@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OptionSpec, Options, OptionValue } from '../../core/options';
+import type { UiIconName } from '../primitives';
 import type { IndexedSearchHit } from './command-jump';
 import type { Edit } from './option-row';
 import type { OptionsPanel } from './panel';
@@ -42,6 +43,20 @@ export interface SiteIdentity {
   readonly displayName: string;
 }
 
+const SETUP_GUIDE_LABEL = 'Setup guide';
+const SETUP_GUIDE_HINT = 'Choose your sites, mode and theme again.';
+
+function navLabel(icon: UiIconName, text: string) {
+  return (
+    <span className="section-left">
+      <span className="section-icon" aria-hidden="true">
+        <UiIcon name={icon} size={14} />
+      </span>
+      <span className="section-label">{text}</span>
+    </span>
+  );
+}
+
 export interface OptionsDialogProps {
   options: Options;
   /** Parts of the dialog that features draw themselves. */
@@ -70,6 +85,8 @@ export interface OptionsDialogProps {
   onPopOut?: (section?: string) => void;
   /** Moves the standalone window back into a page showing `site`, opened on `section`. */
   onPopIn?: (section?: string) => void;
+  /** Shows the setup guide in its own window; resolves true once it is showing. */
+  onOpenSetupGuide?: () => Promise<boolean>;
 }
 
 /**
@@ -92,6 +109,7 @@ export function OptionsDialog({
   onClose,
   onPopOut,
   onPopIn,
+  onOpenSetupGuide,
 }: OptionsDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const panelsRef = useRef(panels);
@@ -519,6 +537,20 @@ export function OptionsDialog({
     setPanelEdits((previous) => new Map(previous).set(panel, nextValue));
   };
 
+  // Ignores further clicks while the guide is opening, so a double click asks once.
+  const setupGuidePending = useRef(false);
+  const openSetupGuide = useCallback(async (): Promise<void> => {
+    if (setupGuidePending.current) {
+      return;
+    }
+    setupGuidePending.current = true;
+    const shown = await onOpenSetupGuide?.().catch(() => false);
+    setupGuidePending.current = false;
+    if (!shown && mountedRef.current) {
+      notify("The setup guide didn't open. Reload this page and try again.");
+    }
+  }, [onOpenSetupGuide, notify]);
+
   // Build unified search index lazily only when Command Jump is open.
   const searchIndex = useMemo((): IndexedSearchHit[] => {
     if (!cmdOpen) {
@@ -562,8 +594,20 @@ export function OptionsDialog({
         });
       }
     }
+    if (onOpenSetupGuide) {
+      hits.push({
+        id: 'action:setup-guide',
+        title: SETUP_GUIDE_LABEL,
+        description: SETUP_GUIDE_HINT,
+        section: NAME,
+        haystack: [SETUP_GUIDE_LABEL, SETUP_GUIDE_HINT, NAME, 'welcome', 'onboarding', 'start over']
+          .join('\n')
+          .toLowerCase(),
+        onSelect: () => void openSetupGuide(),
+      });
+    }
     return hits;
-  }, [cmdOpen, all, panels]);
+  }, [cmdOpen, all, panels, onOpenSetupGuide, openSetupGuide]);
 
   const searchHits = useMemo(() => {
     if (!cmdOpen) {
@@ -596,12 +640,13 @@ export function OptionsDialog({
     setCmdQuery('');
     if (hit.optionKey) {
       jumpToOption(hit.optionKey);
-    } else {
-      setSection(hit.section);
-    }
-    if (hit.panelItemId) {
+    } else if (hit.panelItemId) {
       const targetId = hit.panelItemId;
+      setSection(hit.section);
       setPanelJumpTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, jumpId: targetId }));
+    } else {
+      // Nothing to jump to, so focus goes back to the search button.
+      closeCommandJump();
     }
     if (hit.onSelect) {
       hit.onSelect();
@@ -736,12 +781,7 @@ export function OptionsDialog({
           setSection(name);
         }}
       >
-        <span className="section-left">
-          <span className="section-icon" aria-hidden="true">
-            <UiIcon name={meta.icon} size={14} />
-          </span>
-          <span className="section-label">{name}</span>
-        </span>
+        {navLabel(meta.icon, name)}
         {swatch && (
           <span
             className="section-swatch"
@@ -931,6 +971,17 @@ export function OptionsDialog({
               <div className="nav-group nav-group-manage">
                 <div className="nav-kicker">{NAME}</div>
                 {manageSections.map(renderSectionNavButton)}
+                {onOpenSetupGuide && (
+                  <button
+                    className="section"
+                    type="button"
+                    title={SETUP_GUIDE_HINT}
+                    onClick={() => void openSetupGuide()}
+                  >
+                    {navLabel('sparkles', SETUP_GUIDE_LABEL)}
+                    <UiIcon name="popOut" size={12} />
+                  </button>
+                )}
               </div>
             )}
           </nav>

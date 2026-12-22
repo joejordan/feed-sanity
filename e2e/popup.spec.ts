@@ -313,6 +313,15 @@ test('extension toolbar popup gates Show beta behind Sites tab and opens standal
   ).toBeVisible();
   await expect(settingsPage.getByRole('button', { name: 'Timeline & Clutter' })).toBeVisible();
 
+  // The setup guide opens in its own window, and Settings stays where it was.
+  const [setupGuide] = await Promise.all([
+    context.waitForEvent('page'),
+    settingsPage.getByRole('button', { name: 'Setup guide' }).click(),
+  ]);
+  await expect(setupGuide).toHaveURL(/\/onboarding\.html/);
+  await setupGuide.close();
+  await expect(settingsPage.getByRole('button', { name: 'Timeline & Clutter' })).toBeVisible();
+
   // Visiting the Sites tab and enabling "Show experimental sites" unlocks experimental sites everywhere.
   await settingsPage
     .getByRole('navigation', { name: 'Sections' })

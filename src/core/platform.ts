@@ -110,6 +110,11 @@ export interface Platform {
    */
   popOutOptions?: (request: PopOutOptionsRequest) => Promise<boolean>;
   /**
+   * Shows the setup guide from first install in its own window. Resolves to true once it is
+   * showing. Absent in the userscript, which has no guide.
+   */
+  openSetupGuide?: () => Promise<boolean>;
+  /**
    * Creates the Sites panel's view of host grants for sites that ask for their
    * hosts at runtime. Absent in the userscript and in builds with no such site,
    * where every site has access.
