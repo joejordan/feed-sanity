@@ -33,8 +33,12 @@ import {
 import { defineHackerNewsFeature } from '../feature';
 import { HN_COMMENT_ROW } from '../selectors';
 
-const SPACER_HIDE_STYLE_ID = 'feed_sanity_hn_comment_spacers';
-const SPACER_HIDE_CSS = `tr.athing[${HIDDEN_ATTR}="none"] + tr.spacer { display: none !important; }`;
+const COMMENT_FILTER_STYLE_ID = 'feed_sanity_hn_comment_filters';
+// `#hnmain` has no cell padding, so the bar needs its own side margin.
+const COMMENT_FILTER_CSS = `
+tr.athing[${HIDDEN_ATTR}="none"] + tr.spacer { display: none !important; }
+.fs-rf-bar[${OWN_ATTR}="hn-comments-bar"] { margin-inline: 8px; }
+`.trim();
 
 const COMMENT_UI_STYLE_ID = 'feed_sanity_hn_comment_ui';
 const COMMENT_UI_CSS = `
@@ -230,7 +234,7 @@ export default defineHackerNewsFeature({
   id: 'hn_comment_filters',
   options: COMMENT_FILTER_OPTIONS,
   setup({ page, options, data, scope, badge }) {
-    scope.add(addStyle(SPACER_HIDE_STYLE_ID, SPACER_HIDE_CSS, page.doc));
+    scope.add(addStyle(COMMENT_FILTER_STYLE_ID, COMMENT_FILTER_CSS, page.doc));
 
     let maxDepth = parseMaxDepth(String(options.get('hn_max_comment_depth') ?? 'all'));
     let highlightOp = options.get('hn_highlight_op') === true;

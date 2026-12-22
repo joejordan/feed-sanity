@@ -1632,6 +1632,15 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       // Innocent next top-level comment after a hidden subtree must remain visible (never matched by 3-row story CSS).
       await expect(page.locator('#c5')).toBeVisible();
 
+      // The filter bar stays clear of both sides of HN's unpadded page table.
+      const barBox = await page.locator('[data-feed-sanity="hn-comments-bar"]').boundingBox();
+      const cellBox = await page.locator('#bigbox > td').boundingBox();
+      if (!barBox || !cellBox) {
+        throw new Error('Expected the comment filter bar inside the page table');
+      }
+      expect(barBox.x - cellBox.x).toBeCloseTo(8, 0);
+      expect(cellBox.x + cellBox.width - (barBox.x + barBox.width)).toBeCloseTo(8, 0);
+
       const expandBtn = page.locator('#c1 button[data-feed-sanity="hn-collapse-toggle"]');
       await expect(expandBtn).toHaveText('[+1 reply]');
       await expandBtn.click();
