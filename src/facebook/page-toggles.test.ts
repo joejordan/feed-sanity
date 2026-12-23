@@ -417,6 +417,51 @@ describe('a Home feed that rendered before the toggle reached it', () => {
     expect(staleness).toEqual(makeStaleness());
   });
 
+  it.each([{ capture: false }, { capture: true }])(
+    'is found when an extension hides the event from later listeners (capture: $capture)',
+    ({ capture }) => {
+      toggle = createStopFeedRefreshToggle(makeRequireLoader({ [HOME_REFRESH_MODULE]: context }), {
+        prewarm: true,
+      });
+      const swallow = (event: Event) => event.stopImmediatePropagation();
+      globalThis.addEventListener('blur', swallow, capture);
+      try {
+        toggle(true);
+        const feed = mountHomeFeed(makeStaleness(), context);
+        feed.returnAfter(HOUR);
+        expect(feed.refresh).not.toHaveBeenCalled();
+
+        toggle(false);
+        feed.returnAfter(HOUR);
+        expect(feed.refresh).toHaveBeenCalledTimes(1);
+
+        // Switching off and on again keeps our place ahead of the extension.
+        toggle(true);
+        const next = mountHomeFeed(makeStaleness(), context);
+        next.returnAfter(HOUR);
+        expect(next.refresh).not.toHaveBeenCalled();
+      } finally {
+        globalThis.removeEventListener('blur', swallow, capture);
+      }
+    },
+  );
+
+  it('is blocked when the tab is hidden, but not when a field on the page loses focus', () => {
+    toggle = createStopFeedRefreshToggle(makeRequireLoader({ [HOME_REFRESH_MODULE]: context }), {
+      prewarm: true,
+    });
+    toggle(true);
+    const feed = mountHomeFeed(makeStaleness(), context);
+    const field = document.createElement('input');
+    document.body.append(field);
+
+    field.dispatchEvent(new FocusEvent('blur'));
+    expect(feed.blockStaleFeedRefresh).not.toHaveBeenCalled();
+
+    document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+    expect(feed.blockStaleFeedRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it('never runs the context module itself', () => {
     mountHomeFeed(makeStaleness(), context);
     const run = vi.fn();

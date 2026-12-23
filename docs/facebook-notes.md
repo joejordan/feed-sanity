@@ -104,6 +104,15 @@ A second look on 2026-12-22, after the Home feed refreshed with the option on, f
 - `CometReturnToFeedRouteUtils` runs only when it is first asked, and its first answer was already patched. `useGroupsCometCrossFeedRefresh` now waits for one hour of inactivity and keeps the handler it mounted with. It was wrapped in time after a click from Home 20 seconds into the page. For a page that opens on Groups, `prewarm` wraps it before the option's value arrives.
 - `/?filter=all&sk=h_chr` did not refresh with the page's clock moved 45 minutes ahead.
 
+Pages other than Home were checked on 2026-12-23 with the page's clock and long timers moved 65 minutes ahead, each with the page bridge blocked and then with the option on:
+
+- `/groups/feed/`: refreshed in place after its one-hour timer when unprotected (all 12 marked cards replaced, scroll back to 0). With the option on, the timer fired and nothing changed.
+- A single group, the user's own profile and `/marketplace/`: sent back to Home when unprotected, and stayed as they were with the option on. None of them refreshed its own list.
+- `/watch/` opened a single video page. It neither refreshed nor left, with the option on or off.
+- Home's 2-minute hidden-tab limit: a feed holding the old timeouts refreshed after 3 minutes when unprotected and stayed with the option on.
+
+Testing this has two traps. `Emulation.setFocusEmulationEnabled` changes `document.visibilityState` and sends `blur`, but the extension Disable Page Visibility stops `visibilitychange` for every listener on `document`, so emit Facebook's own `Visibility` events. That extension also stops `blur` for listeners added after its own, which is why ours are added at `document_start`. They also use capture: Firefox 162 runs capturing listeners on `window` before plain ones whatever order they were added in, while Chromium 159 keeps the order. With it installed only the 10-minute idle limit can trigger, so always run an unprotected control.
+
 ## Top bar on narrow windows, Home rails
 
 A look at the top bar across narrow viewports on 2026-11-22, in Chrome through Chrome DevTools MCP, found Facebook's responsive breakpoints in its own stylesheets:

@@ -65,9 +65,11 @@ export interface DisposablePageToggle extends PageToggle {
 
 export interface StopFeedRefreshOptions {
   /**
-   * When true, starts observing at once and wraps the Groups hook with a
-   * pass-through. That hook keeps the handler it was given when it mounted, so
-   * waiting for the toggle to arrive could miss a Groups feed that loads first.
+   * When true, starts observing and listening at once, and wraps the Groups hook
+   * with a pass-through. That hook keeps the handler it was given when it
+   * mounted, so waiting for the toggle to arrive could miss a Groups feed that
+   * loads first. Extensions such as Disable Page Visibility stop `blur` for
+   * listeners on `window` added after their own, so ours must be there first.
    */
   readonly prewarm?: boolean;
 }
@@ -78,8 +80,9 @@ export interface StopFeedRefreshOptions {
  * Home feed, then passively observes Facebook's three refresh modules via
  * `engines/meta-comet` and disables their automatic refreshes. Turning it off
  * releases the block and restores every original value and function immediately,
- * except that a prewarmed toggle keeps observing and leaves its pass-through on
- * the Groups hook. `dispose()` always stops observation and removes that too.
+ * except that a prewarmed toggle keeps observing, and leaves its listeners and its
+ * pass-through on the Groups hook, which do nothing while it is off. `dispose()`
+ * always stops observation and removes both.
  */
 export function createStopFeedRefreshToggle(
   loader: PageLoader = globalThis as PageLoader,
@@ -149,10 +152,22 @@ export function createStopFeedRefreshToggle(
 
   // Facebook only calls a feed stale after the window lost focus or the tab was
   // hidden, so taking the block then covers a feed that mounted at any time.
-  const setLeaveListeners = (listen: boolean): void => {
-    const method = listen ? 'addEventListener' : 'removeEventListener';
-    globalThis[method]('blur', holdHomeFeed);
-    document[method]('visibilitychange', holdHomeFeed);
+  const onLeave = (event: Event): void => {
+    // Capturing on `window` also sees `blur` from every field that loses focus.
+    if (enabled && !(event.target instanceof Element)) {
+      holdHomeFeed();
+    }
+  };
+
+  /** Prewarmed, the listeners and the Groups wrapper stay while the toggle is off, and do nothing. */
+  const staysInstalled = (): boolean => enabled || (prewarm && !disposed);
+
+  const syncLeaveListeners = (): void => {
+    const method = staysInstalled() ? 'addEventListener' : 'removeEventListener';
+    // Firefox runs capturing listeners on `window` before the others, whatever the
+    // order they were added in, so an extension's capturing one would beat a plain one.
+    globalThis[method]('blur', onLeave, true);
+    globalThis[method]('visibilitychange', onLeave, true);
   };
 
   const applyStaleness = (): boolean => {
@@ -188,9 +203,6 @@ export function createStopFeedRefreshToggle(
     return writeProp(returnToFeedMod, 'isRouteEligible', replacement);
   };
 
-  /** Prewarmed, the hook stays wrapped while the toggle is off, and `gateHandler` lets calls through. */
-  const wrapsGroupsHook = (): boolean => enabled || (prewarm && !disposed);
-
   const applyGroupsRefresh = (): boolean => {
     if (!groupsRefreshMod && !groupsRefreshEntry) {
       return false;
@@ -219,7 +231,7 @@ export function createStopFeedRefreshToggle(
       return baseHook(props, ...rest);
     };
     const wrapped = wrappedGroupsHook;
-    const wraps = wrapsGroupsHook();
+    const wraps = staysInstalled();
     // Restoring touches only our own wrapper: when the extension reloads, the new
     // page-world side has already put its wrapper here before this one is disposed.
     const write = (target: Loose, key: string): boolean =>
@@ -303,12 +315,12 @@ export function createStopFeedRefreshToggle(
         }
       }
     }
-    if (wrapsGroupsHook() && (groupsRefreshMod || groupsRefreshEntry)) {
+    if (staysInstalled() && (groupsRefreshMod || groupsRefreshEntry)) {
       applyGroupsRefresh();
       // Haste may populate `entry.defaultExport` on the microtask after the factory ran.
       if (groupsRefreshEntry && typeof groupsRefreshEntry.defaultExport !== 'function') {
         queueMicrotask(() => {
-          if (wrapsGroupsHook()) {
+          if (staysInstalled()) {
             applyGroupsRefresh();
           }
         });
@@ -361,13 +373,13 @@ export function createStopFeedRefreshToggle(
 
   const toggle = (next: boolean): StopFeedRefreshAnswer => {
     enabled = next;
-    setLeaveListeners(enabled);
+    syncLeaveListeners();
     if (enabled) {
       startWatching();
     } else {
       // A prewarmed toggle keeps looking, so a Groups feed that loads while it is
       // off is wrapped too and can be stopped once it is on again.
-      if (!wrapsGroupsHook()) {
+      if (!staysInstalled()) {
         stopPolling();
       }
       releaseHomeFeed();
@@ -376,6 +388,7 @@ export function createStopFeedRefreshToggle(
   };
 
   if (prewarm) {
+    syncLeaveListeners();
     startWatching();
   }
 
