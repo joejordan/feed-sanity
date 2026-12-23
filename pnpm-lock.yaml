@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       preact:
-        specifier: 11.2.0
-        version: 11.2.0
+        specifier: 11.3.0
+        version: 11.3.0
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.6.7
@@ -29,7 +29,7 @@ importers:
         version: 10.4.2
       '@testing-library/preact':
         specifier: 3.2.6
-        version: 3.2.6(preact@11.2.0)
+        version: 3.2.6(preact@11.3.0)
       '@testing-library/user-event':
         specifier: 14.6.10
         version: 14.6.10(@testing-library/dom@10.4.2)
@@ -1150,8 +1150,8 @@ packages:
     resolution: {integrity: sha512-LJlKCCAUFKOuZxipUdYw1NzIITEsPcgyOG9LkvRJvuKj/bRzbuRY0ARXvL0pWGpsZvn8jku+LMep2eU0seHp8g==}
     engines: {node: ^10 || ^12 || >=14}
 
-  preact@11.2.0:
-    resolution: {integrity: sha512-/HfHI/7N84e6GrWBJ3J280z3mLaRJiDcSvj/A+y/4AbLnND/1UlGHe1sR6oYuTGwId0nP7dqDU9OnLxMPZ7xBg==}
+  preact@11.3.0:
+    resolution: {integrity: sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==}
     peerDependencies:
       preact-render-to-string: '>=6.7.0'
     peerDependenciesMeta:
@@ -1807,10 +1807,10 @@ snapshots:
       picocolors: 1.1.1
       pretty-format: 27.5.1
 
-  '@testing-library/preact@3.2.6(preact@11.2.0)':
+  '@testing-library/preact@3.2.6(preact@11.3.0)':
     dependencies:
       '@testing-library/dom': 10.4.2
-      preact: 11.2.0
+      preact: 11.3.0
 
   '@testing-library/user-event@14.6.10(@testing-library/dom@10.4.2)':
     dependencies:
@@ -2396,7 +2396,7 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.2.2
 
-  preact@11.2.0: {}
+  preact@11.3.0: {}
 
   pretty-format@27.5.1:
     dependencies:
