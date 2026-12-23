@@ -4,6 +4,7 @@
 
 import type { DisposablePageAction, PageAction, PageActions } from '../core/page-world';
 import type { AnyFunction, Loose, PageLoader } from './module-hook';
+import { mountedHomeRefresh } from './home-refresh';
 import { createKeepFeedPostsAction, KEEP_FEED_POSTS } from './keep-feed-posts-page';
 import { isObject, observeModules, readModulesMap } from './module-hook';
 import { findContextValue, findMountAnchor, loadModule, resolveDefaultExport } from './react-host';
@@ -213,24 +214,16 @@ export function createSetHomeFeedAction(
   };
 
   const triggerRefresh = (): boolean => {
-    const anchor =
-      document.querySelector('[aria-posinset]') ??
-      document.querySelector('[role=feed]') ??
-      document.querySelector('[role=main]');
-    const refreshCtx = loadModule(loader, 'CometHomeRefreshContext');
-    if (!anchor || !refreshCtx) {
+    const refreshHandler = mountedHomeRefresh(loader)?.refreshHandler;
+    if (typeof refreshHandler !== 'function') {
       return false;
     }
-    const ctxVal = findContextValue(anchor, refreshCtx);
-    if (isObject(ctxVal) && typeof ctxVal.refreshHandler === 'function') {
-      try {
-        (ctxVal.refreshHandler as AnyFunction)('MANUAL');
-        return true;
-      } catch {
-        return false;
-      }
+    try {
+      (refreshHandler as AnyFunction)('MANUAL');
+      return true;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   const run: PageAction = (payload): SetHomeFeedAnswer => {

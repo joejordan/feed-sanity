@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { KeepFeedPostsAnswer } from './keep-feed-posts-page';
-import type { AnyFunction, PageLoader } from './module-hook';
+import type { AnyFunction } from './module-hook';
 import { checkKeepFeedPosts, normalizeMaxPosts } from './keep-feed-posts';
 import {
   CAPPED_LIST_FACTORY_MODULE,
@@ -10,6 +10,7 @@ import {
   USE_CAPPED_LIST_MODULE,
   VIRTUALIZATION_SETTINGS_MODULE,
 } from './keep-feed-posts-page';
+import { debugLoader } from './testing';
 
 interface FakeModuleEntry {
   exports?: Record<string, unknown>;
@@ -23,12 +24,6 @@ const defaultEntry = (fn: AnyFunction): FakeModuleEntry => ({
   defaultExport: fn,
   factoryFinished: true,
 });
-
-function makeDebugLoader(modulesMap: Record<string, FakeModuleEntry>): PageLoader {
-  return {
-    require: (name: string) => (name === '__debug' ? { modulesMap } : undefined),
-  };
-}
 
 describe('keep-feed-posts helpers', () => {
   it('normalizes maxPosts to 0 for unlimited and floors positive numbers', () => {
@@ -97,7 +92,7 @@ describe('createKeepFeedPostsAction', () => {
       [COMET_VIRTUALIZATION_MODULE]: virtEntry,
     };
 
-    const action = createKeepFeedPostsAction(makeDebugLoader(modulesMap));
+    const action = createKeepFeedPostsAction(debugLoader(modulesMap));
     const answer = action({ enabled: true, maxPosts: 0 }) as KeepFeedPostsAnswer;
 
     expect(answer.enabled).toBe(true);
@@ -265,7 +260,7 @@ describe('createKeepFeedPostsAction', () => {
       [USE_CAPPED_LIST_MODULE]: entry,
     };
 
-    const action = createKeepFeedPostsAction(makeDebugLoader(modulesMap));
+    const action = createKeepFeedPostsAction(debugLoader(modulesMap));
     action({ enabled: true, maxPosts: 0 });
     expect(factoryCalls).toBe(0);
 
@@ -308,7 +303,7 @@ describe('createKeepFeedPostsAction', () => {
     };
 
     // Start prewarmed at document_start before the content script enables the feature.
-    const action = createKeepFeedPostsAction(makeDebugLoader(modulesMap), { prewarm: true });
+    const action = createKeepFeedPostsAction(debugLoader(modulesMap), { prewarm: true });
 
     // CometNewsFeed calls cometCappedListFactory() during early boot while enabled is still false.
     const captured = (factoryEntry.defaultExport as AnyFunction)() as {

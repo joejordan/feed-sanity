@@ -3,6 +3,19 @@ import { expect, OPTIONS_KEY, ORIGIN, test } from './extension';
 
 const REFRESH_PAGE = `${ORIGIN}/refresh/`;
 
+/** What `e2e/pages/refresh/index.html` offers to these tests. */
+interface RefreshWindow {
+  __e2eRefresh: {
+    staleness: Record<string, unknown>;
+    returnToFeed: { isRouteEligible: (route: string) => boolean };
+    getRequireLazyCalls: () => number;
+    loadGroupsModule: () => void;
+    mountGroupsHook: () => void;
+    returnToHomeAfter: (ms: number) => number;
+    triggerGroupsRefresh: () => number;
+  };
+}
+
 test('disables automatic feed refresh modules on load and restores them when turned off', async ({
   page,
   store,
@@ -13,14 +26,7 @@ test('disables automatic feed refresh modules on load and restores them when tur
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const { staleness, returnToFeed } = (
-          globalThis as unknown as {
-            __e2eRefresh: {
-              staleness: Record<string, unknown>;
-              returnToFeed: { isRouteEligible: (route: string) => boolean };
-            };
-          }
-        ).__e2eRefresh;
+        const { staleness, returnToFeed } = (globalThis as unknown as RefreshWindow).__e2eRefresh;
         return {
           stale: staleness.FEED_STALE_TIMEOUT === Number.POSITIVE_INFINITY,
           vis: staleness.FEED_VISIBILITY_TIMEOUT === Number.POSITIVE_INFINITY,
@@ -40,25 +46,13 @@ test('disables automatic feed refresh modules on load and restores them when tur
 
   // A module loaded later (as when navigating to /groups/feed/) is patched automatically.
   await page.evaluate(() => {
-    const api = (
-      globalThis as unknown as {
-        __e2eRefresh: { loadGroupsModule: () => void };
-      }
-    ).__e2eRefresh;
+    const api = (globalThis as unknown as RefreshWindow).__e2eRefresh;
     api.loadGroupsModule();
   });
   await expect
     .poll(() =>
       page.evaluate(() => {
-        const api = (
-          globalThis as unknown as {
-            __e2eRefresh: {
-              mountGroupsHook: () => void;
-              triggerGroupsRefresh: () => number;
-              getRequireLazyCalls: () => number;
-            };
-          }
-        ).__e2eRefresh;
+        const api = (globalThis as unknown as RefreshWindow).__e2eRefresh;
         api.mountGroupsHook();
         const before = api.triggerGroupsRefresh();
         const after = api.triggerGroupsRefresh();
@@ -72,24 +66,14 @@ test('disables automatic feed refresh modules on load and restores them when tur
 
   // Turning the option off restores all three without a reload.
   const countBeforeOff = await page.evaluate(() =>
-    (
-      globalThis as unknown as {
-        __e2eRefresh: { triggerGroupsRefresh: () => number };
-      }
-    ).__e2eRefresh.triggerGroupsRefresh(),
+    (globalThis as unknown as RefreshWindow).__e2eRefresh.triggerGroupsRefresh(),
   );
   await store({ [OPTIONS_KEY]: { stop_feed_refresh: false } });
   await expect
     .poll(() =>
       page.evaluate(() => {
         const { staleness, returnToFeed, triggerGroupsRefresh } = (
-          globalThis as unknown as {
-            __e2eRefresh: {
-              staleness: Record<string, unknown>;
-              returnToFeed: { isRouteEligible: (route: string) => boolean };
-              triggerGroupsRefresh: () => number;
-            };
-          }
+          globalThis as unknown as RefreshWindow
         ).__e2eRefresh;
         return {
           stale: staleness.FEED_STALE_TIMEOUT,
@@ -114,13 +98,7 @@ test('disables automatic feed refresh modules on load and restores them when tur
     .poll(() =>
       page.evaluate(() => {
         const { staleness, returnToFeed, triggerGroupsRefresh } = (
-          globalThis as unknown as {
-            __e2eRefresh: {
-              staleness: Record<string, unknown>;
-              returnToFeed: { isRouteEligible: (route: string) => boolean };
-              triggerGroupsRefresh: () => number;
-            };
-          }
+          globalThis as unknown as RefreshWindow
         ).__e2eRefresh;
         const before = triggerGroupsRefresh();
         const after = triggerGroupsRefresh();
@@ -136,6 +114,27 @@ test('disables automatic feed refresh modules on load and restores them when tur
       groupEligible: false,
       groupsDelta: 0,
     });
+});
+
+test('keeps a Home feed that rendered before the extension was ready', async ({ page, store }) => {
+  await page.goto(REFRESH_PAGE);
+  const returnAfterAnHour = () =>
+    page.evaluate(() =>
+      (globalThis as unknown as RefreshWindow).__e2eRefresh.returnToHomeAfter(3_600_000),
+    );
+  const routeEligible = () =>
+    page.evaluate(() =>
+      (globalThis as unknown as RefreshWindow).__e2eRefresh.returnToFeed.isRouteEligible(
+        'comet.group',
+      ),
+    );
+
+  await expect.poll(routeEligible).toBe(false);
+  expect(await returnAfterAnHour()).toBe(0);
+
+  await store({ [OPTIONS_KEY]: { stop_feed_refresh: false } });
+  await expect.poll(routeEligible).toBe(true);
+  expect(await returnAfterAnHour()).toBe(1);
 });
 
 test('shows stop_feed_refresh running and the bridge toggle under Diagnostics', async ({

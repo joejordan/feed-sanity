@@ -16,7 +16,7 @@ import { PAGE_READERS } from '../../facebook/react-readers';
 export function startFacebookPageWorld(): void {
   const keepFeedPosts = createKeepFeedPostsAction(undefined, { prewarm: true });
   const setHomeFeed = createSetHomeFeedAction();
-  const stopFeedRefresh = createStopFeedRefreshToggle();
+  const stopFeedRefresh = createStopFeedRefreshToggle(undefined, { prewarm: true });
   const setDisplayMode = createSetDisplayModeAction();
   const emitter = servePageWorld(
     { ...PAGE_READERS, [INSPECT_ELEMENT_READER]: inspectReactElementStructure },

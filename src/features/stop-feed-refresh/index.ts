@@ -7,12 +7,14 @@ import { defineFeature } from '../../facebook/feature';
  * close a photo or reel. New in this project.
  *
  * The work runs in the page's own world through the `stop-feed-refresh` toggle
- * on the bridge (`src/facebook/page-toggles.ts`), which overrides Facebook's
- * staleness constants and return-to-feed / Groups refresh hooks without
- * blocking global `visibilitychange` or `blur` events (so background video
- * pausing and Messenger presence keep working). Turning the option off
- * disposes this feature's scope, which restores Facebook's original values
- * immediately without a reload.
+ * on the bridge (`src/facebook/page-toggles.ts`). When you leave the tab, it
+ * takes the block that Facebook's own videos use to keep the Home feed from
+ * refreshing. It also overrides Facebook's staleness constants and
+ * return-to-feed / Groups refresh hooks. It listens to `visibilitychange` and
+ * `blur` without stopping them, so background video pausing and Messenger
+ * presence keep working. Turning the option off disposes this feature's scope,
+ * which releases the block and restores Facebook's original values immediately
+ * without a reload.
  */
 export default defineFeature({
   id: 'stop_feed_refresh',

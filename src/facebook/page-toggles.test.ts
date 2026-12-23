@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HOME_REFRESH_MODULE } from './home-refresh';
 import {
   createStopFeedRefreshToggle,
   GROUPS_REFRESH_MODULE,
@@ -6,6 +7,7 @@ import {
   STALENESS_MODULE,
 } from './page-toggles';
 import { checkStopFeedRefresh } from './stop-feed-refresh';
+import { debugLoader } from './testing';
 
 interface FakeLoader {
   requireLazy?:
@@ -50,6 +52,14 @@ function makeLoader(initial: Record<string, unknown> = {}): FakeLoader {
       }
     },
   };
+}
+
+/** A stand-in for Facebook's `require`, with every module in `modules` already run. */
+function makeRequireLoader(modules: Record<string, unknown>) {
+  const modulesMap = Object.fromEntries(
+    Object.entries(modules).map(([name, exports]) => [name, { exports, factoryFinished: true }]),
+  );
+  return debugLoader(modulesMap, modules);
 }
 
 describe('createStopFeedRefreshToggle', () => {
@@ -293,6 +303,209 @@ describe('createStopFeedRefreshToggle', () => {
     expect(toggle(true)).toEqual({ enabled: true, patched: [RETURN_TO_FEED_MODULE] });
     expect(frozen.FEED_STALE_TIMEOUT).toBe(600_000);
     expect(rtf.isRouteEligible()).toBe(false);
+  });
+});
+
+/**
+ * A stand-in for Facebook's Home feed as read on 2026-12-22: the hook copies the
+ * timeouts when it renders, and asks its blockers when it is about to refresh.
+ */
+function mountHomeFeed(staleness: { FEED_VISIBILITY_TIMEOUT: number }, context: object) {
+  const visibilityTimeout = staleness.FEED_VISIBILITY_TIMEOUT;
+  const blockers = new Set<object>();
+  const refresh = vi.fn();
+  const blockStaleFeedRefresh = vi.fn(() => {
+    const blocker = {};
+    blockers.add(blocker);
+    return { dispose: () => blockers.delete(blocker) };
+  });
+  const feed = document.createElement('div');
+  feed.setAttribute('role', 'feed');
+  Object.assign(feed, {
+    __reactFiber$1: {
+      tag: 10,
+      type: context,
+      memoizedProps: { value: { blockStaleFeedRefresh } },
+      return: null,
+    },
+  });
+  document.body.replaceChildren(feed);
+  return {
+    blockers,
+    blockStaleFeedRefresh,
+    refresh,
+    returnAfter(ms: number) {
+      globalThis.dispatchEvent(new Event('blur'));
+      if (ms > visibilityTimeout && blockers.size === 0) {
+        refresh();
+      }
+    },
+  };
+}
+
+describe('a Home feed that rendered before the toggle reached it', () => {
+  const HOUR = 3_600_000;
+  const context = {};
+  const makeStaleness = () => ({
+    FEED_STALE_TIMEOUT: 600_000,
+    FEED_VISIBILITY_TIMEOUT: 120_000,
+    FEED_STALE_PUSH_VIEW_TIMEOUT: 1_800_000,
+  });
+  let toggle: ReturnType<typeof createStopFeedRefreshToggle> | undefined;
+
+  afterEach(() => {
+    toggle?.dispose();
+    document.body.replaceChildren();
+  });
+
+  it('is kept from refreshing, and refreshes again once turned off', () => {
+    const staleness = makeStaleness();
+    const feed = mountHomeFeed(staleness, context);
+    toggle = createStopFeedRefreshToggle(
+      makeRequireLoader({ [STALENESS_MODULE]: staleness, [HOME_REFRESH_MODULE]: context }),
+    );
+
+    expect(checkStopFeedRefresh(toggle(true))?.patched).toContain(HOME_REFRESH_MODULE);
+    feed.returnAfter(HOUR);
+    feed.returnAfter(HOUR);
+    expect(feed.refresh).not.toHaveBeenCalled();
+    expect(feed.blockStaleFeedRefresh).toHaveBeenCalledTimes(1);
+
+    toggle(false);
+    expect(feed.blockers.size).toBe(0);
+    feed.returnAfter(HOUR);
+    expect(feed.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('is found when the tab is left, however late it mounted', () => {
+    const staleness = makeStaleness();
+    toggle = createStopFeedRefreshToggle(makeRequireLoader({ [HOME_REFRESH_MODULE]: context }));
+    expect(checkStopFeedRefresh(toggle(true))?.patched).toEqual([]);
+
+    const first = mountHomeFeed(staleness, context);
+    first.returnAfter(HOUR);
+    expect(first.refresh).not.toHaveBeenCalled();
+
+    // Leaving Home and coming back mounts a new feed. The old one is let go.
+    const second = mountHomeFeed(staleness, context);
+    second.returnAfter(HOUR);
+    expect(second.refresh).not.toHaveBeenCalled();
+    expect(first.blockers.size).toBe(0);
+
+    toggle.dispose();
+    second.returnAfter(HOUR);
+    expect(second.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("still patches and restores the other modules when Facebook's block fails", () => {
+    const staleness = makeStaleness();
+    const feed = mountHomeFeed(staleness, context);
+    toggle = createStopFeedRefreshToggle(
+      makeRequireLoader({ [STALENESS_MODULE]: staleness, [HOME_REFRESH_MODULE]: context }),
+    );
+    const fail = () => {
+      throw new Error('Facebook changed this');
+    };
+
+    feed.blockStaleFeedRefresh.mockImplementationOnce(fail);
+    expect(checkStopFeedRefresh(toggle(true))?.patched).toEqual([STALENESS_MODULE]);
+
+    feed.blockStaleFeedRefresh.mockImplementationOnce(() => ({ dispose: fail }));
+    globalThis.dispatchEvent(new Event('blur'));
+    expect(feed.blockStaleFeedRefresh).toHaveBeenCalledTimes(2);
+    expect(toggle(false)).toEqual({ enabled: false, patched: [] });
+    expect(staleness).toEqual(makeStaleness());
+  });
+
+  it('never runs the context module itself', () => {
+    mountHomeFeed(makeStaleness(), context);
+    const run = vi.fn();
+    const modules = {
+      get [HOME_REFRESH_MODULE]() {
+        return run();
+      },
+    };
+    const modulesMap = { [HOME_REFRESH_MODULE]: { factoryFinished: false } };
+    toggle = createStopFeedRefreshToggle(debugLoader(modulesMap, modules));
+    toggle(true);
+    globalThis.dispatchEvent(new Event('blur'));
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Groups feed that mounted before the toggle reached it', () => {
+  let mountedHandler: (() => void) | undefined;
+  const originalHook = (props: { refreshHandler: () => void }) => {
+    mountedHandler = props.refreshHandler;
+  };
+  const makeEntry = () => ({
+    exports: { default: originalHook },
+    defaultExport: originalHook,
+    factoryFinished: true,
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    mountedHandler = undefined;
+  });
+
+  it('is kept from refreshing when it loaded while the option was off', () => {
+    vi.useFakeTimers();
+    const modulesMap: Record<string, unknown> = {};
+    const toggle = createStopFeedRefreshToggle(debugLoader(modulesMap), { prewarm: true });
+    toggle(true);
+    toggle(false);
+
+    const entry = makeEntry();
+    modulesMap[GROUPS_REFRESH_MODULE] = entry;
+    vi.advanceTimersByTime(1000);
+    const refreshHandler = vi.fn();
+    entry.defaultExport({ refreshHandler });
+
+    toggle(true);
+    mountedHandler?.();
+    expect(refreshHandler).not.toHaveBeenCalled();
+    toggle.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stays wrapped when an older page-world side is disposed after the new one starts', () => {
+    const entry = makeEntry();
+    const loader = debugLoader({ [GROUPS_REFRESH_MODULE]: entry });
+    const older = createStopFeedRefreshToggle(loader, { prewarm: true });
+    const newer = createStopFeedRefreshToggle(loader, { prewarm: true });
+    older.dispose();
+
+    const refreshHandler = vi.fn();
+    entry.defaultExport({ refreshHandler });
+    newer(true);
+    mountedHandler?.();
+    expect(refreshHandler).not.toHaveBeenCalled();
+    newer.dispose();
+  });
+
+  it('is kept from refreshing when the hook was prewarmed', () => {
+    const entry = makeEntry();
+    const toggle = createStopFeedRefreshToggle(debugLoader({ [GROUPS_REFRESH_MODULE]: entry }), {
+      prewarm: true,
+    });
+
+    const refreshHandler = vi.fn();
+    entry.defaultExport({ refreshHandler });
+    mountedHandler?.();
+    expect(refreshHandler).toHaveBeenCalledTimes(1);
+
+    toggle(true);
+    mountedHandler?.();
+    expect(refreshHandler).toHaveBeenCalledTimes(1);
+
+    toggle(false);
+    mountedHandler?.();
+    expect(refreshHandler).toHaveBeenCalledTimes(2);
+
+    toggle.dispose();
+    expect(entry.defaultExport).toBe(originalHook);
+    expect(entry.exports.default).toBe(originalHook);
   });
 });
 

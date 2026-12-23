@@ -1,12 +1,17 @@
 // Page-world toggles for Facebook's own modules. They run in the page's own
 // world, as part of the page-world side of the bridge (see `src/page-world.ts`),
-// so this file imports nothing but types and keeps to small, reversible patches.
+// so this file imports only small page-world helpers and types, and keeps to small,
+// reversible patches.
 //
-// Each Facebook module name and export below was verified live on 2026-11-21:
+// Each Facebook module name and export below was verified live on 2026-12-22:
+// - `CometHomeRefreshContext`: the mounted Home feed's `blockStaleFeedRefresh`,
+//   which Facebook's own videos call while they play. The feed checks its
+//   blockers when it is about to refresh, so this works however late it is taken.
 // - `CometFeedStalenessConstantsEntryPointVariables`: holds the timeouts that
 //   `useCometHomeStaleFeedRefresh` (`FEED_STALE_TIMEOUT`, `FEED_VISIBILITY_TIMEOUT`)
-//   and `useCometFeedPushViewCloseRefresh` (`FEED_STALE_PUSH_VIEW_TIMEOUT`) read
-//   live when deciding whether to wipe and refresh the Home feed.
+//   and `useCometFeedPushViewCloseRefresh` (`FEED_STALE_PUSH_VIEW_TIMEOUT`) copy
+//   when they render. A feed that rendered first keeps the old timeouts, so
+//   overriding these is not enough by itself.
 // - `CometReturnToFeedRouteUtils`: `isRouteEligible` gates
 //   `useStaleSessionReturnToFeed`, which navigates back to Home from groups,
 //   profiles, Marketplace, single posts, stories, search and other pages after
@@ -16,6 +21,7 @@
 
 import type { PageToggle, PageToggles } from '../core/page-world';
 import type { AnyFunction, Loose, PageLoader } from './module-hook';
+import { HOME_REFRESH_MODULE, mountedHomeRefresh } from './home-refresh';
 import { isObject, observeModules, readModuleEntry, writeProp } from './module-hook';
 
 export type { PageLoader };
@@ -31,7 +37,9 @@ export const GROUPS_REFRESH_MODULE = 'useGroupsCometCrossFeedRefresh';
 const WATCHED_MODULES = [STALENESS_MODULE, RETURN_TO_FEED_MODULE, GROUPS_REFRESH_MODULE] as const;
 
 /**
- * The staleness constants overridden while Anti-Zuck is on.
+ * The staleness constants overridden while Anti-Zuck is on. They cover what a
+ * block on the mounted feed does not: leaving before the feed is on the page,
+ * and the feed Facebook prepares behind an open photo, which ignores blocks.
  *
  * `FEED_STALE_PUSH_VIEW_TIMEOUT` is set to `null` rather than `Infinity`
  * because `useCometFeedPushViewCloseRefresh` guards its block with `!= null`
@@ -55,17 +63,30 @@ export interface DisposablePageToggle extends PageToggle {
   readonly dispose: () => void;
 }
 
+export interface StopFeedRefreshOptions {
+  /**
+   * When true, starts observing at once and wraps the Groups hook with a
+   * pass-through. That hook keeps the handler it was given when it mounted, so
+   * waiting for the toggle to arrive could miss a Groups feed that loads first.
+   */
+  readonly prewarm?: boolean;
+}
+
 /**
  * Builds one stateful `stop-feed-refresh` toggle bound to `loader` (which
- * defaults to `globalThis`). Turning it on passively observes Facebook's three
- * refresh modules via `engines/meta-comet` and disables their automatic
- * refreshes; turning it off (or calling `dispose()`) stops observation and
- * restores every original value and function immediately.
+ * defaults to `globalThis`). Turning it on blocks stale refreshes on the mounted
+ * Home feed, then passively observes Facebook's three refresh modules via
+ * `engines/meta-comet` and disables their automatic refreshes. Turning it off
+ * releases the block and restores every original value and function immediately,
+ * except that a prewarmed toggle keeps observing and leaves its pass-through on
+ * the Groups hook. `dispose()` always stops observation and removes that too.
  */
 export function createStopFeedRefreshToggle(
   loader: PageLoader = globalThis as PageLoader,
+  { prewarm = false }: StopFeedRefreshOptions = {},
 ): DisposablePageToggle {
   let enabled = false;
+  let disposed = false;
   let subscribedLazy = false;
   let stopObserving: (() => void) | undefined;
 
@@ -78,6 +99,7 @@ export function createStopFeedRefreshToggle(
   let groupsRefreshMod: Loose | undefined;
   let groupsRefreshEntry: Loose | undefined;
   let originalGroupsHook: AnyFunction | undefined;
+  let wrappedGroupsHook: AnyFunction | undefined;
   // Keeps the wrapped `refreshHandler` reference stable across re-renders so
   // React Compiler's memoization inside `useGroupsCometCrossFeedRefresh` does
   // not tear down and re-subscribe its effect on every render.
@@ -90,6 +112,47 @@ export function createStopFeedRefreshToggle(
       gatedHandlers.set(handler, gated);
     }
     return gated;
+  };
+
+  /** The mounted feed's `blockStaleFeedRefresh` we hold a block from, and that block. */
+  let hold: { readonly block: unknown; readonly blocker: Loose } | undefined;
+
+  const releaseHomeFeed = (): void => {
+    const blocker = hold?.blocker;
+    hold = undefined;
+    if (typeof blocker?.dispose === 'function') {
+      try {
+        blocker.dispose();
+      } catch {
+        // Facebook's own failure must not keep the other modules from being restored.
+      }
+    }
+  };
+
+  /** Blocks stale refreshes on the Home feed mounted now. Returns whether one is blocked. */
+  const holdHomeFeed = (): boolean => {
+    const block = mountedHomeRefresh(loader)?.blockStaleFeedRefresh;
+    if (typeof block !== 'function') {
+      return false;
+    }
+    if (block !== hold?.block) {
+      releaseHomeFeed();
+      try {
+        const blocker: unknown = block();
+        hold = isObject(blocker) ? { block, blocker } : undefined;
+      } catch {
+        // Facebook's own failure must not keep the other modules from being patched.
+      }
+    }
+    return hold !== undefined;
+  };
+
+  // Facebook only calls a feed stale after the window lost focus or the tab was
+  // hidden, so taking the block then covers a feed that mounted at any time.
+  const setLeaveListeners = (listen: boolean): void => {
+    const method = listen ? 'addEventListener' : 'removeEventListener';
+    globalThis[method]('blur', holdHomeFeed);
+    document[method]('visibilitychange', holdHomeFeed);
   };
 
   const applyStaleness = (): boolean => {
@@ -125,6 +188,9 @@ export function createStopFeedRefreshToggle(
     return writeProp(returnToFeedMod, 'isRouteEligible', replacement);
   };
 
+  /** Prewarmed, the hook stays wrapped while the toggle is off, and `gateHandler` lets calls through. */
+  const wrapsGroupsHook = (): boolean => enabled || (prewarm && !disposed);
+
   const applyGroupsRefresh = (): boolean => {
     if (!groupsRefreshMod && !groupsRefreshEntry) {
       return false;
@@ -143,24 +209,28 @@ export function createStopFeedRefreshToggle(
       return false;
     }
     const baseHook = originalGroupsHook;
-    const replacement: AnyFunction = enabled
-      ? (props: unknown, ...rest: unknown[]) => {
-          if (isObject(props) && typeof props.refreshHandler === 'function') {
-            return baseHook(
-              { ...props, refreshHandler: gateHandler(props.refreshHandler as AnyFunction) },
-              ...rest,
-            );
-          }
-          return baseHook(props, ...rest);
-        }
-      : baseHook;
+    wrappedGroupsHook ??= (props: unknown, ...rest: unknown[]) => {
+      if (isObject(props) && typeof props.refreshHandler === 'function') {
+        return baseHook(
+          { ...props, refreshHandler: gateHandler(props.refreshHandler as AnyFunction) },
+          ...rest,
+        );
+      }
+      return baseHook(props, ...rest);
+    };
+    const wrapped = wrappedGroupsHook;
+    const wraps = wrapsGroupsHook();
+    // Restoring touches only our own wrapper: when the extension reloads, the new
+    // page-world side has already put its wrapper here before this one is disposed.
+    const write = (target: Loose, key: string): boolean =>
+      (wraps || target[key] === wrapped) && writeProp(target, key, wraps ? wrapped : baseHook);
     let changed = false;
     // Facebook's default-import helper reads `entry.defaultExport`, while
     // namespace imports read `entry.exports.default`, so update both when present.
-    if (groupsRefreshEntry && writeProp(groupsRefreshEntry, 'defaultExport', replacement)) {
+    if (groupsRefreshEntry && write(groupsRefreshEntry, 'defaultExport')) {
       changed = true;
     }
-    if (groupsRefreshMod && writeProp(groupsRefreshMod, 'default', replacement)) {
+    if (groupsRefreshMod && write(groupsRefreshMod, 'default')) {
       changed = true;
     }
     return changed;
@@ -168,6 +238,9 @@ export function createStopFeedRefreshToggle(
 
   const applyAll = (): string[] => {
     const patched: string[] = [];
+    if (enabled && holdHomeFeed()) {
+      patched.push(HOME_REFRESH_MODULE);
+    }
     if (applyStaleness() && enabled) {
       patched.push(STALENESS_MODULE);
     }
@@ -230,12 +303,12 @@ export function createStopFeedRefreshToggle(
         }
       }
     }
-    if (enabled && (groupsRefreshMod || groupsRefreshEntry)) {
+    if (wrapsGroupsHook() && (groupsRefreshMod || groupsRefreshEntry)) {
       applyGroupsRefresh();
       // Haste may populate `entry.defaultExport` on the microtask after the factory ran.
       if (groupsRefreshEntry && typeof groupsRefreshEntry.defaultExport !== 'function') {
         queueMicrotask(() => {
-          if (enabled) {
+          if (wrapsGroupsHook()) {
             applyGroupsRefresh();
           }
         });
@@ -288,20 +361,29 @@ export function createStopFeedRefreshToggle(
 
   const toggle = (next: boolean): StopFeedRefreshAnswer => {
     enabled = next;
+    setLeaveListeners(enabled);
     if (enabled) {
       startWatching();
     } else {
-      stopPolling();
+      // A prewarmed toggle keeps looking, so a Groups feed that loads while it is
+      // off is wrapped too and can be stopped once it is on again.
+      if (!wrapsGroupsHook()) {
+        stopPolling();
+      }
+      releaseHomeFeed();
     }
     return { enabled, patched: applyAll() };
   };
 
+  if (prewarm) {
+    startWatching();
+  }
+
   return Object.assign(toggle, {
     dispose() {
-      enabled = false;
+      disposed = true;
       subscribedLazy = false;
-      stopPolling(true);
-      applyAll();
+      toggle(false);
     },
   });
 }

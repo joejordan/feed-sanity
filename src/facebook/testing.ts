@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 import type { BridgeOptions } from '../core/bridge';
 import type { PageActions, PageMounts, PageReaders, PageToggles } from '../core/page-world';
 import type { PageServices, PageWorld } from './feature';
+import type { PageLoader } from './module-hook';
 import type { Post } from './posts';
 import { PageBridge } from '../core/bridge';
 import { IDENTITY_RESOLVER, Locators } from '../core/locator';
@@ -14,6 +15,14 @@ import { Videos } from './videos';
 
 /** Locators with the built-in strategies, as a page without the user's selectors has them. */
 export const fakeLocate = new Locators(IDENTITY_RESOLVER).locate;
+
+/** Facebook's `require`, with `modulesMap` as its registry and `modules` as what it gives by name. */
+export const debugLoader = (
+  modulesMap: Record<string, unknown>,
+  modules: Record<string, unknown> = {},
+): PageLoader => ({
+  require: (name: string) => (name === '__debug' ? { modulesMap } : modules[name]),
+});
 
 let nextNumber = 1;
 

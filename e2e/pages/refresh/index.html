@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   A stand-in for Facebook's `requireLazy` module loader and its automatic
-  feed-refresh modules, as recorded on 2026-11-21. Served at
+  feed-refresh modules, as recorded on 2026-11-21 and 2026-12-22. Served at
   https://www.facebook.com/refresh/ by e2e/extension.ts.
 -->
 <html lang="en">
@@ -29,7 +29,33 @@
         },
       };
 
+      // The Home feed copies the timeout when it renders, here before Feed Sanity
+      // can change it, and asks its blockers when it is about to refresh.
+      const homeRefreshContext = {};
+      const renderedVisibilityTimeout = staleness.FEED_VISIBILITY_TIMEOUT;
+      const blockers = new Set();
+      let homeRefreshCount = 0;
+      document.querySelector('#feed').__reactFiber$e2e = {
+        tag: 10,
+        type: homeRefreshContext,
+        memoizedProps: {
+          value: {
+            blockStaleFeedRefresh() {
+              const blocker = {};
+              blockers.add(blocker);
+              return { dispose: () => blockers.delete(blocker) };
+            },
+          },
+        },
+        return: null,
+      };
+
       const modulesMap = {
+        CometHomeRefreshContext: {
+          exports: homeRefreshContext,
+          factoryFinished: true,
+          hasError: false,
+        },
         CometFeedStalenessConstantsEntryPointVariables: {
           exports: staleness,
           factoryFinished: true,
@@ -72,6 +98,13 @@
         staleness,
         returnToFeed,
         getRequireLazyCalls: () => requireLazyCalls,
+        returnToHomeAfter(ms) {
+          globalThis.dispatchEvent(new Event('blur'));
+          if (ms > renderedVisibilityTimeout && blockers.size === 0) {
+            homeRefreshCount += 1;
+          }
+          return homeRefreshCount;
+        },
         loadGroupsModule() {
           modulesMap.useGroupsCometCrossFeedRefresh = groupsEntry;
         },
