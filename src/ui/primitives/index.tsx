@@ -201,9 +201,13 @@ export interface SettingRowProps {
   readonly children: ReactNode;
 }
 
+export function prefersReducedMotion(): boolean {
+  return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+}
+
 /** How a scripted scroll should move: at once for people who asked for less motion. */
 export function scrollBehavior(): ScrollBehavior {
-  return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  return prefersReducedMotion() ? 'auto' : 'smooth';
 }
 
 /** Scrolls `el` to the vertical center of its scroll container, respecting reduced motion. */

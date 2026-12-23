@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CurrentMode } from '../../core/onboarding';
 import type { SiteAccessClient } from '../../core/site-access';
@@ -59,11 +59,11 @@ describe('OnboardingApp', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
-    // Step 3: Mode, with the sample feed following the choice
+    // Step 3: Mode, explained under the bars
     expect(screen.getByRole('heading', { name: 'How quiet should it get?' })).toBeTruthy();
-    expect(screen.getByText('The same feed on Clean, with 3 things hidden')).toBeTruthy();
+    expect(screen.getByText(/^Hides ads, sponsored posts and suggestions/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Focus' }));
-    expect(screen.getByText('The same feed on Focus, with 5 things hidden')).toBeTruthy();
+    expect(screen.getByText(/^Calm, plus Stories and sidebars go/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 
     // Step 4: Theme
@@ -286,34 +286,6 @@ describe('OnboardingApp', () => {
     themeLibrary.dispose();
   });
 
-  it('shows the sample feed at its noisiest, then settles it, on the welcome step', async () => {
-    vi.useFakeTimers();
-    try {
-      const store = memoryStore();
-      const siteSettings = createSiteSettings(store);
-      const themeLibrary = createThemeLibrary(store);
-      render(
-        <OnboardingApp
-          siteSettings={siteSettings}
-          themeLibrary={themeLibrary}
-          onCommitSetup={vi.fn().mockResolvedValue(undefined)}
-          onOpenUrl={vi.fn()}
-          onOpenSettings={vi.fn()}
-          onFinish={vi.fn()}
-        />,
-      );
-      expect(screen.getByText('A sample feed, before')).toBeTruthy();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2000);
-      });
-      expect(screen.getByText('The same feed on Clean, with 3 things hidden')).toBeTruthy();
-      siteSettings.dispose?.();
-      themeLibrary.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('tells Safari users to allow the extension before anything else', async () => {
     const store = memoryStore();
     const siteSettings = createSiteSettings(store);
@@ -400,7 +372,7 @@ describe('OnboardingApp', () => {
     it('keeps settings no mode matches until a mode is saved over them', async () => {
       const onCommitSetup = await openModeStep('custom');
       expect(pressedMode()).toBe(screen.getByRole('button', { name: 'Keep my settings' }));
-      expect(screen.getByText('A sample feed with 3 things hidden')).toBeTruthy();
+      expect(screen.getByText(/Picking a mode replaces those settings/)).toBeTruthy();
 
       // Trying a mode and going back to the settings picks nothing.
       fireEvent.click(screen.getByRole('button', { name: 'Calm' }));
@@ -445,7 +417,7 @@ describe('OnboardingApp', () => {
         .getAllByRole('button', { pressed: true })
         .map((button) => button.querySelector('.ob-theme-name')?.textContent);
     const liveNames = () =>
-      within(screen.getByRole('region', { name: 'Live Themes' }))
+      within(screen.getByRole('group', { name: 'Live Themes' }))
         .getAllByRole('button')
         .flatMap((button) => button.querySelector('.ob-theme-name')?.textContent ?? []);
     const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save and finish' }));
@@ -539,6 +511,7 @@ describe('OnboardingApp', () => {
       // Picked, then read from storage again: still one tile, and nothing to write.
       fireEvent.click(screen.getByRole('button', { name: /My Theme/ }));
       changeCurrentTheme({ kind: 'mixed' });
+      expect(pressed()).toEqual(['My Theme']);
       changeCurrentTheme({ kind: 'shared', document: readMyTheme() });
       expect(screen.getAllByRole('button', { name: /My Theme/ })).toHaveLength(1);
       expect(pressed()).toEqual(['My Theme']);
@@ -558,17 +531,13 @@ describe('OnboardingApp', () => {
       expect(applyToAllSites).not.toHaveBeenCalled();
     });
 
-    it('lists every Live Theme on request and applies the picked one with its scene', async () => {
+    it('lists every Live Theme and applies the picked one with its scene', async () => {
       const { applyToAllSites } = await openThemeStep({ kind: 'none' });
-      expect(liveNames()).toHaveLength(4);
-      fireEvent.click(screen.getByRole('button', { name: `Show all ${LIVE_THEMES.length}` }));
       expect(liveNames()).toHaveLength(LIVE_THEMES.length);
+      expect(document.querySelector('.ob-scene')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: /Event Horizon/ }));
-
-      // Showing fewer keeps the picked one in view.
-      fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
-      expect(liveNames()).toHaveLength(4);
       expect(pressed()).toEqual(['Event Horizon']);
+      expect(document.querySelector('.ob-scene')).toBeTruthy();
       save();
       await waitFor(() => expect(screen.getByText(/with the Event Horizon theme/)).toBeTruthy());
       expect(applyToAllSites).toHaveBeenCalledExactlyOnceWith(

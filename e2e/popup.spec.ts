@@ -144,12 +144,12 @@ test('toolbar popup applies a Live Theme from the rail and scrolls the rail with
   expect(await body.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
 
   // The far end is cut off, and the arrow over it pages the rail along.
-  const strip = popup.locator('.qp-strip', { has: rail });
-  await expect(strip.locator('.qp-strip-arrow[data-side="start"]')).toBeHidden();
+  const strip = popup.locator('.fs-strip', { has: rail });
+  await expect(strip.locator('.fs-strip-arrow[data-side="start"]')).toBeHidden();
   await rail.hover();
-  await strip.locator('.qp-strip-arrow[data-side="end"]').click();
+  await strip.locator('.fs-strip-arrow[data-side="end"]').click();
   await expect.poll(() => rail.evaluate((el) => el.scrollLeft)).toBeGreaterThan(100);
-  await expect(strip.locator('.qp-strip-arrow[data-side="start"]')).toBeVisible();
+  await expect(strip.locator('.fs-strip-arrow[data-side="start"]')).toBeVisible();
 
   // Clicking a tile starts the whole scene on the page, and it becomes the tile in use.
   const coralLagoon = rail.getByRole('button', { name: 'Coral Lagoon, Live Theme' });
@@ -549,7 +549,7 @@ test('toolbar popup keeps all buttons inside 360px without clipping when wide th
         return ['missing expected popup layout elements'];
       }
       const staticButtons = [...root.querySelectorAll<HTMLElement>('button')]
-        .filter((btn) => !btn.closest('.qp-strip-track') && !btn.closest('.qp-footer'))
+        .filter((btn) => !btn.closest('.fs-strip-track') && !btn.closest('.qp-footer'))
         .map((btn) => ({ btn, inner: btn.querySelector<HTMLElement>('.qp-btn-label') }));
       const footerButtons = [...root.querySelectorAll<HTMLElement>('.qp-footer button')].map(
         (btn) => ({ btn, inner: btn.querySelector<HTMLElement>('.qp-btn-label') }),

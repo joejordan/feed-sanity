@@ -219,18 +219,42 @@ test.describe('onboarding & website detector', () => {
       await expect(reopenedOnboarding.getByRole('alert')).toContainText("didn't save");
       expect(await readFacebookOptions()).toEqual(ownSettings);
 
-      // 6. Picking a Live Theme plays its scene behind the sample feed, and nowhere else.
-      await reopenedOnboarding.getByRole('button', { name: 'Show all 13' }).click();
+      // 6. Picking a Live Theme plays its scene behind the guide, snowflakes included.
       await reopenedOnboarding.getByRole('button', { name: 'Christmas Eve' }).click();
-      await expect(reopenedOnboarding.locator('.sf-scene canvas')).toHaveCount(1);
+      await expect(reopenedOnboarding.locator('.ob-scene > canvas')).toHaveCount(1);
       await expect(
-        reopenedOnboarding.locator('.sf-pane > [data-feed-sanity="theme-foreground"]'),
+        reopenedOnboarding.locator('.ob-scene > [data-feed-sanity="theme-foreground"]'),
       ).toHaveCount(1);
       await reopenedOnboarding.getByRole('button', { name: 'Midnight Slate' }).click();
-      await expect(reopenedOnboarding.locator('.sf-scene')).toHaveCount(0);
+      await expect(reopenedOnboarding.locator('.ob-scene')).toHaveCount(0);
       await expect(reopenedOnboarding.locator('[data-feed-sanity="theme-foreground"]')).toHaveCount(
         0,
       );
+
+      // 7. At any window size, every step keeps its main button in view and fits sideways.
+      for (const [width, height] of [
+        [340, 520],
+        [844, 390],
+        [1920, 1080],
+      ] as const) {
+        await reopenedOnboarding.setViewportSize({ width, height });
+        await reopenedOnboarding.getByRole('button', { name: 'Step 1 of 5: Welcome' }).click();
+        const primary = reopenedOnboarding.locator('.ob-btn-primary');
+        for (const step of ['welcome', 'sites', 'mode', 'theme']) {
+          const at = `${step} at ${width}x${height}`;
+          await expect(reopenedOnboarding.locator('.ob-shell')).toHaveAttribute('data-step', step);
+          await expect(primary, at).toBeInViewport({ ratio: 1 });
+          expect(
+            await reopenedOnboarding
+              .locator('.ob-body')
+              .evaluate((body) => body.scrollWidth - body.clientWidth),
+            at,
+          ).toBe(0);
+          if (step !== 'theme') {
+            await primary.click();
+          }
+        }
+      }
     } finally {
       await context.close();
     }

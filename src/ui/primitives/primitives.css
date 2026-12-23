@@ -475,3 +475,89 @@
   outline: 2px solid var(--fs-accent);
   outline-offset: 2px;
 }
+
+/* A row of buttons that scrolls sideways: faded edges and an arrow where there is more */
+.fs-strip {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-strip-track {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 18px;
+  scrollbar-width: none;
+  /* Room for focus rings and the active ring, which the scroll box would clip. */
+  padding: 3px;
+  margin: -3px;
+}
+
+.fs-strip-track::-webkit-scrollbar {
+  display: none;
+}
+
+.fs-strip-track > * {
+  scroll-snap-align: start;
+}
+
+/* An edge with more content beyond it fades out. */
+.fs-strip:is([data-more-start], [data-more-end]) .fs-strip-track {
+  mask-image: linear-gradient(
+    90deg,
+    var(--fs-fade-start, #000),
+    #000 20px,
+    #000 calc(100% - 20px),
+    var(--fs-fade-end, #000)
+  );
+}
+
+.fs-strip[data-more-start] {
+  --fs-fade-start: transparent;
+}
+
+.fs-strip[data-more-end] {
+  --fs-fade-end: transparent;
+}
+
+.fs-strip-arrow {
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 52%);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.12s ease;
+}
+
+.fs-strip-arrow[hidden] {
+  display: none;
+}
+
+.fs-strip-arrow[data-side="start"] {
+  right: auto;
+  left: -2px;
+  transform: translateY(-50%) scaleX(-1);
+}
+
+.fs-strip:hover .fs-strip-arrow,
+.fs-strip:focus-within .fs-strip-arrow {
+  opacity: 1;
+}
+
+.fs-strip-arrow:hover {
+  background: rgb(0 0 0 / 72%);
+}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { previewLeaveProps, scrollBehavior, UiIcon } from '../primitives';
+import { previewLeaveProps, scrollBehavior, UiIcon } from './index';
 
 export interface ScrollStripProps {
   readonly ariaLabel: string;
@@ -109,13 +109,13 @@ export function ScrollStrip({ ariaLabel, className, onLeave, children }: ScrollS
 
   return (
     <div
-      className="qp-strip"
+      className="fs-strip"
       data-more-start={more.start ? 'true' : undefined}
       data-more-end={more.end ? 'true' : undefined}
     >
       <div
         ref={trackRef}
-        className={className ? `qp-strip-track ${className}` : 'qp-strip-track'}
+        className={className ? `fs-strip-track ${className}` : 'fs-strip-track'}
         role="group"
         aria-label={ariaLabel}
         onScroll={measure}
@@ -143,7 +143,7 @@ export function ScrollStrip({ ariaLabel, className, onLeave, children }: ScrollS
         <button
           key={side}
           type="button"
-          className="qp-strip-arrow"
+          className="fs-strip-arrow"
           data-side={side}
           tabIndex={-1}
           aria-hidden="true"

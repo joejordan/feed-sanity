@@ -28,7 +28,7 @@ const tabStops = (): (string | null)[] =>
     .filter((button) => button.tabIndex === 0)
     .map((button) => button.textContent);
 
-describe('ui/popup/scroll-strip', () => {
+describe('ui/primitives/scroll-strip', () => {
   it('is one tab stop, starting on the pressed button, with arrow keys moving inside it', async () => {
     renderStrip();
     expect(screen.getByRole('group', { name: 'Colors' })).toBeTruthy();
@@ -66,7 +66,7 @@ describe('ui/popup/scroll-strip', () => {
 
   it('keeps the scroll arrows out of the tab order and hidden when everything fits', () => {
     renderStrip();
-    const arrows = document.querySelectorAll<HTMLButtonElement>('.qp-strip-arrow');
+    const arrows = document.querySelectorAll<HTMLButtonElement>('.fs-strip-arrow');
     expect(arrows).toHaveLength(2);
     for (const arrow of arrows) {
       expect(arrow.tabIndex).toBe(-1);

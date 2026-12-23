@@ -7,7 +7,6 @@ import type { ThemePreset } from '../../core/theming/types';
 import {
   DEFAULT_EFFECTS_MODE,
   EFFECTS_MODE_OPTIONS,
-  findBackdropOption,
   getBackdropDisplayName,
   LIVE_THEME_METAS,
 } from '../../core/theme-effects/model';
@@ -20,7 +19,8 @@ import {
 } from '../../core/theming/config';
 import { analyzeThemeDocument, documentEffectsToConfig } from '../../core/theming/document';
 import { Badge, SettingCard, UiIcon } from '../primitives';
-import { ScrollStrip } from './scroll-strip';
+import { ScrollStrip } from '../primitives/scroll-strip';
+import { SITE_DEFAULT_FILL, themeDotFill } from './theme-dot';
 import { orderColorThemes, orderLiveThemes } from './theme-order';
 
 export interface AnalyzedSavedTheme {
@@ -29,27 +29,6 @@ export interface AnalyzedSavedTheme {
   readonly hasEffects: boolean;
   readonly backdropName?: string;
   readonly dotBackground: string;
-}
-
-/** Half light, half dark: the site's own look, whichever it is. */
-const SITE_DEFAULT_FILL = 'linear-gradient(135deg, #f3f4f6 50%, #1f2937 50%)';
-
-function getSavedThemeDotStyle(doc: ThemeDocumentV1): string {
-  const swatches = doc.meta.swatches;
-  if (swatches && swatches.length >= 3) {
-    return `linear-gradient(135deg, ${swatches.slice(0, 4).join(', ')})`;
-  }
-  if (doc.palette) {
-    return `linear-gradient(135deg, ${doc.palette.background} 50%, ${doc.palette.accent} 50%)`;
-  }
-  const backdropId = doc.effects?.backdrop?.id;
-  if (backdropId && backdropId !== 'none') {
-    const backdrop = findBackdropOption(backdropId);
-    if (backdrop) {
-      return backdrop.preview;
-    }
-  }
-  return SITE_DEFAULT_FILL;
 }
 
 /** Pre-computes fingerprints, badges, and swatch dots for saved library entries. */
@@ -74,7 +53,7 @@ export function useAnalyzedSavedThemes(
               caps.hasCustomShader,
           ),
           ...(backdropName ? { backdropName } : {}),
-          dotBackground: getSavedThemeDotStyle(entry.document),
+          dotBackground: themeDotFill(entry.document),
         };
       }),
     [savedThemes],

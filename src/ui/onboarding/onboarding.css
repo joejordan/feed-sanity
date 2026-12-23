@@ -1,124 +1,337 @@
-/* First-install setup window: choices on the left, a sample feed that quiets on the right.
- * Every color comes from the `--fs-*` tokens, so previewing a theme recolors the whole page. */
+/*
+ * First-install setup window: the brand mark as a place. A moon hangs over dark water, and each
+ * step's choices sit between them. Every color comes from the `--fs-*` tokens, so trying a theme
+ * recolors the whole window.
+ *
+ * One column at every size. Lengths follow the window's width and height, the space left over
+ * goes to the sky and the water, and what doesn't fit scrolls above the footer.
+ */
 
 .ob-shell {
   --ob-display: "Quicksand", var(--fs-font);
-  --ob-gutter: 40px;
-  --ob-gap: 22px;
-  --ob-btn-pad: 18px;
+  --ob-gutter: clamp(16px, 4vw, 48px);
+  --ob-gap: clamp(14px, 2.6vh, 32px);
+  --ob-title-size: clamp(26px, min(5.4vw, 5.4vh), 58px);
+  --ob-text-size: clamp(15px, min(2vw, 2.3vh), 20px);
+  --ob-label-size: clamp(14.5px, 1.75vh, 19px);
+  --ob-small-size: clamp(13px, 1.55vh, 17px);
+  --ob-moon-size: clamp(40px, 9vh, 104px);
+  /* Bars that can be picked, the one under the pointer, and small print on either. */
+  --ob-bar: color-mix(in srgb, var(--fs-accent) 17%, var(--fs-surface));
+  --ob-bar-hover: color-mix(in srgb, var(--fs-accent) 28%, var(--fs-surface));
+  --ob-bar-note: color-mix(in srgb, var(--fs-text) 40%, var(--fs-text-secondary));
+  isolation: isolate;
   display: grid;
-  grid-template:
-    "header pane" auto "body pane" minmax(0, 1fr) "footer pane" auto / minmax(0, 1fr)
-    minmax(300px, 38%);
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   width: 100%;
   height: 100%;
-  background: var(--fs-dialog-bg);
+  background: linear-gradient(
+    180deg,
+    var(--fs-dialog-bg),
+    var(--fs-surface) 45%,
+    var(--fs-button-secondary)
+  );
   color: var(--fs-text);
   overflow: hidden;
 }
 
-.ob-header {
-  grid-area: header;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 24px var(--ob-gutter) 0;
+.ob-shell:is([data-step="welcome"], [data-step="theme"], [data-step="ready"]) {
+  --ob-moon-size: clamp(56px, min(17vh, 26vw), 200px);
+}
+
+.ob-shell[data-step="mode"] {
+  --ob-moon-size: clamp(48px, 12.5vh, 132px);
+}
+
+.ob-shell[data-step="welcome"] {
+  --ob-title-size: clamp(32px, min(9.8vw, 10.8vh), 120px);
+  --ob-text-size: clamp(15px, min(2.4vw, 2.7vh), 24px);
 }
 
 .ob-body {
-  grid-area: body;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--ob-gap);
-  min-height: 0;
-  overflow-y: auto;
-  padding: 26px var(--ob-gutter) 18px;
+  overflow: hidden auto;
 }
 
 .ob-body > * {
+  flex-shrink: 0;
+}
+
+/* Grows with the room there is, which makes it the sky above the moon. */
+.ob-header {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   width: 100%;
-  max-width: 560px;
+  padding: clamp(14px, 3vh, 26px) var(--ob-gutter) 0;
 }
 
-/* Centers the short steps without clipping their top when the window is small. */
-.ob-shell:is([data-step="welcome"], [data-step="ready"]) .ob-body::before,
-.ob-shell:is([data-step="welcome"], [data-step="ready"]) .ob-body::after {
-  content: "";
-  margin-block: auto;
+.ob-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
 }
 
-/* Type */
+.ob-moon {
+  width: var(--ob-moon-size);
+  height: var(--ob-moon-size);
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--fs-brand-moon-start), var(--fs-brand-tittle));
+  /* A glow of box shadows, unlike an element, never adds to what the page can scroll. */
+  box-shadow:
+    0 0 calc(var(--ob-moon-size) * 0.5)
+    color-mix(in srgb, var(--fs-brand-moon-start) 40%, transparent),
+    0 0 calc(var(--ob-moon-size) * 1.9) calc(var(--ob-moon-size) * 0.35)
+    color-mix(in srgb, var(--fs-accent) 16%, transparent);
+}
+
+.ob-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ob-gap);
+  width: 100%;
+  padding-inline: var(--ob-gutter);
+  text-align: center;
+}
+
+/* The water, from the horizon down to the footer. */
+.ob-water {
+  --ob-ripple: 0.55;
+  display: flex;
+  flex: 1.2 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  align-self: stretch;
+  background:
+    radial-gradient(
+      ellipse min(46vw, 560px) 100% at 50% 0,
+      color-mix(in srgb, var(--fs-accent) 26%, transparent),
+      transparent
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--fs-accent) 13%, var(--fs-surface)),
+      var(--fs-dialog-bg)
+    );
+  overflow: hidden;
+  container-type: size;
+  transition: --ob-ripple 900ms ease;
+}
+
+/* How much the water moves, from 1 for lively to 0 for still. Registered so it can ease. */
+@property --ob-ripple {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+.ob-shell[data-mode="calm"] .ob-water {
+  --ob-ripple: 0.25;
+}
+
+.ob-shell[data-mode="focus"] .ob-water {
+  --ob-ripple: 0;
+}
+
+.ob-shell[data-step="welcome"] .ob-water {
+  --ob-ripple: 1;
+}
+
+/* Moonlight on the water: the bars of the mark, narrowing toward the button below them. */
+.ob-water > span {
+  flex-shrink: 0;
+  width: calc(clamp(170px, 46vmin, 520px) * var(--bar));
+  height: clamp(4px, 0.95vh, 10px);
+  border-radius: 999px;
+  background: var(--fs-brand-wake-start);
+  opacity: calc(0.3 + 0.55 * var(--bar));
+  animation: ob-ripple var(--pace) ease-in-out infinite alternate;
+}
+
+.ob-water > span:nth-child(n + 3) {
+  background: var(--fs-brand-wake-mid);
+}
+
+.ob-water > span:nth-child(n + 5) {
+  background: var(--fs-brand-wake-end);
+}
+
+@keyframes ob-ripple {
+  from {
+    transform: translateX(calc(var(--drift) * var(--ob-ripple) * -16px))
+      scaleX(calc(1 - 0.14 * var(--ob-ripple)));
+  }
+  to {
+    transform: translateX(calc(var(--drift) * var(--ob-ripple) * 16px))
+      scaleX(calc(1 + 0.1 * var(--ob-ripple)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-water > span {
+    animation: none;
+  }
+}
+
+/* With little water showing, fewer bars keep their spacing. */
+@container (max-height: 110px) {
+  .ob-water > span:nth-child(n + 5) {
+    display: none;
+  }
+}
+
+@container (max-height: 52px) {
+  .ob-water > span:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+@container (max-height: 22px) {
+  .ob-water > span {
+    display: none;
+  }
+}
+
+/* Words */
+.ob-intro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(8px, 1.3vh, 16px);
+}
+
 .ob-title {
   margin: 0;
   font-family: var(--ob-display);
-  font-size: 30px;
+  font-size: var(--ob-title-size);
   font-weight: 700;
   letter-spacing: -0.025em;
-  line-height: 1.12;
+  line-height: 1.08;
   text-wrap: balance;
   outline: none;
 }
 
-.ob-title-hero {
-  font-size: 52px;
-  line-height: 1.04;
+.ob-title-glow {
+  display: block;
+  color: var(--fs-brand-tittle);
 }
 
 .ob-lede {
-  margin: -10px 0 0;
-  font-size: 15px;
-  line-height: 1.55;
+  max-width: 36em;
+  margin: 0;
+  font-size: var(--ob-text-size);
+  line-height: 1.5;
   color: var(--fs-text-secondary);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 
-.ob-title-hero + .ob-lede {
-  margin-top: 0;
-  font-size: 17px;
+.ob-shell[data-step="welcome"] .ob-lede {
+  max-width: 32em;
+  color: var(--fs-text);
 }
 
 .ob-promise {
-  display: flex;
-  gap: 10px;
   margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--ob-label-size);
+  line-height: 1.45;
+  color: var(--fs-text-secondary);
+  text-wrap: balance;
 }
 
 .ob-promise .fs-icon {
-  margin-top: 2px;
-  color: var(--fs-accent);
+  margin: -3px 7px 0 0;
 }
 
 .ob-subhead {
   margin: 0 0 10px;
-  font-size: 14px;
+  font-size: var(--ob-label-size);
   font-weight: 650;
 }
 
+/* Buttons */
+.ob-btn,
+.ob-step-btn,
+.ob-mode,
+.ob-live,
+.ob-color,
+.ob-launch-btn {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* The bars and pills to pick from. */
+.ob-mode,
+.ob-color,
+.ob-launch-btn {
+  border-radius: 999px;
+  background: var(--ob-bar);
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    box-shadow 260ms ease;
+}
+
+.ob-mode:hover,
+.ob-color:hover,
+.ob-launch-btn:hover {
+  background: var(--ob-bar-hover);
+}
+
+.ob-mode[aria-pressed="true"],
+.ob-color[aria-pressed="true"] {
+  background: var(--fs-accent);
+  color: var(--fs-accent-text);
+}
+
 /* Sites */
-.ob-site-list {
-  list-style: none;
+.ob-sites {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(300px, 31%)), 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: clamp(1120px, 62vw, 1560px);
   margin: 0;
   padding: 0;
+  list-style: none;
+  text-align: left;
 }
 
-.ob-site-row,
-.ob-exp-bar {
+.ob-site {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 11px 0;
+  gap: 13px;
+  padding: 11px 18px 11px 12px;
+  border: 1.5px solid var(--fs-divider);
+  border-radius: 34px;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease;
 }
 
-.ob-site-row + .ob-site-row,
-.ob-exp {
-  border-top: 1px solid var(--fs-divider-subtle);
+.ob-site:hover {
+  border-color: color-mix(in srgb, var(--fs-accent) 45%, var(--fs-divider));
 }
 
-/* Closes the step's gap so this row reads as the end of the site list. */
-.ob-exp {
-  margin-top: calc(-1 * var(--ob-gap));
+.ob-site[data-on="true"] {
+  border-color: transparent;
+  background: var(--ob-bar);
+}
+
+.ob-site-more {
+  padding-left: 22px;
+  border-style: dashed;
 }
 
 .ob-site-mark {
@@ -126,13 +339,17 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 34px;
-  height: 34px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--fs-button-secondary);
-  color: var(--fs-text);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
+}
+
+.ob-site[data-on="true"] .ob-site-mark {
+  background: var(--fs-accent);
+  color: var(--fs-accent-text);
 }
 
 .ob-site-meta {
@@ -148,16 +365,23 @@
 }
 
 .ob-site-name {
-  font-size: 14.5px;
+  font-size: var(--ob-label-size);
   font-weight: 650;
   cursor: pointer;
 }
 
+/* The whole bar works the switch. */
+.ob-site-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
 .ob-site-desc {
   margin: 1px 0 0;
-  font-size: 13px;
-  line-height: 1.42;
-  color: var(--fs-text-secondary);
+  font-size: var(--ob-small-size);
+  line-height: 1.4;
+  color: var(--ob-bar-note);
 }
 
 .ob-access-note {
@@ -166,196 +390,217 @@
   flex-wrap: wrap;
   gap: 8px;
   margin: 5px 0 0;
-  font-size: 12.5px;
+  font-size: var(--ob-small-size);
   line-height: 1.4;
 }
 
-/* Mode */
-.ob-mode-list {
+.ob-access-note .ob-btn {
+  position: relative;
+}
+
+/* Mode: the bars under the moon in the brand mark, the shorter the quieter. */
+.ob-modes {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.ob-mode-card,
-.ob-theme-card,
-.ob-launch-btn {
-  appearance: none;
-  border: 1.5px solid var(--fs-divider);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 140ms ease,
-    background 140ms ease;
-}
-
-.ob-mode-card:hover,
-.ob-theme-card:hover,
-.ob-launch-btn:hover {
-  border-color: color-mix(in srgb, var(--fs-accent) 50%, var(--fs-divider));
-}
-
-.ob-mode-card[aria-pressed="true"],
-.ob-theme-card[aria-pressed="true"] {
-  border-color: var(--fs-accent);
-  background: var(--fs-accent-surface);
-}
-
-.ob-mode-card {
-  display: flex;
   align-items: center;
-  gap: 18px;
-  padding: 13px 18px;
-  border-radius: 18px;
+  gap: clamp(8px, 1.5vh, 16px);
+  width: 100%;
+  max-width: clamp(320px, 92vmin, 860px);
 }
 
-.ob-mode-copy {
+.ob-mode {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  /* Never so short that its words wrap. */
+  width: max-content;
+  min-width: 100%;
+  max-width: 100%;
+  min-height: clamp(56px, 9.4vh, 96px);
+  padding: 7px 24px 8px;
+}
+
+.ob-mode[data-mode="calm"] {
+  min-width: 80%;
+}
+
+.ob-mode[data-mode="focus"] {
+  min-width: 60%;
+}
+
+.ob-mode[data-mode="custom"] {
+  --ob-bar: transparent;
+  min-width: 0;
+  min-height: 0;
+  margin-top: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--fs-divider);
+}
+
+.ob-mode[aria-pressed="true"] {
+  box-shadow: 0 0 44px color-mix(in srgb, var(--fs-accent) 42%, transparent);
 }
 
 .ob-mode-label {
   font-family: var(--ob-display);
-  font-size: 19px;
+  font-size: clamp(18px, 3vh, 30px);
   font-weight: 700;
   letter-spacing: -0.015em;
+  line-height: 1.15;
 }
 
-.ob-mode-desc {
-  font-size: 13.5px;
+.ob-mode[data-mode="custom"] .ob-mode-label {
+  font-size: 16px;
+}
+
+.ob-mode-adds {
+  font-size: var(--ob-small-size);
+  line-height: 1.35;
+}
+
+.ob-mode-summary {
+  max-width: 34em;
+  /* Two lines, so the bars above stay put as the text changes. */
+  min-height: 2.9em;
+  margin: 0;
+  font-size: clamp(14px, 2vh, 17px);
   line-height: 1.45;
-  color: var(--fs-text-secondary);
+  text-wrap: balance;
 }
 
-/* The brand mark's feed bars: each quieter mode dims one more line. */
-.ob-mode-glyph {
+/* Theme: scenery above, and everything to pick from docked on the shore below it. */
+.ob-shell[data-step="theme"] .ob-water {
+  flex: 0 0 clamp(24px, 9vh, 110px);
+}
+
+.ob-shell[data-step="theme"] .ob-body {
+  gap: 0;
+}
+
+.ob-shell[data-step="theme"] .ob-moon {
+  margin-block: 14px clamp(14px, 4vh, 48px);
+}
+
+.ob-shell[data-step="theme"] .ob-content {
+  order: 1;
+  padding: clamp(10px, 2vh, 22px) var(--ob-gutter) 6px;
+  background: var(--fs-dialog-bg);
+}
+
+.ob-themes {
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
-  gap: 4px;
-  width: 34px;
-  color: var(--fs-accent);
-}
-
-.ob-mode-glyph > span {
-  height: 5px;
-  border-radius: 999px;
-  background: var(--fs-accent);
-}
-
-.ob-mode-glyph > span[data-dim="true"] {
-  opacity: 0.2;
-}
-
-/* Theme */
-.ob-theme-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.ob-theme-bar {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.ob-link {
-  appearance: none;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fs-text-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ob-link:hover {
-  color: var(--fs-text);
-  text-decoration: underline;
-}
-
-.ob-theme-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.ob-theme-card {
-  display: flex;
-  flex-direction: column;
-  padding: 6px 6px 8px;
-  border-radius: 14px;
-}
-
-.ob-theme-preview {
-  display: flex;
-  align-items: flex-end;
-  height: 52px;
-  margin-bottom: 7px;
-  padding: 8px 10px 0;
-  border: 1px solid rgb(128 128 128 / 28%);
-  border-radius: 8px;
-  background: var(--fs-accent-surface);
-  overflow: hidden;
-}
-
-.ob-theme-preview[data-plain="mixed"] {
-  background: linear-gradient(90deg, #131926 33%, #fdfaf4 33% 66%, #1a1230 66%);
-}
-
-.ob-theme-preview[data-plain="native"] {
-  background: linear-gradient(115deg, #ffffff 50%, #18191c 50%);
-}
-
-.ob-theme-post {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  gap: 14px;
   width: 100%;
-  height: 100%;
-  padding: 9px 9px 0;
-  border-radius: 6px 6px 0 0;
 }
 
-.ob-theme-post > span {
-  height: 4px;
-  border-radius: 999px;
+/* Centered while every theme fits, scrolling from the first one when they don't. */
+.ob-theme-row {
+  gap: 10px;
+  align-items: flex-start;
 }
 
-.ob-theme-post > span:nth-child(2) {
-  width: 78%;
+.ob-theme-row > :first-child {
+  margin-left: auto;
 }
 
-.ob-theme-post > span:nth-child(3) {
-  width: 40%;
-  height: 8px;
-  margin-top: 2px;
+.ob-theme-row > :last-child {
+  margin-right: auto;
+}
+
+.ob-themes .fs-strip-arrow {
+  width: 34px;
+  height: 34px;
+  background: var(--fs-text);
+  color: var(--fs-dialog-bg);
+  opacity: 1;
+}
+
+.ob-live,
+.ob-color {
+  flex-shrink: 0;
+  font-size: var(--ob-small-size);
+}
+
+/* Tighter than the shared button ring, so the scroll box does not clip it. */
+:is(.ob-live, .ob-color):focus-visible {
+  outline-offset: 1px;
+}
+
+.ob-live {
+  display: flex;
+  flex-direction: column;
+  width: clamp(112px, 17vh, 176px);
+  border-radius: 16px;
+  text-align: left;
+}
+
+.ob-live-art {
+  height: clamp(58px, 9.5vh, 100px);
+  margin-bottom: 6px;
+  border: 1px solid rgb(128 128 128 / 32%);
+  border-radius: 16px;
+}
+
+.ob-live:hover .ob-live-art {
+  border-color: var(--fs-accent);
+}
+
+.ob-live[aria-pressed="true"] .ob-live-art {
+  border-color: transparent;
+  box-shadow: 0 0 0 3px var(--fs-accent);
+}
+
+.ob-live > :is(.ob-theme-name, .ob-theme-tag) {
+  padding-inline: 4px;
 }
 
 .ob-theme-name {
-  padding: 0 3px;
-  font-size: 13px;
   font-weight: 650;
-  line-height: 1.25;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .ob-theme-tag {
-  padding: 2px 3px 0;
   font-size: 12px;
-  color: var(--fs-text-secondary);
+  color: var(--ob-bar-note);
+  white-space: nowrap;
+}
+
+.ob-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 15px 0 7px;
+}
+
+/* The user's own theme can have a name of any length. */
+.ob-color .ob-theme-name {
+  max-width: 16em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ob-color[aria-pressed="true"] .ob-theme-tag {
+  color: inherit;
+}
+
+.ob-theme-dot {
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgb(128 128 128 / 45%);
+  border-radius: 50%;
 }
 
 .ob-save-error {
+  grid-column: 1 / -1;
+  justify-self: center;
   margin: 0;
-  padding: 11px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--fs-warning) 14%, var(--fs-card-bg));
-  font-size: 13.5px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fs-warning) 16%, var(--fs-card-bg));
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -363,6 +608,7 @@
 .ob-launch-list {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
 }
 
@@ -370,16 +616,15 @@
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 5px 14px 5px 5px;
-  border-radius: 999px;
-  font-size: 13.5px;
+  padding: 5px 16px 5px 5px;
+  font-size: var(--ob-label-size);
   font-weight: 600;
 }
 
 .ob-launch-btn .ob-site-mark {
-  width: 28px;
-  height: 28px;
-  font-size: 11px;
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
 }
 
 .ob-launch-ext {
@@ -389,43 +634,91 @@
 .ob-note {
   display: flex;
   gap: 14px;
-  padding-top: 20px;
-  border-top: 1px solid var(--fs-divider);
+  max-width: 42em;
+  text-align: left;
 }
 
 .ob-note-title {
-  margin: 0 0 3px;
-  font-size: 14px;
+  margin: 0 0 2px;
+  font-size: var(--ob-label-size);
   font-weight: 650;
 }
 
 .ob-note-text {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--ob-small-size);
   line-height: 1.5;
   color: var(--fs-text-secondary);
 }
 
-/* Footer */
+/* The main button stays in one place, at the end of the moonlight. */
 .ob-footer {
-  grid-area: footer;
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 12px;
-  padding: 14px var(--ob-gutter) 24px;
+  gap: 10px;
+  padding: 12px var(--ob-gutter) clamp(14px, 3vh, 28px);
+  background: var(--fs-dialog-bg);
 }
 
-.ob-footer > .ob-btn {
+.ob-btn {
+  border-radius: 999px;
+  font-weight: 650;
+}
+
+.ob-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.ob-btn-text {
   justify-self: start;
+  min-height: 40px;
+  color: var(--fs-text-secondary);
+  font-size: var(--ob-label-size);
 }
 
-.ob-footer-actions {
-  display: flex;
+.ob-btn-text:last-child {
   justify-self: end;
-  gap: 8px;
+  text-align: right;
 }
 
+.ob-btn-text:hover:not(:disabled) {
+  color: var(--fs-text);
+  text-decoration: underline;
+}
+
+.ob-btn-primary,
+.ob-btn-sm {
+  background: var(--fs-accent);
+  color: var(--fs-accent-text);
+  white-space: nowrap;
+}
+
+.ob-btn-primary {
+  min-width: min(38vw, 200px);
+  height: clamp(46px, 7vh, 62px);
+  padding: 0 28px;
+  font-family: var(--ob-display);
+  font-size: clamp(16px, 2.4vh, 20px);
+  font-weight: 700;
+  transition:
+    filter 130ms ease,
+    box-shadow 200ms ease;
+}
+
+.ob-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow: 0 0 34px color-mix(in srgb, var(--fs-accent) 40%, transparent);
+}
+
+.ob-btn-sm {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* Steps: named where there is room, bars where there isn't. */
 .ob-steps {
   display: flex;
   align-items: center;
@@ -435,354 +728,164 @@
 }
 
 .ob-step-btn {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 3px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
+  position: relative;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  color: var(--fs-text-secondary);
+  font-size: var(--ob-small-size);
+  font-weight: 600;
 }
 
 .ob-step-btn:disabled {
   cursor: default;
 }
 
-.ob-step-btn::before {
-  content: "";
-  width: 10px;
-  height: 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--fs-text-secondary) 38%, transparent);
-  transition:
-    width 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    background 200ms ease;
-}
-
-.ob-step-btn[data-done="true"]::before {
-  background: color-mix(in srgb, var(--fs-accent) 62%, transparent);
-}
-
-.ob-step-btn[aria-current="step"]::before {
-  width: 28px;
-  background: var(--fs-accent);
-}
-
-.ob-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
-  padding: 0 var(--ob-btn-pad);
-  border: 1.5px solid var(--fs-divider);
-  border-radius: 999px;
-  background: transparent;
+.ob-step-btn:hover:not(:disabled),
+.ob-step-btn[aria-current="step"] {
   color: var(--fs-text);
-  font-size: 14px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background 130ms ease,
-    border-color 130ms ease;
 }
 
-.ob-btn:hover:not(:disabled) {
-  background: var(--fs-hover);
+@media (width > 760px) {
+  .ob-step-btn[aria-current="step"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 11px 2px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--fs-accent);
+  }
 }
 
-.ob-btn:disabled {
-  opacity: 0.52;
-  cursor: not-allowed;
+@media (max-width: 760px) {
+  .ob-step-btn {
+    padding: 0 3px;
+  }
+
+  .ob-step-btn > span {
+    display: none;
+  }
+
+  .ob-step-btn::after {
+    content: "";
+    display: block;
+    width: 9px;
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--fs-text-secondary) 45%, transparent);
+  }
+
+  .ob-step-btn:not(:disabled)::after {
+    background: color-mix(in srgb, var(--fs-accent) 65%, transparent);
+  }
+
+  .ob-step-btn[aria-current="step"]::after {
+    width: 24px;
+    background: var(--fs-accent);
+  }
 }
 
-.ob-btn-ghost {
-  margin-left: calc(-1 * var(--ob-btn-pad));
-  border-color: transparent;
-  color: var(--fs-text-secondary);
+/* A short window gives its height to the choices before the scenery. */
+@media (max-height: 580px) {
+  .ob-shell[data-step="theme"] {
+    --ob-moon-size: 48px;
+  }
+
+  .ob-shell[data-step="theme"] .ob-moon {
+    margin-block: 6px 12px;
+  }
+
+  .ob-shell:is([data-step="sites"], [data-step="ready"]) .ob-moon {
+    display: none;
+  }
 }
 
-.ob-btn-primary,
-.ob-btn-primary:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--fs-accent);
-  color: var(--fs-accent-text);
+@media (max-height: 440px) {
+  .ob-shell:not([data-step="welcome"]) .ob-moon,
+  .ob-shell[data-step="theme"] .ob-water {
+    display: none;
+  }
+
+  .ob-mode {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+    min-height: 0;
+  }
 }
 
-.ob-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.07);
-}
-
-.ob-btn-sm {
-  height: 28px;
-  padding: 0 12px;
-  font-size: 12px;
-}
-
-/* Sample feed: the moon over a feed, as in the brand mark. */
-.sf-pane {
-  grid-area: pane;
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-height: 0;
-  padding: 34px 28px 24px;
-  background:
-    radial-gradient(
-      circle 230px at 50% 66px,
-      color-mix(in srgb, var(--fs-brand-tittle) 42%, transparent),
-      color-mix(in srgb, var(--fs-accent) 13%, transparent) 46%,
-      transparent
-    ),
-    linear-gradient(
-      180deg,
-      var(--fs-surface),
-      color-mix(in srgb, var(--fs-accent) 24%, var(--fs-surface))
-    );
-  overflow: hidden;
-}
-
-.sf-moon {
-  flex-shrink: 0;
-  width: 64px;
-  height: 64px;
-  margin-bottom: 26px;
-  border-radius: 50%;
-  background: linear-gradient(145deg, var(--fs-brand-moon-start), var(--fs-brand-tittle));
-}
-
-.sf-window {
-  flex: 1 1 0;
-  width: 100%;
-  max-width: 340px;
-  min-height: 0;
-  overflow: hidden;
-  mask-image: linear-gradient(#000 82%, transparent);
-}
-
-.sf-item {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition:
-    grid-template-rows 620ms cubic-bezier(0.3, 0, 0.1, 1) 90ms,
-    opacity 240ms ease;
-}
-
-.sf-item[data-hidden="true"] {
-  grid-template-rows: 0fr;
-  opacity: 0;
-}
-
-.sf-item-clip {
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* The gap sits inside the clip so it collapses along with the post. */
-.sf-item-clip > * {
-  margin-bottom: 9px;
-}
-
-.sf-post {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--fs-dialog-bg);
-  font-size: 13px;
-  line-height: 1.4;
-}
-
-.sf-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--fs-accent-surface);
-  color: var(--fs-accent);
-  font-weight: 700;
-}
-
-.sf-copy {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.sf-name {
-  font-weight: 700;
-}
-
-.sf-label {
-  font-size: 11.5px;
-  opacity: 0.86;
-}
-
-/* A Live Theme's scene, which brings its own moon or sky, so the brand's steps aside. */
-.sf-scene {
-  position: absolute;
+/* A Live Theme's scene brings its own sky, so the moon and the water step aside and the words
+ * get a surface to stand on. */
+.ob-scene {
+  position: fixed;
   z-index: -1;
   inset: 0;
-  animation: sf-scene-in 700ms ease;
+  overflow: hidden;
+  animation: ob-scene-in 700ms ease;
 }
 
-@keyframes sf-scene-in {
+@keyframes ob-scene-in {
   from {
     opacity: 0;
   }
 }
 
-.sf-pane[data-scene] {
+.ob-shell[data-scene] {
+  /* A tint of the accent can turn muddy on a scene's own colors. */
+  --ob-bar: color-mix(in srgb, var(--fs-text) 9%, var(--fs-dialog-bg));
+  --ob-bar-hover: color-mix(in srgb, var(--fs-text) 17%, var(--fs-dialog-bg));
   background: var(--fs-surface);
 }
 
-.sf-pane[data-scene] .sf-moon {
-  visibility: hidden;
+.ob-shell[data-scene] :is(.ob-moon, .ob-water > span) {
+  display: none;
 }
 
-.sf-pane[data-scene] .sf-caption {
-  padding: 4px 12px;
+.ob-shell[data-scene] .ob-water {
+  background: none;
+}
+
+.ob-shell[data-scene]:not([data-step="theme"]) .ob-content {
+  --width: calc(100% - 2 * var(--ob-gutter));
+  width: auto;
+  max-width: min(1120px, var(--width));
+  padding: clamp(18px, 3.4vh, 40px) clamp(16px, 3.4vw, 48px);
+  border-radius: 34px;
+  background: var(--fs-dialog-bg);
+}
+
+.ob-shell[data-scene]:is([data-step="sites"], [data-step="mode"]) .ob-content {
+  width: var(--width);
+}
+
+.ob-shell[data-scene] :is(.ob-lockup, .ob-steps) {
+  padding-inline: 12px;
   border-radius: 999px;
   background: var(--fs-dialog-bg);
 }
 
-/* Noise keeps its own colors in every theme. It is meant to clash. */
-.sf-loud {
-  background: linear-gradient(100deg, #c81e5b, #b83a08);
-  color: #ffffff;
-}
-
-.sf-shout {
-  font-size: 14.5px;
-  font-weight: 800;
-  line-height: 1.25;
-}
-
-.sf-cta {
-  flex-shrink: 0;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: #ffe14d;
-  color: #3b0a1c;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.sf-stories {
-  display: flex;
-  justify-content: space-between;
-}
-
-.sf-stories > span {
-  width: 42px;
-  height: 42px;
-  border: 2.5px solid #e0457b;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--fs-text-secondary) 40%, var(--fs-dialog-bg));
-  background-clip: content-box;
-  padding: 2px;
-}
-
-.sf-reels {
-  padding: 10px 14px 12px;
-  border-radius: 14px;
-  background: var(--fs-dialog-bg);
-}
-
-.sf-reels-row {
+/* While picking, the whole scene fits above the picker, its ground as well as its sky. */
+.ob-shell[data-scene][data-step="theme"] .ob-body {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 6px;
+  grid-template: minmax(clamp(84px, 32vh - 40px, 420px), 1fr) auto / minmax(0, 1fr);
+  align-items: stretch;
 }
 
-.sf-reels-row > span {
-  height: 74px;
-  border-radius: 8px;
-  background: linear-gradient(160deg, #7c3aed, #db2777);
+.ob-shell[data-scene][data-step="theme"] :is(.ob-scene, .ob-header) {
+  grid-area: 1 / 1;
 }
 
-.sf-reels-row > span:nth-child(even) {
-  background: linear-gradient(160deg, #0ea5b7, #4338ca);
+.ob-shell[data-scene][data-step="theme"] .ob-scene {
+  position: relative;
+  /* Shows behind the picker's rounded corners. */
+  margin-bottom: -30px;
 }
 
-.sf-caption {
-  margin: 14px 0 0;
-  font-size: 12.5px;
-  text-align: center;
+.ob-shell[data-scene][data-step="theme"] .ob-content {
+  grid-area: 2 / 1;
+  border-radius: 30px 30px 0 0;
 }
 
-/* Narrow windows and phones: the sample feed becomes a strip above the choices. */
-@media (max-width: 760px) {
-  .ob-shell {
-    --ob-gutter: 20px;
-    --ob-btn-pad: 14px;
-    grid-template: "header" auto "pane" auto "body" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
-  }
-
-  .ob-header {
-    padding-top: 16px;
-    padding-bottom: 14px;
-  }
-
-  .ob-body {
-    padding-top: 22px;
-  }
-
-  .ob-shell:is([data-step="sites"], [data-step="ready"]) .sf-pane {
-    display: none;
-  }
-
-  .sf-pane {
-    height: 210px;
-    padding: 16px 20px 10px;
-  }
-
-  .sf-moon {
-    display: none;
-  }
-
-  .sf-caption {
-    margin-top: 8px;
-  }
-
-  .ob-title-hero {
-    font-size: 38px;
-  }
-
-  .ob-theme-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ob-footer {
-    grid-template-columns: auto 1fr auto;
-    gap: 6px;
-    padding-bottom: 16px;
-  }
-
-  .ob-steps {
-    justify-content: center;
-  }
-
-  /* The last step has two buttons on the right, which need the room. */
-  .ob-shell[data-step="ready"] .ob-steps {
-    display: none;
-  }
-}
-
-/* A phone on its side has no height to spare for the strip. */
-@media (max-width: 760px) and (max-height: 560px) {
-  .sf-pane {
-    display: none;
-  }
+.ob-shell[data-scene][data-step="theme"] .ob-water {
+  display: none;
 }
