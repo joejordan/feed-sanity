@@ -133,7 +133,13 @@ test('toolbar popup applies a Live Theme from the rail and scrolls the rail with
   const rail = popup.getByRole('group', { name: 'Live Themes' });
   await expect(rail.getByRole('button')).toHaveCount(7);
 
-  // On first run the whole menu fits Chrome's 600px popup without scrolling.
+  // On first run the whole menu fits Chrome's 600px popup without scrolling, even when a
+  // wide system font or another mode's text wraps the mode hint onto its second line.
+  const hint = popup.locator('.qp-mode-hint');
+  await hint.evaluate((el) => {
+    el.style.letterSpacing = '1.5px';
+  });
+  expect((await hint.boundingBox())?.height).toBeGreaterThan(25);
   const body = popup.locator('.qp-body');
   expect(await body.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0);
 
