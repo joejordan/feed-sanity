@@ -2,6 +2,7 @@ import path from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import type { BrowserContext, Page, Route, Worker } from '@playwright/test';
 import type { browser } from 'wxt/browser';
+import { SUPPORT_URL } from '../project';
 import { ONBOARDING_STATE_KEY } from '../src/core/onboarding';
 import { siteStoragePrefix } from '../src/core/site-storage';
 import { THEME_GLOBAL_REV_KEY, THEME_LIBRARY_KEY } from '../src/core/theming/library';
@@ -60,6 +61,8 @@ test.describe('onboarding & website detector', () => {
     const context = await chromium.launchPersistentContext('', {
       channel: 'chromium',
       headless: true,
+      // Scroll bars that take up room, as on Windows, to check that they move nothing.
+      ignoreDefaultArgs: ['--hide-scrollbars'],
       args: [
         `--disable-extensions-except=${EXTENSION}`,
         `--load-extension=${EXTENSION}`,
@@ -79,6 +82,11 @@ test.describe('onboarding & website detector', () => {
       await expect(
         onboarding.getByRole('heading', { name: /Your feed, minus the noise/i }),
       ).toBeVisible();
+      // The window opens wide enough to name the steps when the screen has the space.
+      const availWidth = await onboarding.evaluate(() => window.screen.availWidth);
+      if (availWidth >= 800) {
+        await expect(onboarding.locator('.ob-step-btn > span').first()).toBeVisible();
+      }
 
       // Walk through the wizard: Welcome -> Sites -> Mode -> Theme -> Done.
       await onboarding.getByRole('button', { name: 'Start setup' }).click();
@@ -106,6 +114,17 @@ test.describe('onboarding & website detector', () => {
         (stored[THEME_LIBRARY_KEY] as { globalTheme?: { document?: { id?: string } } })?.globalTheme
           ?.document?.id,
       ).toBe('midnight-slate');
+
+      // A donation amount opens the support page on that amount and leaves the guide open.
+      await onboarding.getByRole('button', { name: 'Donate $10' }).click();
+      const supportPage = await waitForPageMatching(
+        context,
+        (page) => page.url() === `${SUPPORT_URL}?amount=10`,
+        // A new tab can take over 8 seconds to load on a busy computer.
+        20_000,
+      );
+      await supportPage.close();
+      expect(onboarding.isClosed()).toBe(false);
 
       // Close onboarding via Done button.
       await onboarding.getByRole('button', { name: 'Done', exact: true }).click();
@@ -231,7 +250,10 @@ test.describe('onboarding & website detector', () => {
         0,
       );
 
-      // 7. At any window size, every step keeps its main button in view and fits sideways.
+      // 7. At any window size, every step keeps its main button in view, fits sideways and stays
+      // centered, scroll bar or not. Without the slide between steps, which moves things.
+      await reopenedOnboarding.emulateMedia({ reducedMotion: 'reduce' });
+      let scrollBars = 0;
       for (const [width, height] of [
         [340, 520],
         [844, 390],
@@ -244,17 +266,24 @@ test.describe('onboarding & website detector', () => {
           const at = `${step} at ${width}x${height}`;
           await expect(reopenedOnboarding.locator('.ob-shell')).toHaveAttribute('data-step', step);
           await expect(primary, at).toBeInViewport({ ratio: 1 });
-          expect(
-            await reopenedOnboarding
-              .locator('.ob-body')
-              .evaluate((body) => body.scrollWidth - body.clientWidth),
-            at,
-          ).toBe(0);
+          const layout = await reopenedOnboarding.locator('.ob-page').evaluate((page) => {
+            const body = page.parentElement as HTMLElement;
+            const title = (page.querySelector('.ob-title') as HTMLElement).getBoundingClientRect();
+            return {
+              overflow: page.scrollWidth - page.clientWidth,
+              titleCenter: (title.left + title.right) / 2,
+              scrollBar: body.offsetWidth - body.clientWidth,
+            };
+          });
+          expect(layout.overflow, at).toBe(0);
+          expect(layout.titleCenter, at).toBeCloseTo(width / 2, 0);
+          scrollBars += layout.scrollBar > 0 ? 1 : 0;
           if (step !== 'theme') {
             await primary.click();
           }
         }
       }
+      expect(scrollBars, 'steps with a scroll bar').toBeGreaterThan(0);
     } finally {
       await context.close();
     }

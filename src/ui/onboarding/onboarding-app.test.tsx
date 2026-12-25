@@ -4,6 +4,7 @@ import type { CurrentMode } from '../../core/onboarding';
 import type { SiteAccessClient } from '../../core/site-access';
 import type { CurrentTheme } from '../../core/theming/current-theme';
 import type { OnboardingAppProps } from './onboarding-app';
+import { SUPPORT_URL } from '../../../project';
 import { createSiteSettings } from '../../core/site-settings';
 import { inMemoryStore } from '../../core/testing';
 import { LIVE_THEMES } from '../../core/theme-effects/live-themes';
@@ -88,6 +89,12 @@ describe('OnboardingApp', () => {
     // Launch an enabled site and click Open Settings / Done
     fireEvent.click(screen.getByRole('button', { name: 'Facebook' }));
     expect(onOpenUrl).toHaveBeenCalledWith('https://www.facebook.com/');
+
+    // Donations are paid on the support page, which starts on the picked amount
+    fireEvent.click(screen.getByRole('button', { name: 'Donate $10' }));
+    expect(onOpenUrl).toHaveBeenLastCalledWith(`${SUPPORT_URL}?amount=10`);
+    fireEvent.click(screen.getByRole('button', { name: 'Other amount' }));
+    expect(onOpenUrl).toHaveBeenLastCalledWith(SUPPORT_URL);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);

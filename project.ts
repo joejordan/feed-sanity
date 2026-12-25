@@ -11,7 +11,7 @@ export const OPTIONS_TITLE = `${NAME} options`;
 /** Official project website URL. */
 export const WEBSITE_URL = 'https://feed-sanity.com';
 
-/** Support / donation landing page opened by the "Keep Feed Sanity Alive" CTA. */
+/** Donation page opened by "Keep Feed Sanity Alive" and the ask at the end of the setup guide. */
 export const SUPPORT_URL = `${WEBSITE_URL}/support`;
 
 /** GitHub repository URL. */

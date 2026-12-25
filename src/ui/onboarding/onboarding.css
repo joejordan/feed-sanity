@@ -35,7 +35,7 @@
   overflow: hidden;
 }
 
-.ob-shell:is([data-step="welcome"], [data-step="theme"], [data-step="ready"]) {
+.ob-shell:is([data-step="welcome"], [data-step="theme"]) {
   --ob-moon-size: clamp(56px, min(17vh, 26vw), 200px);
 }
 
@@ -49,14 +49,23 @@
 }
 
 .ob-body {
+  overflow: hidden auto;
+}
+
+/* As wide as the window whether or not there is a scroll bar, which takes its room from the side
+ * margin, so a longer step moves nothing sideways. A `scrollbar-gutter` would hold things as
+ * still, but leave a bare strip beside the water on every step that doesn't scroll. */
+.ob-page {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--ob-gap);
-  overflow: hidden auto;
+  width: 100vw;
+  min-height: 100%;
+  overflow-x: clip;
 }
 
-.ob-body > * {
+.ob-page > * {
   flex-shrink: 0;
 }
 
@@ -262,7 +271,8 @@
 .ob-mode,
 .ob-live,
 .ob-color,
-.ob-launch-btn {
+.ob-launch-btn,
+.ob-amount {
   appearance: none;
   padding: 0;
   border: 0;
@@ -273,7 +283,8 @@
 /* The bars and pills to pick from. */
 .ob-mode,
 .ob-color,
-.ob-launch-btn {
+.ob-launch-btn,
+.ob-amount {
   border-radius: 999px;
   background: var(--ob-bar);
   transition:
@@ -284,7 +295,8 @@
 
 .ob-mode:hover,
 .ob-color:hover,
-.ob-launch-btn:hover {
+.ob-launch-btn:hover,
+.ob-amount:hover {
   background: var(--ob-bar-hover);
 }
 
@@ -473,7 +485,7 @@
   flex: 0 0 clamp(24px, 9vh, 110px);
 }
 
-.ob-shell[data-step="theme"] .ob-body {
+.ob-shell[data-step="theme"] .ob-page {
   gap: 0;
 }
 
@@ -651,6 +663,52 @@
   color: var(--fs-text-secondary);
 }
 
+/* The donation ask, in moonlight. The amounts drop under the words when they don't fit beside. */
+.ob-ask {
+  --ob-bar: color-mix(in srgb, var(--fs-brand-moon-start), var(--fs-brand-tittle));
+  --ob-bar-hover: var(--fs-brand-moon-start);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px;
+  width: 100%;
+  max-width: 66em;
+  padding: 14px 22px 16px;
+  font-size: var(--ob-small-size);
+  border: 1.5px solid color-mix(in srgb, var(--fs-brand-moon-start) 55%, var(--fs-divider));
+  border-radius: 28px;
+  background: color-mix(in srgb, var(--fs-brand-moon-start) 9%, var(--fs-dialog-bg));
+  text-align: left;
+}
+
+.ob-ask .ob-note-text {
+  color: var(--ob-bar-note);
+}
+
+.ob-ask-words {
+  flex: 2 1 26em;
+}
+
+.ob-ask-give {
+  flex: 1 1 26em;
+}
+
+.ob-ask-amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ob-amount {
+  height: 38px;
+  padding: 0 16px;
+  /* The moon is light in every theme. */
+  color: #14110a;
+  font-size: var(--ob-label-size);
+  font-weight: 700;
+}
+
 /* The main button stays in one place, at the end of the moonlight. */
 .ob-footer {
   display: grid;
@@ -720,6 +778,7 @@
 
 /* Steps: named where there is room, bars where there isn't. */
 .ob-steps {
+  --ob-step-pad: 11px;
   display: flex;
   align-items: center;
   margin: 0;
@@ -727,14 +786,20 @@
   list-style: none;
 }
 
-.ob-step-btn {
+/* No taller than its button, whose middle the marker sits on in narrow windows. */
+.ob-steps > li {
+  display: flex;
   position: relative;
+}
+
+.ob-step-btn {
   height: 32px;
-  padding: 0 11px;
+  padding: 0 var(--ob-step-pad);
   border-radius: 999px;
   color: var(--fs-text-secondary);
   font-size: var(--ob-small-size);
   font-weight: 600;
+  transition: color 180ms ease;
 }
 
 .ob-step-btn:disabled {
@@ -746,20 +811,22 @@
   color: var(--fs-text);
 }
 
-@media (width > 760px) {
-  .ob-step-btn[aria-current="step"]::after {
-    content: "";
-    position: absolute;
-    inset: auto 11px 2px;
-    height: 3px;
-    border-radius: 999px;
-    background: var(--fs-accent);
-  }
+/* Under the current step's name, or over its dot. It slides there from the step before. */
+.ob-step-marker {
+  position: absolute;
+  z-index: 1;
+  inset: auto var(--ob-step-pad) 2px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--fs-accent);
+  /* The slide moves its left edge and stretches the rest away from it. */
+  transform-origin: 0 50%;
+  pointer-events: none;
 }
 
 @media (max-width: 760px) {
-  .ob-step-btn {
-    padding: 0 3px;
+  .ob-steps {
+    --ob-step-pad: 6px;
   }
 
   .ob-step-btn > span {
@@ -779,9 +846,10 @@
     background: color-mix(in srgb, var(--fs-accent) 65%, transparent);
   }
 
-  .ob-step-btn[aria-current="step"]::after {
-    width: 24px;
-    background: var(--fs-accent);
+  .ob-step-marker {
+    inset: 0 -0.5px;
+    height: 6px;
+    margin-block: auto;
   }
 }
 
@@ -865,7 +933,7 @@
 }
 
 /* While picking, the whole scene fits above the picker, its ground as well as its sky. */
-.ob-shell[data-scene][data-step="theme"] .ob-body {
+.ob-shell[data-scene][data-step="theme"] .ob-page {
   display: grid;
   grid-template: minmax(clamp(84px, 32vh - 40px, 420px), 1fr) auto / minmax(0, 1fr);
   align-items: stretch;
