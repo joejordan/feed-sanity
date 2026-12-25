@@ -3,8 +3,8 @@
   A stand-in for Facebook's stories viewer, served at
   https://www.facebook.com/stories/. The markup follows what docs/facebook-notes.md
   records under "The stories list": a top bar with
-  two labelled navigation elements, and down the left an unlabelled
-  navigation element holding the "All stories" list, whose entries are
+  two labelled navigation elements inside [role="banner"], and down the left a
+  labelled navigation element holding the "All stories" list, whose entries are
   div[role=button][id]. A wrapper inside it stands in for Facebook's
   StoriesSuspenseNavigationPanePauseContainer.
 
@@ -82,7 +82,7 @@
         </div>
       </div>
       <div id="pane">
-        <div role="navigation">
+        <div role="navigation" aria-label="Stories">
           <h2 id="heading">All stories</h2>
           <div id="pause-container">
             <div role="button" tabindex="0" id="300000000000001">Juniper Hale</div>

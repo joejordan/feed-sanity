@@ -2,7 +2,7 @@ import { listenAfterPage } from '../../core/listen-after-page';
 import { onUrlChange } from '../../core/navigation';
 import { defineFeature } from '../../facebook/feature';
 import { pageContext } from '../../facebook/page';
-import { STORIES_LIST } from '../../facebook/selectors';
+import { STORIES_LIST, TOP_BAR_BANNER } from '../../facebook/selectors';
 
 /**
  * Keeps a story playing while the pointer or keyboard focus is on the list
@@ -41,6 +41,7 @@ export default defineFeature({
   enabledBy: 'stories_keep_playing',
   setup({ page, scope, log }) {
     const list = page.locate(STORIES_LIST);
+    const banner = page.locate(TOP_BAR_BANNER);
 
     /** Makes Facebook see the pointer leave the list from where the event came in. */
     const leave = (event: MouseEvent | FocusEvent): void => {
@@ -51,6 +52,10 @@ export default defineFeature({
       const nav = list.closest(target);
       const outside = nav?.parentElement;
       if (!nav || !outside) {
+        return;
+      }
+      const bannerSelector = banner.selector();
+      if (bannerSelector && nav.closest(bannerSelector)) {
         return;
       }
       // Facebook's `onFocus` runs whenever an element in the list takes

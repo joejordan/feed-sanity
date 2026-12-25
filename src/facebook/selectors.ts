@@ -198,14 +198,16 @@ export const POST_MENU_BUTTON = firstOf('post-menu-button', [
 
 /**
  * The "All stories" list down the left of the stories viewer, at
- * /stories/. Its entries are `div[role=button][id]`. Only look for it on
- * that page.
+ * /stories/. Its entries are `div[role=button][id]`. Facebook gave this
+ * landmark a translated `aria-label` ("Stories" in English), so callers
+ * exclude top-bar landmarks inside `TOP_BAR_BANNER` instead of requiring an
+ * unlabelled element. Only look for it on a stories page.
  */
 export const STORIES_LIST = anyOf('stories-list', [
   {
-    selector: 'div[role=navigation]:not([aria-label])',
-    seen: '2026-11-14',
-    note: 'The two navigation elements in the top bar have a label',
+    selector: '[role=navigation],nav',
+    seen: '2026-12-25',
+    note: 'Matches whether aria-label is absent or translated; callers exclude landmarks inside TOP_BAR_BANNER',
   },
 ]);
 

@@ -88,7 +88,7 @@ describe('stories_keep_playing', () => {
         </div>
       </div>
       <div id="pane">
-        <div role="navigation" id="list">
+        <div role="navigation" aria-label="Stories" id="list">
           <h2 id="heading">All stories</h2>
           <div id="pause-wrapper">
             <div role="button" tabindex="0" id="s1">Story one</div>
@@ -186,11 +186,29 @@ describe('stories_keep_playing', () => {
     await vi.waitFor(() => expect(paused).toBe(false));
   });
 
-  it('leaves the labelled navigation in the top bar alone', () => {
+  it('keeps the story playing when the stories list has no aria-label', () => {
+    byId('list').removeAttribute('aria-label');
+
+    move(byId('story'), byId('s1'));
+
+    expect(paused).toBe(false);
+    expect(leaves).toBe(1);
+  });
+
+  it('leaves navigation inside the top banner alone', () => {
+    const banner = document.querySelector('[role="banner"]');
+    let bannerLeaves = 0;
+    onDocument('mouseout', ({ relatedTarget }) => {
+      if (relatedTarget === banner) {
+        bannerLeaves++;
+      }
+    });
+
     move(byId('story'), byId('menu'));
     focus(null, byId('home'));
 
     expect(leaves).toBe(0);
+    expect(bannerLeaves).toBe(0);
   });
 
   it('does nothing once switched off', async () => {

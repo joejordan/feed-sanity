@@ -81,6 +81,8 @@ The built `stories_keep_playing` then ran on a video story, with the code loaded
 
 Not checked on the live site: focus moving into the list, the pointer coming onto the list from outside the window, the list drawn again under a resting pointer, what sets the internal flag, and Firefox.
 
+A re-check on 2026-12-25 found that Facebook added a translated `aria-label` (`"Stories"` in English) to the stories list's `div[role=navigation]` (breaking `:not([aria-label])`), and when opened as a push-view from Home the stories viewer mounts inside a `div[role=dialog]` over a hidden `0 x 0` Home left rail. `StoriesSuspenseNavigationPanePauseContainer` still sits inside that `div[role=navigation]` with the same `onMouseEnter`, `onMouseLeave`, `onFocus`, and `onBlur` handlers. `STORIES_LIST` now matches `[role=navigation],nav` and `stories_keep_playing` excludes navigation inside `TOP_BAR_BANNER`.
+
 ## Automatic feed refreshes
 
 A look at automatic feed refreshes on 2026-11-21, in Chrome logged in to Facebook through Chrome DevTools MCP, found four refresh/redirect paths across Facebook's Comet modules:
