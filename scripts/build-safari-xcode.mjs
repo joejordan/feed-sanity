@@ -73,9 +73,12 @@ const BRANDED_MAIN_HTML = `<!DOCTYPE html>
         <ul class="sites" aria-label="Supported sites">
             <li>Facebook</li>
             <li>X</li>
-            <li>Instagram</li>
-            <li>Reddit</li>
-            <li>Gmail</li>
+            <li>YouTube</li>
+            <li>Hacker News</li>
+            <li>Truth Social</li>
+            <li class="experimental">Instagram</li>
+            <li class="experimental">Reddit</li>
+            <li class="experimental">Gmail</li>
         </ul>
 
         <button class="platform-mac open-preferences" type="button">Quit and Open Safari Extensions Preferences…</button>
@@ -243,6 +246,12 @@ h1 {
     font-weight: 600;
 }
 
+.sites li.experimental {
+    background: var(--surface);
+    color: var(--muted);
+    border: 1px solid var(--border);
+}
+
 button.open-preferences {
     width: 100%;
     padding: 10px 16px;
@@ -323,14 +332,14 @@ function detectAppleDevelopmentTeam() {
   }
 }
 
-function setPlistValue(plistPath, key, value) {
+function setPlistValue(plistPath, key, value, type = 'string') {
   if (!fs.existsSync(plistPath)) {
     return;
   }
   try {
     run('/usr/libexec/PlistBuddy', ['-c', `Set :${key} ${value}`, plistPath], { capture: true });
   } catch {
-    run('/usr/libexec/PlistBuddy', ['-c', `Add :${key} string ${value}`, plistPath], {
+    run('/usr/libexec/PlistBuddy', ['-c', `Add :${key} ${type} ${value}`, plistPath], {
       capture: true,
     });
   }
@@ -340,25 +349,41 @@ function generateIcons(sharedAppDir, allPlatforms) {
   const macSource = fs.existsSync(MAC_ICON_SOURCE) ? MAC_ICON_SOURCE : FALLBACK_ICON_SOURCE;
   const iosSource = fs.existsSync(IOS_ICON_SOURCE) ? IOS_ICON_SOURCE : macSource;
   const appIconDir = path.join(sharedAppDir, 'Assets.xcassets', 'AppIcon.appiconset');
+  const resizedCache = new Map();
+
+  const writeIcon = (src, dest, size) => {
+    if (size === 1024 && (src === MAC_ICON_SOURCE || src === IOS_ICON_SOURCE)) {
+      fs.copyFileSync(src, dest);
+      return;
+    }
+    const cacheKey = `${src}:${size}`;
+    const cached = resizedCache.get(cacheKey);
+    if (cached) {
+      fs.copyFileSync(cached, dest);
+      return;
+    }
+    resizePng(src, dest, size);
+    resizedCache.set(cacheKey, dest);
+  };
 
   if (fs.existsSync(appIconDir)) {
     for (const [filename, size] of MAC_ICON_SIZES) {
       const target = path.join(appIconDir, filename);
       if (fs.existsSync(target)) {
-        resizePng(macSource, target, size);
+        writeIcon(macSource, target, size);
       }
     }
     if (allPlatforms) {
       const iosTarget = path.join(appIconDir, 'universal-icon-1024@1x.png');
       if (fs.existsSync(iosTarget)) {
-        resizePng(iosSource, iosTarget, 1024);
+        writeIcon(iosSource, iosTarget, 1024);
       }
     }
   }
 
   const uiIcon = path.join(sharedAppDir, 'Resources', 'Icon.png');
   if (fs.existsSync(path.dirname(uiIcon))) {
-    resizePng(macSource, uiIcon, 256);
+    writeIcon(macSource, uiIcon, 256);
   }
 
   const largeIcon = path.join(
@@ -368,7 +393,7 @@ function generateIcons(sharedAppDir, allPlatforms) {
     'icon-128.png',
   );
   if (fs.existsSync(largeIcon)) {
-    resizePng(macSource, largeIcon, 128);
+    writeIcon(macSource, largeIcon, 128);
   }
 
   const sourceLabel = macSource === MAC_ICON_SOURCE ? '1024px brand icon' : '128px fallback icon';
@@ -415,7 +440,7 @@ function syncXcodeProjectSettings(marketingVersion) {
   }
 }
 
-function customizeContainerApp(sharedAppDir, macAppDir) {
+function customizeContainerApp(sharedAppDir, macAppDir, iosAppDir) {
   const mainHtml = path.join(sharedAppDir, 'Resources', 'Base.lproj', 'Main.html');
   const styleCss = path.join(sharedAppDir, 'Resources', 'Style.css');
   if (!fs.existsSync(mainHtml)) {
@@ -426,6 +451,13 @@ function customizeContainerApp(sharedAppDir, macAppDir) {
 
   const macInfoPlist = path.join(macAppDir, 'Info.plist');
   setPlistValue(macInfoPlist, 'LSApplicationCategoryType', 'public.app-category.productivity');
+  // Export compliance: no encryption beyond what Apple's OS frameworks provide.
+  setPlistValue(macInfoPlist, 'ITSAppUsesNonExemptEncryption', 'false', 'bool');
+
+  if (iosAppDir) {
+    const iosInfoPlist = path.join(iosAppDir, 'Info.plist');
+    setPlistValue(iosInfoPlist, 'ITSAppUsesNonExemptEncryption', 'false', 'bool');
+  }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const marketingVersion =
@@ -742,8 +774,9 @@ function main() {
 
   const sharedAppDir = path.join(PROJECT_DIR, allPlatforms ? 'Shared (App)' : APP_NAME);
   const macAppDir = path.join(PROJECT_DIR, allPlatforms ? 'macOS (App)' : APP_NAME);
+  const iosAppDir = allPlatforms ? path.join(PROJECT_DIR, 'iOS (App)') : null;
   generateIcons(sharedAppDir, allPlatforms);
-  customizeContainerApp(sharedAppDir, macAppDir);
+  customizeContainerApp(sharedAppDir, macAppDir, iosAppDir);
 
   if (skipBuild || !signing) {
     console.log(`Generated Xcode project at ${XCODEPROJ}`);

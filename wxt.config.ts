@@ -31,6 +31,25 @@ export default defineConfig({
   // Every import is written out, so the linter and the type checker see
   // the same names as the bundler.
   imports: false,
+  // Keep AMO's sources zip clean, reproducible, and free of local traces,
+  // bug screenshots, marketing assets, or accidental signing keys.
+  zip: {
+    excludeSources: [
+      'test-results/**',
+      'playwright-report/**',
+      'coverage/**',
+      'web-ext-artifacts/**',
+      'docs/bugs/**',
+      'docs/assets/**',
+      'store/assets/**',
+      '**/*.crx',
+      '**/*.p12',
+      '**/*.p8',
+      '**/*.pem',
+      '**/*.xpi',
+      '**/*.zip',
+    ],
+  },
   vite: ({ browser }) => ({
     resolve: { alias: PREACT_ALIAS },
     // Lets the background drop the optional-site registration code (see

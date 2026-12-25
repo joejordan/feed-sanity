@@ -112,7 +112,7 @@ Secrets go in the `stores` environment. Variables go at repository level (Settin
 
 ## 5. Firefox Add-ons
 
-1. Submit the first version by hand at addons.mozilla.org as a listed add-on. Upload `feed-sanity-<version>-firefox.zip` and the sources zip, and fill in the listing.
+1. Submit the first version by hand at addons.mozilla.org as a listed add-on using `store/firefox.md`. Upload `feed-sanity-<version>-firefox.zip` and the sources zip, and fill in the listing.
 2. Create an API key under Tools → Manage API Keys, and store it as `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. Set `AMO_ENABLED` to `true`.
 3. Reviewer notes go out with every version from `store/firefox/amo-metadata.json`.
 
@@ -131,9 +131,12 @@ Secrets go in the `stores` environment. Variables go at repository level (Settin
 
 ## 8. Check everything before the first release
 
-Run the Release workflow by hand (Actions → Release → Run workflow) with **stores_dry_run** ticked and approve the `stores` deployment. It builds and tests everything, then signs in to each configured store and reports its status, without uploading anything.
+1. Run `pnpm package && pnpm check:stores` locally to verify every manifest, Safari `APP_STORE_BUILD` omission, clean AMO `sources.zip`, `amo-metadata.json`, and all store graphic dimensions/formats.
+2. Run the Release workflow by hand (Actions → Release → Run workflow) with **stores_dry_run** ticked and approve the `stores` deployment. It builds and tests everything, then signs in to each configured store and reports its status, without uploading anything.
 
-Opera is not listed: it has no publishing API, and Opera users can install from the Chrome Web Store.
+## 9. Opera Add-ons (manual)
+
+Opera Add-ons has no public publishing API, so Opera releases are uploaded manually via [addons.opera.com/developer](https://addons.opera.com/developer/) using `.output/feed-sanity-<version>-chrome.zip` and `store/opera.md`. Opera users can also install Feed Sanity directly from the Chrome Web Store.
 
 ## Beta releases
 

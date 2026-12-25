@@ -75,7 +75,7 @@ jobs:
         # The same check an AMO reviewer runs by hand: a clean build from the
         # published sources must give the exact bytes we ship. WXT leaves the
         # Safari-only entrypoints out of the sources zip (it is Firefox's source
-        # package), so Safari is checked against the tag build alone.
+        # package), so Safari is verified right after by adding those tag files.
         run: |
           REBUILD="$RUNNER_TEMP/rebuild"
           mkdir -p "$REBUILD"
@@ -89,7 +89,10 @@ jobs:
             cmp "$f" "$REBUILD/.output/$f"
           done
           cmp feed-sanity.user.js "$REBUILD/.output/userscript/feed-sanity.user.js"
-          echo "Rebuild from sources matches the release packages byte-for-byte."
+          cp "$GITHUB_WORKSPACE"/src/entrypoints/safari-*.ts "$REBUILD/src/entrypoints/"
+          (cd "$REBUILD" && pnpm exec wxt zip -b safari --mv3)
+          cmp feed-sanity-*-safari.zip "$REBUILD/.output"/feed-sanity-*-safari.zip
+          echo "Rebuild matches Chrome, Firefox, Safari, and userscript packages byte-for-byte."
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

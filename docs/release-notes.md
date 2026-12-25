@@ -2,16 +2,17 @@
 
 Feed Sanity is a multi-site extension and userscript for **Facebook**, **X (Twitter)**, **YouTube**, **Hacker News**, and **Truth Social**, with experimental support for **Instagram**, **Reddit**, and **Gmail**.
 
-Nothing has been published to stores yet. The version in `package.json` is `1.0.0`, and this document reflects `master` as of 2026-11-27.
+Nothing has been published to stores yet. The version in `package.json` is `1.0.0`, prepared for release across Chrome Web Store, Firefox Add-ons (AMO), Microsoft Edge Add-ons, Apple App Store (Safari), Opera Add-ons, and GitHub Releases.
 
 ## Summary
 
-- **Eight sites on one architecture**: Facebook, X, YouTube, Hacker News, and Truth Social are on by default; Instagram, Reddit, and Gmail are experimental and start switched off. All are built from one TypeScript codebase into a Firefox MV2 extension, a Chrome MV3 extension, a Safari MV3 extension, and a single-file userscript.
-- **Quick Control Center & Standalone Settings**: Toolbar popup (and draggable userscript overlay) with Starter Modes (`Default`, `Clean`, `Focus`, `Minimal`), per-site toggles, Quick Mute, quick theme swatches, `My Themes` strip, polarity toggle, `Apply to all sites`, and instant-apply Undo toasts, synced live with the full-window standalone Settings page.
-- **Unified 3-tier theming (`ThemeDocumentV1`)**: Canonical `.fstheme.json` theme documents (file or HTTPS URL import) powering `My Themes`, curated `Live Themes`, static `Color Themes`, 10 animated backdrop engines, surface finishes, click FX, Tier 2 declarative multi-layer scenes, Tier 3 opt-in sandboxed GLSL fragment shaders, an adaptive CSSOM compiler, and an on-demand WCAG contrast/layout auto-healer.
-- **Facebook**: Post detection, post filters (hide, keep, style, replace text, mark read, with optional notes in place of hidden posts), hide suggested posts and ads, Hide Reels bar and Hide Stories bar across all feeds, read posts (a read button on each post, Shift+Click to mark everything above, Undo, and a floating read bar), Home feed switcher, stop automatic feed refreshes, video scrubber, click-to-pause, video download, story controls, and a custom stylesheet option.
-- **Cross-site cleanup & video tools**: Default-to-Following feeds, clutter removal, filter rules, and video controls/downloads across the other sites.
-- **Verification**: 1,087 unit tests across 125 test files and 71 Playwright end-to-end tests pass alongside strict TypeScript checks, Biome lint, Firefox MV2 smoke tests, and all four build targets.
+- **Eight sites on one architecture**: Facebook, X, YouTube, Hacker News, and Truth Social are on by default; Instagram, Reddit, and Gmail are experimental and start switched off. All are built from one TypeScript codebase into a Firefox MV2 extension, a Chrome/Edge/Opera MV3 extension, a Safari MV3 extension (+ macOS Xcode wrapper), and a single-file userscript.
+- **Quick Control Center, Setup Guide & Standalone Settings**: Toolbar popup (and draggable userscript overlay) with three additive Starter Modes (`Clean`, `Calm`, `Focus`), per-site toggles, Quick Mute, live theme rail, `My Themes` strip, polarity toggle, and instant-apply Undo toasts — paired with a full-window first-install **Setup Guide** and standalone Settings page (`Ctrl K` search across every option).
+- **Unified 3-tier theming (`ThemeDocumentV1` + `ThemeSpec` v2)**: Canonical `.fstheme.json` theme documents (file or HTTPS URL import) powering `My Themes`, 13 curated `Live Themes`, 23 static `Color Themes`, 12 animated backdrop engines, 9 surface finishes, 11 click FX, Full/Calm motion modes, Tier 2 declarative multi-layer scenes, Tier 3 opt-in sandboxed WebGL/GLSL fragment shaders, a built-in Live Theme Workbench, an adaptive CSSOM compiler, and an on-demand WCAG contrast/layout auto-healer.
+- **Content Shields, Stats for Nerds & Diagnostics v2**: Separate Feed Posts and Replies/Comments Content Shields (`Clean`, `Anti-Spam`, `Text-First`), custom multi-condition filter rules with Recipes and live testing, floating filter dock, local-only **Stats for Nerds** (rank progression, Platform Noise Leaderboard, Scroll-Odometer, 14-Day Sanity EKG), and privacy-scrubbed `fs-diag-v2` Diagnostics with Pinpoint Element forensics and live locator overrides.
+- **Facebook**: Post detection, post filters (hide, keep, style, replace text, mark read, with optional notes in place of hidden posts), hide suggested posts and ads (via React data), Hide Reels bar and Hide Stories bar across all feeds, read posts (read button on each post, Shift+Click batch mark, Undo, floating read bar), Home feed switcher + restored composer, keep scrolled-past posts mounted, stop automatic feed refreshes, video scrubber, click-to-pause, video/story download (omitted in Safari App Store build), and custom stylesheet.
+- **Cross-site cleanup & video tools**: Default-to-Following/Subscriptions feeds, clutter removal, Content Shields, filter rules, and video controls across X, YouTube, Hacker News, Truth Social, Instagram, Reddit, and Gmail.
+- **Store readiness & verification**: 1,630 unit tests across 171 test files, Playwright Chromium end-to-end suite, Firefox MV2 WebDriver BiDi smoke test, Safari MV3 manifest & isolation check, `addons-linter` validation, clean reproducible AMO source archives, and store-compliant listing copy & 24-bit opaque graphic assets for every browser store.
 
 ## Architecture & core platform
 
@@ -84,8 +85,8 @@ Every built-in Color Theme, curated Live Theme, user customization, and imported
 
 ## Verification & known gaps
 
-- **Automated checks**: Strict TypeScript (`tsc --noEmit`), Biome lint/format, 1,138 Vitest unit tests (happy-dom), Firefox MV2 + Chrome MV3 + Safari MV3 + Userscript builds, 69 Playwright E2E tests, and Firefox MV2 BiDi smoke tests pass.
+- **Automated checks**: Strict TypeScript (`tsc --noEmit`), Biome lint/format, 1,630 Vitest unit tests (171 files), Firefox MV2 + Chrome MV3 + Safari MV3 + Userscript builds, Playwright E2E suite, Firefox MV2 WebDriver BiDi smoke test (`strict_min_version: 140.0` desktop / `142.0` Android), Safari MV3 manifest isolation smoke check, `addons-linter`, and `pnpm check:stores` pass.
 - **Known gaps**:
-  - Firefox runtime testing (the page-world bridge requires Firefox 128+).
   - Video ads inside Reels are not filtered yet.
+  - Safari iOS/iPadOS universal build waits for touch testing of the popup (`--all-platforms`); 1.0 ships macOS Safari first.
   - Post-release roadmap items (layout presets, open theme creator platform) are tracked in [ideas/custom-layouts-and-open-theme-platform.md](ideas/custom-layouts-and-open-theme-platform.md).

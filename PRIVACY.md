@@ -10,7 +10,7 @@ To keep separate settings for each account you use on a site, Feed Sanity reads 
 
 ## What Feed Sanity stores
 
-All settings, filter rules, saved themes (`My Themes`), and read-post state are stored **exclusively on your own device** using the browser's local extension storage (`browser.storage.local` / `chrome.storage.local`, or your userscript manager's local storage). Read-post state is a list of post IDs and the time you marked each one, and it expires after the number of days you set.
+All settings, filter rules, saved themes (`My Themes`), Stats for Nerds counters, and read-post state are stored **exclusively on your own device** using the browser's local extension storage (`browser.storage.local` / `chrome.storage.local`, or your userscript manager's local storage). Read-post state is a list of post IDs and the time you marked each one, and it expires after the number of days you set.
 
 - No external servers, analytics, telemetry, crash reporters, or remote config endpoints are contacted.
 - No personal data leaves your browser.
@@ -31,9 +31,9 @@ Every report applies a strict local privacy scrubber before you even preview or 
 Feed Sanity makes no network requests of its own except these, each of which starts with something you do:
 
 - **Importing a theme from a URL.** When you paste an `https://` address and click Import, Feed Sanity downloads that one file. The request carries no cookies and goes only to public addresses, and the file is checked before anything in it is used.
-- **Saving a video.** When you click Save on a Facebook or Instagram video, Feed Sanity downloads the video file from that site's own servers, without cookies, and hands it to your browser's downloads.
+- **Saving a video.** When you click Save on a Facebook, Instagram, or Truth Social video, Feed Sanity downloads the video file from that site's own media servers (including Rumble's CDN, `cdn.rumble.cloud`, for Truth Social), without cookies, and hands it to your browser's downloads.
 - **A custom stylesheet.** If you type an `https://` stylesheet address under Appearance, the page loads that stylesheet like any other. Settings backups never set this address.
-- **Links.** The website and support links open feed-sanity.com in a new tab when you click them.
+- **Links.** The website and support links open feed-sanity.com in a new tab when you click them. If you pick a donation amount in the Setup Guide, the link includes that amount. You pay on the website, so Feed Sanity never sees your payment details.
 
 If you use the userscript, your userscript manager checks this project's GitHub Releases page for updates on its own schedule.
 

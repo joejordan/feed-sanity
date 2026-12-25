@@ -6,11 +6,11 @@ import type { ThemeDocumentV1 } from '../../core/theming/document';
 import type { GlobalThemeOverride } from '../../core/theming/library';
 import type { DragHandleProps } from '../primitives';
 import type { AnalyzedSavedTheme } from './popup-theme-card';
-import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
+import { NAME, WEBSITE_URL } from '../../../project';
 import { isSiteVisible } from '../../core/site-settings';
 import { analyzeThemeDocument } from '../../core/theming/document';
 import { extensionPageSiteAccess } from '../../platform/site-access';
-import { APP_STORE_BUILD } from '../../platform/store-policy';
+import { APP_STORE_BUILD, SUPPORT_LINK_URL } from '../../platform/store-policy';
 import {
   Badge,
   BrandMark,
@@ -39,7 +39,7 @@ export interface PopupBrandBarProps {
   readonly showGrip?: boolean;
   readonly headerActions: ReactNode;
   readonly onOpenWebsite: () => void;
-  readonly onSupport: () => void;
+  readonly onSupport?: () => void;
 }
 
 export function PopupBrandBar({
@@ -64,7 +64,6 @@ export function PopupBrandBar({
       {wordmark}
     </button>
   );
-  const supportLabel = `Keep ${NAME} Alive`;
   return (
     <div className="qp-brand-bar" {...dragAttrs}>
       <div className="qp-brand-lockup">
@@ -84,9 +83,14 @@ export function PopupBrandBar({
       </div>
       <div className="qp-brand-actions">
         {/* No support link in the App Store build (see APP_STORE_BUILD). */}
-        {!APP_STORE_BUILD && (
-          <button type="button" className="qp-support-btn" title={supportLabel} onClick={onSupport}>
-            <span className="qp-btn-label">{supportLabel}</span>
+        {!APP_STORE_BUILD && onSupport && (
+          <button
+            type="button"
+            className="qp-support-btn"
+            title={`Keep ${NAME} Alive`}
+            onClick={onSupport}
+          >
+            <span className="qp-btn-label">{`Keep ${NAME} Alive`}</span>
           </button>
         )}
         {headerActions}
@@ -286,6 +290,7 @@ export function UnsupportedTabView({
       });
   };
 
+  const supportUrl = SUPPORT_LINK_URL;
   return (
     <div className="qp-root" role="region" aria-label={`${NAME} quick controls`}>
       <header className="qp-unsupported-header">
@@ -293,7 +298,7 @@ export function UnsupportedTabView({
           asHeading
           headerActions={headerActions}
           onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
-          onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
+          {...(supportUrl ? { onSupport: () => onOpenSiteUrl(supportUrl) } : {})}
         />
         <div className="qp-unsupported-bar">
           <span className="qp-status">

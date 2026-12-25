@@ -57,6 +57,6 @@ There is no analytics, telemetry or update check.
 
 ## Code and build
 
-The Firefox linter reports six `UNSAFE_VAR_ASSIGNMENT` warnings for `innerHTML`. They all point at the same few lines of Preact's renderer, the branch that handles the `dangerouslySetInnerHTML` prop, bundled into each content script. Feed Sanity never passes that prop and never assigns `innerHTML` anywhere else, because Gmail enforces strict Trusted Types and would block it. All UI is built with Preact elements and DOM APIs.
+The Firefox linter reports nine `UNSAFE_VAR_ASSIGNMENT` warnings for `innerHTML` (one in each of the eight site content scripts and one in the shared UI/theme chunk `chunks/theme-*.js`). They all point at the same few lines of Preact's renderer, the branch that handles the `dangerouslySetInnerHTML` prop. Feed Sanity never passes that prop and never assigns `innerHTML` anywhere else, because Gmail enforces strict Trusted Types and would block it. All UI is built with Preact elements and DOM APIs.
 
 The packages are built with WXT and Vite, which bundle and minify the code. The sources zip and `BUILD.md` give exact build steps (Node.js 26, pnpm 10.33.2, `pnpm install --frozen-lockfile`, then `pnpm zip`). The Chrome and Firefox packages rebuild byte-for-byte from those sources. Source: https://github.com/joejordan/feed-sanity (GPL-3.0-or-later).

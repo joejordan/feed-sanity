@@ -62,12 +62,12 @@ Both commands print `Verification succeeded` (or similar) for a real file and fa
 
 ### 3. Rebuild it yourself
 
-The Chrome and Firefox packages and the userscript build reproducibly. A clean build from the sources gives the same bytes, and the release workflow refuses to publish when it does not. To rebuild:
+The Chrome, Firefox, and Safari packages and the userscript build reproducibly. A clean build from the sources gives the same bytes, and the release workflow refuses to publish when it does not. To rebuild:
 
 1. Install Node.js 26 and pnpm 10.33.2.
-2. Unzip `feed-sanity-<version>-sources.zip`, or check out the release tag.
+2. Check out the release tag (or unzip `feed-sanity-<version>-sources.zip` for Chrome, Firefox, and the userscript).
 3. Run `pnpm install --frozen-lockfile`, then `pnpm zip` and `pnpm build:userscript`.
-4. Compare the SHA-256 of `.output/feed-sanity-<version>-chrome.zip`, `.output/feed-sanity-<version>-firefox.zip` and `.output/userscript/feed-sanity.user.js` with `SHA256SUMS.txt`.
+4. Compare the SHA-256 of `.output/feed-sanity-<version>-chrome.zip`, `.output/feed-sanity-<version>-firefox.zip`, `.output/feed-sanity-<version>-safari.zip`, and `.output/userscript/feed-sanity.user.js` with `SHA256SUMS.txt`.
 
 See [BUILD.md](../BUILD.md) for details.
 

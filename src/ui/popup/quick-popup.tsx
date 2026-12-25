@@ -17,7 +17,7 @@ import type { DragHandleProps } from '../primitives';
 import type { AnalyzedSavedTheme, LiveThemePreviewDepth } from './popup-theme-card';
 import type { QuickControlSpec, SiteQuickConfig, StarterModeId } from './starter-modes';
 import type { UnattachedSupportedTab } from './unsupported-tab-view';
-import { NAME, SUPPORT_URL, WEBSITE_URL } from '../../../project';
+import { NAME, WEBSITE_URL } from '../../../project';
 import { CUSTOM_FILTERS_KEY, readFilters } from '../../core/filter-types';
 import { createLogger } from '../../core/log';
 import { detectActiveMode } from '../../core/onboarding';
@@ -49,6 +49,7 @@ import {
   withRecentTheme,
 } from '../../core/theming/recent-themes';
 import { THEME_DATA_KEY } from '../../core/theming/types';
+import { SUPPORT_LINK_URL } from '../../platform/store-policy';
 import {
   clampVideoSpeed,
   DEFAULT_VIDEO_SPEED,
@@ -1228,13 +1229,14 @@ function ActiveTabView({
       }
     : undefined;
 
+  const supportUrl = SUPPORT_LINK_URL;
   return (
     <div className="qp-root" role="region" aria-label={`${activeTab.displayName} quick controls`}>
       <PopupBrandBar
         {...(dragAttrs ? { dragAttrs, showGrip: true } : {})}
         headerActions={headerActions}
         onOpenWebsite={() => onOpenSiteUrl(WEBSITE_URL)}
-        onSupport={() => onOpenSiteUrl(SUPPORT_URL)}
+        {...(supportUrl ? { onSupport: () => onOpenSiteUrl(supportUrl) } : {})}
       />
 
       <header className="qp-header" {...dragAttrs}>

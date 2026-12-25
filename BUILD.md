@@ -49,9 +49,9 @@ pnpm --version   # 10.33.2
 
 ## Reproducibility
 
-The Chrome and Firefox zips and the userscript are reproducible: building the same sources with the locked dependencies gives byte-identical files. The release workflow rebuilds from the published sources zip in a clean directory and refuses to publish if any of those files differ. To check a release yourself, compare the SHA-256 of your build's files with the release's `SHA256SUMS.txt` (see [docs/verifying-downloads.md](docs/verifying-downloads.md)).
+The Chrome, Firefox, and Safari zips and the userscript are reproducible: building the same sources with the locked dependencies gives byte-identical files. The release workflow rebuilds from the published sources zip (plus the Safari-only entrypoints from the release tag) in a clean directory and refuses to publish if any of those files differ. To check a release yourself, compare the SHA-256 of your build's files with the release's `SHA256SUMS.txt` (see [docs/verifying-downloads.md](docs/verifying-downloads.md)).
 
-The sources zip is Firefox's source package, so it leaves out the Safari-only entrypoints (`src/entrypoints/safari-*`). Build the Safari package from the release tag instead.
+The sources zip is Firefox's source package, so it leaves out the Safari-only entrypoints (`src/entrypoints/safari-*`). To verify the Safari zip, build from the release tag instead.
 
 ## Output Artifacts
 
