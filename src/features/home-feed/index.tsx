@@ -47,6 +47,7 @@ const OPTIONS = {
   home_feed: {
     section: 'Feed & Reading',
     group: 'Home Feed',
+    order: 10,
     title: 'Feed on the Home page',
     description:
       "The feed you see when you open Facebook, press Home or click the Facebook logo. The menu on the Home button sets it too. Facebook's own feed changes nothing.",

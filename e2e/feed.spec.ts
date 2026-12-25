@@ -335,12 +335,11 @@ test('says under Diagnostics when post detection has not started', async ({
   store,
   pressToolbarButton,
 }) => {
-  // Suggested-post and ad hiding, read posts, and keep-feed-posts are on by default and start post detection.
+  // Suggested-post and ad hiding and read posts are on by default and start post detection.
   await store({
     [OPTIONS_KEY]: {
       hide_suggested_posts: false,
       hide_sponsored_posts: false,
-      keep_feed_posts: false,
       read_posts: false,
     },
   });

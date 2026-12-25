@@ -95,7 +95,6 @@ describe('keep_feed_posts', () => {
   });
 
   const start = async (
-    values: Record<string, boolean | number> = {},
     bridge: PageWorld = testBridge(undefined, undefined, undefined, {
       [KEEP_FEED_POSTS]: keepFeedPostsAnswer,
     }),
@@ -109,14 +108,11 @@ describe('keep_feed_posts', () => {
         pageWatcher.watch(selector, handlers, watchOptions),
     });
     const instance = new FeatureRunner([keepFeedPosts], options, page, data);
-    for (const [key, value] of Object.entries(values)) {
-      await options.set(key, value);
-    }
     await instance.start();
     runner = instance;
   };
 
-  it('enables page-world post retention with unlimited cap by default, updates maxPosts, and disables on turn-off', async () => {
+  it('always enables page-world post retention with unlimited cap without registering options and disables on stop', async () => {
     const calls: Array<{ enabled: unknown; maxPosts: unknown }> = [];
     const bridge = testBridge(undefined, undefined, undefined, {
       [KEEP_FEED_POSTS]: (payload) => {
@@ -125,28 +121,17 @@ describe('keep_feed_posts', () => {
       },
     });
 
-    await start({}, bridge);
+    await start(bridge);
+    expect(options.list()).toEqual([]);
     await vi.waitFor(() => expect(calls).toEqual([{ enabled: true, maxPosts: 0 }]));
     expect(document.querySelector(`#${STYLE_ID}`)).not.toBeNull();
 
-    await options.set('keep_feed_posts_max', 250);
-    await vi.waitFor(() => expect(calls).toContainEqual({ enabled: true, maxPosts: 250 }));
-
-    // Negative values normalize to 0 (unlimited).
-    await options.set('keep_feed_posts_max', -10);
-    await vi.waitFor(() => expect(calls.at(-1)).toEqual({ enabled: true, maxPosts: 0 }));
-
-    // Duplicate normalized values (e.g. -5 -> 0) do not send redundant bridge requests.
-    const callsBeforeDuplicate = calls.length;
-    await options.set('keep_feed_posts_max', -5);
-    expect(calls.length).toBe(callsBeforeDuplicate);
-
-    await options.set('keep_feed_posts', false);
+    runner?.stop();
     await vi.waitFor(() => expect(calls.at(-1)).toEqual({ enabled: false, maxPosts: 0 }));
     expect(document.querySelector(`#${STYLE_ID}`)).toBeNull();
   });
 
-  it('marks off-screen feed slots, preserves measured height, pauses playing videos, and cleans up on return or turn-off', async () => {
+  it('marks off-screen feed slots, preserves measured height, pauses playing videos, and cleans up on return, removal, or stop', async () => {
     await start();
     const observer = FakeIntersectionObserver.latest;
     expect(observer?.options?.rootMargin).toBe('1500px 0px');
@@ -154,9 +139,7 @@ describe('keep_feed_posts', () => {
     const { slot, pauseSpy } = makePlayingVideoSlot('1');
     const standalone = makePost('<p>Standalone post</p>');
 
-    posts.add(slot);
-    posts.add(standalone);
-    expect(observer?.observed.has(slot.element)).toBe(true);
+    await vi.waitFor(() => expect(observer?.observed.has(slot.element)).toBe(true));
     expect(observer?.observed.has(standalone.element)).toBe(false);
 
     // Scrolls far off-screen: marks offscreen with height and pauses video.
@@ -170,12 +153,6 @@ describe('keep_feed_posts', () => {
     expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(false);
     expect(slot.element.style.getPropertyValue(POST_HEIGHT_VAR)).toBe('');
 
-    // Respects keep_feed_posts_pause_videos = false.
-    await options.set('keep_feed_posts_pause_videos', false);
-    observer?.report(slot.element, false, 642);
-    expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(true);
-    expect(pauseSpy).toHaveBeenCalledTimes(1);
-
     // Hidden filtered or read slots are never marked off-screen.
     slot.element.setAttribute(FILTERED_ATTR, FILTERED_HIDDEN);
     observer?.report(slot.element, false, 38);
@@ -188,11 +165,31 @@ describe('keep_feed_posts', () => {
     expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(false);
     expect(slot.element.style.getPropertyValue(POST_HEIGHT_VAR)).toBe('');
 
-    // Turning feature off disconnects observer and strips marks.
+    // Removing FEED_POSITION from an off-screen slot unobserves it and clears offscreen marks.
     slot.element.removeAttribute(READ_ATTR);
     observer?.report(slot.element, false, 642);
     expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(true);
-    await options.set('keep_feed_posts', false);
+    slot.element.removeAttribute(FEED_POSITION);
+    await vi.waitFor(() => expect(observer?.observed.has(slot.element)).toBe(false));
+    expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(false);
+    expect(slot.element.style.getPropertyValue(POST_HEIGHT_VAR)).toBe('');
+
+    // Removing an off-screen slot from the DOM unobserves it and clears offscreen marks.
+    const removable = makePlayingVideoSlot('4').slot;
+    await vi.waitFor(() => expect(observer?.observed.has(removable.element)).toBe(true));
+    observer?.report(removable.element, false, 510);
+    expect(removable.element.hasAttribute(OFFSCREEN_ATTR)).toBe(true);
+    removable.element.remove();
+    await vi.waitFor(() => expect(observer?.observed.has(removable.element)).toBe(false));
+    expect(removable.element.hasAttribute(OFFSCREEN_ATTR)).toBe(false);
+    expect(removable.element.style.getPropertyValue(POST_HEIGHT_VAR)).toBe('');
+
+    // Stopping the runner disconnects observer and strips marks.
+    slot.element.setAttribute(FEED_POSITION, '1');
+    await vi.waitFor(() => expect(observer?.observed.has(slot.element)).toBe(true));
+    observer?.report(slot.element, false, 642);
+    expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(true);
+    runner?.stop();
     expect(slot.element.hasAttribute(OFFSCREEN_ATTR)).toBe(false);
     expect(slot.element.style.getPropertyValue(POST_HEIGHT_VAR)).toBe('');
     expect(observer?.observed.size).toBe(0);
@@ -214,8 +211,10 @@ describe('keep_feed_posts', () => {
     });
 
     try {
-      posts.add(pipCase.slot);
-      posts.add(fsCase.slot);
+      await vi.waitFor(() => {
+        expect(observer?.observed.has(pipCase.slot.element)).toBe(true);
+        expect(observer?.observed.has(fsCase.slot.element)).toBe(true);
+      });
       observer?.report(pipCase.slot.element, false, 500);
       observer?.report(fsCase.slot.element, false, 500);
       expect(pipCase.pauseSpy).not.toHaveBeenCalled();

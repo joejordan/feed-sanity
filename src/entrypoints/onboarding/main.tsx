@@ -15,7 +15,7 @@ import {
 import { createThemeLibrary } from '../../core/theming/library';
 import { BUILD_BROWSER } from '../../platform/build-target';
 import { extensionStore, subscribeBrowserEvent } from '../../platform/extension-store';
-import { openSettingsWindow } from '../../platform/settings-window';
+import { ensureExtendedOnboardingWindow, openSettingsWindow } from '../../platform/settings-window';
 import { extensionPageSiteAccess } from '../../platform/site-access';
 import {
   compileDocumentUiTheme,
@@ -80,6 +80,8 @@ injectDocumentStyle(
 
 // Fetches the headline font alongside the storage reads, before any heading needs it.
 void document.fonts.load('700 1em Quicksand').catch(() => undefined);
+// Grows the popup window to its full size whenever the monitor has room.
+void ensureExtendedOnboardingWindow();
 
 const preloadedSiteSettings = createSiteSettings(extensionStore);
 const preloadedThemeLibrary = createThemeLibrary(extensionStore);

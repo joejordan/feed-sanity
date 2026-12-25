@@ -401,6 +401,48 @@ describe('OptionsDialog', () => {
     expect(screen.getByText('Paused here')).toBeTruthy();
   });
 
+  it('respects OptionSpec.order within a group while preserving registration order for unordered options', async () => {
+    const ordered = new Options(extensionStore, 'o/options');
+    ordered.register({
+      first: {
+        section: 'Feed & Reading',
+        group: 'Home Feed',
+        order: 10,
+        title: 'First option',
+        description: '',
+        default: true,
+      },
+      third: {
+        section: 'Feed & Reading',
+        group: 'Home Feed',
+        title: 'Third option',
+        description: '',
+        default: true,
+      },
+      fourth: {
+        section: 'Feed & Reading',
+        group: 'Home Feed',
+        title: 'Fourth option',
+        description: '',
+        default: true,
+      },
+      second: {
+        section: 'Feed & Reading',
+        group: 'Home Feed',
+        order: 20,
+        title: 'Second option',
+        description: '',
+        default: true,
+      },
+    });
+    await ordered.load();
+    render(<OptionsDialog options={ordered} onClose={onClose} />);
+
+    expect(screen.getAllByRole('checkbox')).toHaveLength(4);
+    const labels = [...document.querySelectorAll('.fs-row-title')].map((el) => el.textContent);
+    expect(labels).toEqual(['First option', 'Second option', 'Third option', 'Fourth option']);
+  });
+
   it('will not save a number field that does not hold a number', async () => {
     show();
     const input = field('spinbutton', 'Pause after');

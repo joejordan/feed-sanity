@@ -1,7 +1,6 @@
 import { BridgeError } from '../../core/bridge';
 import { addStyle } from '../../core/dom';
 import { defineFeature } from '../../facebook/feature';
-import { normalizeMaxPosts } from '../../facebook/keep-feed-posts';
 import { FEED_POSITION } from '../../facebook/selectors';
 import { FILTERED_ATTR, FILTERED_HIDDEN } from '../post-filters/markers';
 import { READ_ATTR } from '../read-posts/markers';
@@ -56,87 +55,42 @@ function pauseVideosIn(element: Element): void {
  */
 export default defineFeature({
   id: 'keep_feed_posts',
-  options: {
-    keep_feed_posts: {
-      section: 'Feed & Reading',
-      group: 'Home Feed',
-      title: 'Keep scrolled-past posts in the feed',
-      description:
-        'Stops Facebook from clearing or unloading posts you already scrolled past (including filtered posts) until you switch feeds or refresh the page.',
-      keywords: ['scroll', 'virtualization', 'clear', 'forget', 'history', 'capped', 'keep'],
-      default: true,
-    },
-    keep_feed_posts_max: {
-      section: 'Feed & Reading',
-      group: 'Home Feed',
-      advanced: true,
-      dependsOn: 'keep_feed_posts',
-      title: 'Maximum posts to keep in memory',
-      description:
-        'Limits how many feed posts stay mounted at once. Set to 0 to keep every post until you switch feeds or refresh.',
-      keywords: ['limit', 'cap', 'memory', 'ram', 'max', 'posts'],
-      default: 0,
-    },
-    keep_feed_posts_pause_videos: {
-      section: 'Feed & Reading',
-      group: 'Home Feed',
-      advanced: true,
-      dependsOn: 'keep_feed_posts',
-      title: 'Pause videos scrolled far off-screen',
-      description:
-        'Automatically pauses videos in posts scrolled well above or below the viewport without unloading them, keeping long feeds lighter.',
-      keywords: ['video', 'pause', 'offscreen', 'memory', 'performance'],
-      default: true,
-    },
-  },
-  enabledBy: 'keep_feed_posts',
-  setup({ options, page, scope, log }) {
-    let lastMaxPosts: number | undefined;
-    let appliedMaxPosts: number | undefined;
-    let inFlight: AbortController | undefined;
+  setup({ page, scope, log }) {
+    let applied = false;
+    let inFlight = false;
 
-    const syncPageWorld = (maxPosts: number): void => {
-      inFlight?.abort();
-      const controller = new AbortController();
-      inFlight = controller;
-      void page.bridge.keepFeedPosts(maxPosts, controller.signal).then(
-        (answer) => {
-          if (!controller.signal.aborted && answer?.enabled === true) {
-            appliedMaxPosts = maxPosts;
-          }
-        },
-        (error: unknown) => {
-          const failure = error instanceof BridgeError ? error.failure : undefined;
-          if (failure === 'cancelled' || failure === 'unavailable') {
-            return;
-          }
-          log.error('could not keep scrolled-past feed posts', error);
-        },
-      );
-    };
-
-    scope.add(() => {
-      inFlight?.abort();
-      inFlight = undefined;
-    });
-
-    page.bridge.onStatus((status) => {
-      if (
-        status.state === 'connected' &&
-        lastMaxPosts !== undefined &&
-        appliedMaxPosts !== lastMaxPosts
-      ) {
-        syncPageWorld(lastMaxPosts);
-      }
-    });
-
-    options.watch('keep_feed_posts_max', (rawMax) => {
-      const maxPosts = normalizeMaxPosts(rawMax);
-      if (maxPosts === lastMaxPosts) {
+    const syncPageWorld = (): void => {
+      if (inFlight || applied) {
         return;
       }
-      lastMaxPosts = maxPosts;
-      syncPageWorld(maxPosts);
+      inFlight = true;
+      void page.bridge
+        .keepFeedPosts(0)
+        .then(
+          (answer) => {
+            if (!scope.disposed && answer?.enabled === true) {
+              applied = true;
+            }
+          },
+          (error: unknown) => {
+            const failure = error instanceof BridgeError ? error.failure : undefined;
+            if (failure === 'cancelled' || failure === 'unavailable') {
+              return;
+            }
+            log.error('could not keep scrolled-past feed posts', error);
+          },
+        )
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    syncPageWorld();
+
+    page.bridge.onStatus((status) => {
+      if (status.state === 'connected') {
+        syncPageWorld();
+      }
     });
 
     scope.add(addStyle(STYLE_ID, KEEP_FEED_POSTS_CSS));
@@ -167,6 +121,22 @@ export default defineFeature({
       offscreen.set(element, height);
     };
 
+    const observeSlot = (element: Element): void => {
+      if (!(element instanceof HTMLElement) || observed.has(element)) {
+        return;
+      }
+      observed.add(element);
+      observer.observe(element);
+    };
+
+    const unobserveSlot = (element: Element): void => {
+      if (!(element instanceof HTMLElement) || !observed.delete(element)) {
+        return;
+      }
+      observer.unobserve(element);
+      clearOffscreenMarks(element);
+    };
+
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -175,9 +145,7 @@ export default defineFeature({
             continue;
           }
           if (!target.isConnected) {
-            observer.unobserve(target);
-            observed.delete(target);
-            clearOffscreenMarks(target);
+            unobserveSlot(target);
             continue;
           }
           if (entry.isIntersecting || isSlotHidden(target)) {
@@ -188,9 +156,7 @@ export default defineFeature({
           if (height > 0) {
             markOffscreen(target, height);
           }
-          if (options.get('keep_feed_posts_pause_videos')) {
-            pauseVideosIn(target);
-          }
+          pauseVideosIn(target);
         }
       },
       { rootMargin: OFFSCREEN_ROOT_MARGIN, threshold: 0 },
@@ -204,22 +170,10 @@ export default defineFeature({
       observed.clear();
     });
 
-    page.posts.onTrack((post) => {
-      const { element } = post;
-      if (!element.hasAttribute(FEED_POSITION) || observed.has(element)) {
-        return;
-      }
-      observed.add(element);
-      observer.observe(element);
-    });
-
-    page.posts.onUntrack((post) => {
-      const { element } = post;
-      if (!observed.delete(element)) {
-        return;
-      }
-      observer.unobserve(element);
-      clearOffscreenMarks(element);
-    });
+    page.watch(
+      `[${FEED_POSITION}]`,
+      { added: observeSlot, removed: unobserveSlot },
+      { attributes: [FEED_POSITION] },
+    );
   },
 });

@@ -28,6 +28,15 @@ export function disclosureKey(section: string, group: string | undefined): strin
   return `${section}:${group ?? ''}`;
 }
 
+const byOptionOrder = ([, a]: [string, OptionSpec], [, b]: [string, OptionSpec]): number => {
+  const oa = a.order ?? Number.POSITIVE_INFINITY;
+  const ob = b.order ?? Number.POSITIVE_INFINITY;
+  if (oa === ob) {
+    return 0;
+  }
+  return oa < ob ? -1 : 1;
+};
+
 export function groupSectionOptions(entries: readonly [string, OptionSpec][]): OptionGroupBucket[] {
   const buckets = new Map<string, OptionGroupBucket>();
   for (const entry of entries) {
@@ -43,7 +52,16 @@ export function groupSectionOptions(entries: readonly [string, OptionSpec][]): O
       bucket.primary.push(entry);
     }
   }
-  return [...buckets.values()];
+  const result = [...buckets.values()];
+  for (const bucket of result) {
+    if (bucket.primary.some(([, spec]) => spec.order !== undefined)) {
+      bucket.primary.sort(byOptionOrder);
+    }
+    if (bucket.advanced.some(([, spec]) => spec.order !== undefined)) {
+      bucket.advanced.sort(byOptionOrder);
+    }
+  }
+  return result;
 }
 
 export interface OptionRowProps {
