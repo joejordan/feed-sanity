@@ -8,6 +8,8 @@ import {
   insetSurfaceColor,
   isNeutralColor,
   isOppositePolarityNeutral,
+  isOppositePolaritySurfaceLeak,
+  isPreservedLightHostDarkSurface,
   MIN_INSET_SURFACE_DELTA_L,
   mapBrandColorToPalette,
   mapHostNeutralToPalette,
@@ -520,5 +522,42 @@ describe('core/theming/color', () => {
     expect(oklchDeltaL(flatDark.surface, darkInset)).toBeGreaterThanOrEqual(
       MIN_INSET_SURFACE_DELTA_L,
     );
+  });
+
+  it('enforces shared neutral-surface polarity policy across light, dark, and unconfirmed hosts', () => {
+    const black = parseCssColor('#000000')!;
+    const darkChrome = parseCssColor('#18191a')!;
+    const white = parseCssColor('#ffffff')!;
+    const translucentHover = parseCssColor('rgba(0, 0, 0, 0.08)')!;
+
+    // Confirmed light host + light theme: dark surfaces are preserved islands, never polarity leaks.
+    expect(isPreservedLightHostDarkSurface(black, 'light', 'light')).toBe(true);
+    expect(isPreservedLightHostDarkSurface(darkChrome, 'light', 'light')).toBe(true);
+    expect(isPreservedLightHostDarkSurface(white, 'light', 'light')).toBe(false);
+    expect(isOppositePolaritySurfaceLeak(black, 'light', 'light')).toBe(false);
+    expect(isOppositePolaritySurfaceLeak(darkChrome, 'light', 'light')).toBe(false);
+    expect(mapHostNeutralToPalette(black, 'light', 'background', warmPaper)).toBeNull();
+    // Translucent dark hover washes (`a < 0.35`) still map cleanly onto subtle foreground ink.
+    expect(mapHostNeutralToPalette(translucentHover, 'light', 'background', warmPaper)).toBe(
+      hexWithAlpha(warmPaper.text, 0.08),
+    );
+
+    // Dark host or unconfirmed host + light theme: dark surfaces ARE leaks.
+    expect(isPreservedLightHostDarkSurface(black, 'dark', 'light')).toBe(false);
+    expect(isPreservedLightHostDarkSurface(black, undefined, 'light')).toBe(false);
+    expect(isOppositePolaritySurfaceLeak(black, 'dark', 'light')).toBe(true);
+    expect(isOppositePolaritySurfaceLeak(darkChrome, undefined, 'light')).toBe(true);
+    expect(mapHostNeutralToPalette(black, 'dark', 'background', warmPaper)).toBe(
+      warmPaper.background,
+    );
+
+    // Light host, dark host, or unconfirmed host + dark theme: stray white surfaces ARE leaks;
+    // dark surfaces are never leaks.
+    expect(isPreservedLightHostDarkSurface(black, 'light', 'dark')).toBe(false);
+    expect(isOppositePolaritySurfaceLeak(white, 'light', 'dark')).toBe(true);
+    expect(isOppositePolaritySurfaceLeak(white, 'dark', 'dark')).toBe(true);
+    expect(isOppositePolaritySurfaceLeak(white, undefined, 'dark')).toBe(true);
+    expect(isOppositePolaritySurfaceLeak(black, 'dark', 'dark')).toBe(false);
+    expect(isOppositePolaritySurfaceLeak(black, 'light', 'dark')).toBe(false);
   });
 });

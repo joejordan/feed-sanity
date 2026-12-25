@@ -51,6 +51,7 @@ import {
 import { createThemeHealer, HEALER_STYLE_ID } from './healer';
 import { detectConfirmedHostColorSchemeWithSource, HOST_SCHEME_ATTRS } from './host-scheme';
 import { createThemeTransitionDriver, THEME_TRANSITION_STYLE_ID } from './transition';
+import { extractDynamicPreserveAttrs, watchDynamicPreserveAttrs } from './types';
 
 const ADAPTIVE_STYLE_ID = 'feed_sanity_adaptive_theme';
 const SCHEME_RECHECK_DEBOUNCE_MS = 80;
@@ -288,6 +289,7 @@ export function createThemeController(
     ...(adaptiveConfig?.brandColors ? { brandColors: adaptiveConfig.brandColors } : {}),
     ...neutralMaxChromaOpt,
   };
+  const dynamicPreserveAttrs = extractDynamicPreserveAttrs(adaptiveConfig?.mediaPreserveSelectors);
   let detectedHostScheme: ThemeColorScheme | undefined;
   let detectedHostSchemeSource: HostSchemeProbeSource = 'fallback';
   let lastSchemeAttrKey = '';
@@ -595,6 +597,7 @@ export function createThemeController(
   let lastCssTheme: ResolvedTheme | null = null;
   let lastCssScheme: ThemeColorScheme | undefined;
   let lastAdaptiveScheme: ThemeColorScheme | undefined;
+  let lastHealerHostScheme: ThemeColorScheme | undefined;
   let hasSyncedEffects = false;
   let lastEffectsConfig: ThemeEffectsConfig | undefined;
   let lastEffectsPalette: ThemePalette | null = null;
@@ -619,6 +622,25 @@ export function createThemeController(
       listener(err);
     }
   });
+
+  const needsHealerSchemeSync = (
+    effective: ResolvedTheme | null,
+    confirmedScheme: ThemeColorScheme | undefined,
+  ): boolean =>
+    Boolean(
+      !healerDeferred && healer && effective?.palette && confirmedScheme !== lastHealerHostScheme,
+    );
+
+  const hasPendingSchemeSync = (effective: ResolvedTheme | null): boolean =>
+    detectedHostScheme !== undefined &&
+    (detectedHostScheme !== lastCssScheme ||
+      (hasAdaptiveTarget(effective) && detectedHostScheme !== lastAdaptiveScheme) ||
+      needsHealerSchemeSync(effective, detectedHostScheme));
+
+  const syncHealerPalette = (palette: ThemePalette | null, hostScheme?: ThemeColorScheme): void => {
+    lastHealerHostScheme = palette ? hostScheme : undefined;
+    healer?.setPalette(palette, hostScheme);
+  };
 
   const compileAdaptiveForRoot = (
     root: Document | ShadowRoot,
@@ -703,21 +725,16 @@ export function createThemeController(
       const batch = [...dirtyRoots];
       dirtyRoots.clear();
       // Re-probe polarity once when a stylesheet loads while host polarity was still unconfirmed
-      // (e.g. X dark stylesheet arriving after `document_start` boot).
-      let scheme: ThemeColorScheme;
+      // (e.g. X dark stylesheet arriving after `document_start` boot), and also re-render if an
+      // earlier side-effecting probe confirmed a scheme that CSS/healer has not synced to yet.
       if (detectedHostScheme === undefined && env.doc.body) {
-        const confirmed = refreshHostScheme();
-        if (
-          confirmed !== null &&
-          (confirmed !== lastCssScheme || confirmed !== lastAdaptiveScheme)
-        ) {
-          render();
-          return;
-        }
-        scheme = confirmed ?? 'light';
-      } else {
-        scheme = getHostScheme();
+        refreshHostScheme();
       }
+      if (hasPendingSchemeSync(effectiveTheme())) {
+        render();
+        return;
+      }
+      const scheme = getHostScheme();
       for (const dirty of batch) {
         if (isConnectedRoot(dirty)) {
           syncAdaptiveForRoot(dirty, scheme);
@@ -859,10 +876,17 @@ export function createThemeController(
         });
       },
     });
-    const stopUrl = env.watcher.onUrlChange(() => backdropShells.scheduleSync(isBackdropActive));
+    const scheduleShellSync = (): void => backdropShells.scheduleSync(isBackdropActive);
+    const stopUrl = env.watcher.onUrlChange(scheduleShellSync);
+    const stopPreserve = watchDynamicPreserveAttrs(env.watcher, dynamicPreserveAttrs, {
+      added: scheduleShellSync,
+      changed: scheduleShellSync,
+      removed: scheduleShellSync,
+    });
     stopBackdropWatch = () => {
       stopTree();
       stopUrl();
+      stopPreserve?.();
     };
   };
   cleanups.push(() => setBackdropWatcherActive(false));
@@ -890,7 +914,12 @@ export function createThemeController(
       }
       const prev = detectedHostScheme;
       const measured = refreshHostScheme();
-      if (measured !== null && (measured !== prev || measured !== lastCssScheme)) {
+      if (
+        measured !== null &&
+        (measured !== prev ||
+          measured !== lastCssScheme ||
+          needsHealerSchemeSync(effectiveTheme(), measured))
+      ) {
         render();
       }
     }, SCHEME_RECHECK_DEBOUNCE_MS);
@@ -1023,6 +1052,7 @@ export function createThemeController(
       detectedHostSchemeSource = 'fallback';
       lastSchemeAttrKey = '';
       lastSchemeCssom = undefined;
+      lastHealerHostScheme = undefined;
     }
     setSchemeObserverActive(Boolean(effective));
     if (!backdropActive) {
@@ -1053,6 +1083,7 @@ export function createThemeController(
       nextFont !== lastCssTheme?.fontFamily ||
       backdropStateChanged ||
       (adaptiveTarget && currentScheme !== lastAdaptiveScheme);
+    const healerSchemeChanged = needsHealerSchemeSync(effective, detectedHostScheme);
     const shadowChanged =
       adaptiveChanged ||
       currentScheme !== lastCssScheme ||
@@ -1074,7 +1105,7 @@ export function createThemeController(
       lastEngineFingerprint === nextEngineFingerprint &&
       (!backdropActive || effectsLayer.isBackdropConnected() || themeTransition.hasPendingApply());
 
-    if (!cssChanged && effectsUnchanged) {
+    if (!cssChanged && !healerSchemeChanged && effectsUnchanged) {
       return;
     }
 
@@ -1170,16 +1201,16 @@ export function createThemeController(
         }
         setUiThemeCss(nextUiCss, { animate: mode === 'css' });
       }
-      if (adaptiveChanged) {
+      if (adaptiveChanged || healerSchemeChanged) {
         if (mode === 'none') {
           healerDeferred = false;
           healer?.setBackdropActive(backdropActive);
-          healer?.setPalette(nextPalette, currentScheme);
+          syncHealerPalette(nextPalette, detectedHostScheme);
         } else {
           // Clear stale heal attributes immediately; fresh healing runs in `onSettled`
           // once the GPU crossfade / CSS morph completes so healer never competes with the fade.
           healerDeferred = true;
-          healer?.setPalette(null);
+          syncHealerPalette(null);
           healer?.setBackdropActive(backdropActive);
         }
       }
@@ -1203,11 +1234,19 @@ export function createThemeController(
       healerDeferred = false;
       const latest = effectiveTheme();
       healer?.setBackdropActive(hasActiveBackdrop(latest));
-      if (latest?.palette) {
-        healer?.setPalette(latest.palette, getHostScheme());
-      } else {
-        healer?.setPalette(null);
+      if (latest?.palette && detectedHostScheme === undefined) {
+        refreshHostScheme();
       }
+      if (
+        latest &&
+        detectedHostScheme !== undefined &&
+        (detectedHostScheme !== lastCssScheme ||
+          (hasAdaptiveTarget(latest) && detectedHostScheme !== lastAdaptiveScheme))
+      ) {
+        render();
+        return;
+      }
+      syncHealerPalette(latest?.palette ?? null, detectedHostScheme);
     };
 
     if (shouldAnimate) {
@@ -1329,7 +1368,9 @@ export function createThemeController(
           const scheme = getHostScheme();
           if (
             scheme !== lastCssScheme ||
-            (hasAdaptiveTarget(effective) && scheme !== lastAdaptiveScheme)
+            (hasAdaptiveTarget(effective) &&
+              (scheme !== lastAdaptiveScheme ||
+                needsHealerSchemeSync(effective, detectedHostScheme)))
           ) {
             render();
           } else if (effective.effects || effective.engineTheme) {
@@ -1371,10 +1412,13 @@ export function createThemeController(
     } finally {
       restore();
     }
+    if (detectedHostScheme === undefined && env.doc.body) {
+      refreshHostScheme();
+    }
     return auditThemeCoverage(env.doc, effective.palette, {
       beforeSnapshot,
       ignoreLayoutShift: Boolean(effective.fontFamily),
-      hostScheme: getHostScheme(),
+      ...(detectedHostScheme ? { hostScheme: detectedHostScheme } : {}),
       ...mediaOpt,
       ...neutralMaxChromaOpt,
     });
@@ -1428,8 +1472,15 @@ export function createThemeController(
               return 0;
             }
             themeTransition.flush();
-            const scheme = getHostScheme();
-            forEachHostRoot((root) => syncAdaptiveForRoot(root, scheme));
+            if (env.doc.body && (detectedHostScheme === undefined || hasHostSchemeInputChanged())) {
+              refreshHostScheme();
+            }
+            if (hasPendingSchemeSync(effectiveTheme())) {
+              render();
+            } else {
+              const scheme = getHostScheme();
+              forEachHostRoot((root) => syncAdaptiveForRoot(root, scheme));
+            }
             return healer ? healer.healNow() : 0;
           },
         }
@@ -1546,6 +1597,7 @@ export function createThemeController(
       lastCssTheme = null;
       lastCssScheme = undefined;
       lastAdaptiveScheme = undefined;
+      lastHealerHostScheme = undefined;
       lastEffectsConfig = undefined;
       lastEffectsPalette = null;
       lastEffectsScheme = undefined;

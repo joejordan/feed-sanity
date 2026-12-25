@@ -34,6 +34,8 @@ import {
   DEFAULT_NEUTRAL_MAX_CHROMA,
   isNeutralColor,
   isOppositePolarityNeutral,
+  isOppositePolaritySurfaceLeak,
+  isPreservedLightHostDarkSurface,
   isSafeBoxShadowValue,
   mapHostNeutralToPalette,
   matchUnmappedBrand,
@@ -49,7 +51,13 @@ import {
   WCAG_AA_TEXT_CONTRAST,
 } from './color';
 import { DARKREADER_STYLE_SELECTOR } from './early-cache';
-import { splitMediaPreserveSelectors, withThemeLayerOrder, wrapThemeLayer } from './types';
+import {
+  extractDynamicPreserveAttrs,
+  splitMediaPreserveSelectors,
+  watchDynamicPreserveAttrs,
+  withThemeLayerOrder,
+  wrapThemeLayer,
+} from './types';
 
 export const HEAL_BG_ATTR = 'data-fs-heal-bg';
 export const HEAL_FG_ATTR = 'data-fs-heal-fg';
@@ -1125,6 +1133,7 @@ export function createThemeHealer(
   // `el.parentElement?.closest(S)` runs in O(D) instead of O(D^2) for `S *`,
   // and lets top-down walks prune descendants at container `S` in O(1).
   const splitMedia = splitMediaPreserveSelectors(mediaList);
+  const dynamicPreserveAttrs = extractDynamicPreserveAttrs(mediaList);
   const mediaSelfOrAncestorSelector = splitMedia.self.join(', ');
   const mediaStrictAncestorSelector = splitMedia.strictChildren.join(', ');
   const hasMediaPreserve = Boolean(mediaSelfOrAncestorSelector || mediaStrictAncestorSelector);
@@ -1432,7 +1441,11 @@ export function createThemeHealer(
   const resolveBorderRole = (
     style: CSSStyleDeclaration,
     colorScheme: ThemeColorScheme,
+    skipNeutralBorder = false,
   ): HealBorderRole | undefined => {
+    if (skipNeutralBorder && brandOklch.length === 0) {
+      return undefined;
+    }
     let hasNeutralBorder = false;
     let hasBrandBorder = false;
     let lastColorStr = '';
@@ -1455,6 +1468,7 @@ export function createThemeHealer(
         break;
       }
       if (
+        !skipNeutralBorder &&
         !hasNeutralBorder &&
         !isAlreadyActiveAccent(borderCol) &&
         isOppositePolarityNeutral(borderCol, colorScheme, borderOklch, neutralMaxChroma)
@@ -1588,6 +1602,7 @@ export function createThemeHealer(
 
     const existingBgRole = el.getAttribute(HEAL_BG_ATTR);
     let bgRole: HealBgRole | undefined;
+    let keptDarkSurface = false;
     const isPositioned = style.position === 'absolute' || style.position === 'fixed';
     let markOverlay =
       backdropActive &&
@@ -1620,7 +1635,13 @@ export function createThemeHealer(
         desiredBgRole = undefined;
       } else if (
         !isAlreadyActiveAccent(bg) &&
-        isOppositePolarityNeutral(bg, palette.colorScheme, bgOklch, neutralMaxChroma) &&
+        isOppositePolaritySurfaceLeak(
+          bg,
+          activeHostScheme,
+          palette.colorScheme,
+          bgOklch,
+          neutralMaxChroma,
+        ) &&
         !isIntentionalInvertedPill(el, bg, fg, undefined, activeHostScheme, view, neutralMaxChroma)
       ) {
         const role = el.getAttribute('role') ?? '';
@@ -1729,6 +1750,13 @@ export function createThemeHealer(
       if (desiredBgRole && desiredBgRole !== existingBgRole) {
         bgRole = desiredBgRole;
       }
+      if (
+        !bgRole &&
+        !existingBgRole &&
+        isPreservedLightHostDarkSurface(bg, activeHostScheme, palette.colorScheme, bgOklch)
+      ) {
+        keptDarkSurface = true;
+      }
     }
 
     // Seed `bgCache` with the newly planned healed background (or opaque unhealed bg)
@@ -1781,7 +1809,7 @@ export function createThemeHealer(
       }
     }
 
-    const borderRole = resolveBorderRole(style, palette.colorScheme);
+    const borderRole = resolveBorderRole(style, palette.colorScheme, keptDarkSurface);
     const rawBoxShadow = style.boxShadow;
     let ringShadow: string | undefined;
     if (rawBoxShadow && rawBoxShadow !== 'none' && shadowRemapOptions) {
@@ -2244,6 +2272,41 @@ export function createThemeHealer(
     const ws = scope.child();
     watcherScope = ws;
     ws.add(env.watcher.watchTree({ added: enqueueAddedElement, mutated: enqueueMutatedParent }));
+    const isWithinAnyRoot = (node: Element, roots: ReadonlySet<Element>): boolean => {
+      for (const root of roots) {
+        if (root.contains(node)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const clearMediaPreservedHeals = (roots?: ReadonlySet<Element>): void => {
+      if (healedElements.size === 0 && pendingQueue.size === 0) {
+        return;
+      }
+      for (const el of healedElements) {
+        if (!el.isConnected) {
+          healedElements.delete(el);
+          brandWatchedElements.delete(el);
+          ringWatchedElements.delete(el);
+          continue;
+        }
+        if ((!roots || isWithinAnyRoot(el, roots)) && isMediaPreserved(el)) {
+          clearElementHeal(el);
+          healedElements.delete(el);
+          brandWatchedElements.delete(el);
+          ringWatchedElements.delete(el);
+        }
+      }
+      for (const el of pendingQueue) {
+        if (!el.isConnected || ((!roots || isWithinAnyRoot(el, roots)) && isMediaPreserved(el))) {
+          pendingQueue.delete(el);
+        }
+      }
+      if (ringWatchedElements.size === 0 && focusWatchedRoots.size > 0) {
+        unwatchAllFocusRoots();
+      }
+    };
     if (hasMediaPreserve && hasRootScopedMediaPreserve) {
       let urlRecheckQueued = false;
       let routeRequeueTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2261,24 +2324,10 @@ export function createThemeHealer(
           urlRecheckQueued = true;
           queueMicrotask(() => {
             urlRecheckQueued = false;
-            if (disposed || !isHealerActive()) {
+            if (ws.disposed || disposed || !isHealerActive()) {
               return;
             }
-            for (const el of healedElements) {
-              if (!el.isConnected) {
-                healedElements.delete(el);
-                continue;
-              }
-              if (isMediaPreserved(el)) {
-                clearElementHeal(el);
-                healedElements.delete(el);
-                brandWatchedElements.delete(el);
-                ringWatchedElements.delete(el);
-              }
-            }
-            if (ringWatchedElements.size === 0 && focusWatchedRoots.size > 0) {
-              unwatchAllFocusRoots();
-            }
+            clearMediaPreservedHeals();
             // Coalesce rapid route transitions (e.g. Story/Reel advances) and skip already-healed
             // nodes while still healing subtrees mounted before `pushState` or un-excluded on exit.
             if (routeRequeueTimer !== undefined) {
@@ -2286,13 +2335,47 @@ export function createThemeHealer(
             }
             routeRequeueTimer = setTimeout(() => {
               routeRequeueTimer = undefined;
-              if (!disposed && isHealerActive()) {
+              if (!ws.disposed && !disposed && isHealerActive()) {
                 enqueueDocumentPrioritized({ skipHealed: true });
               }
             }, MUTATION_HEAL_DELAY_MS);
           });
         }),
       );
+    }
+    if (dynamicPreserveAttrs.length > 0) {
+      const pendingPreserveRoots = new Set<Element>();
+      let preserveRecheckQueued = false;
+      ws.add(() => pendingPreserveRoots.clear());
+      const schedulePreserveCleanup = (el: Element): void => {
+        pendingPreserveRoots.add(el);
+        if (preserveRecheckQueued) {
+          return;
+        }
+        preserveRecheckQueued = true;
+        queueMicrotask(() => {
+          preserveRecheckQueued = false;
+          if (ws.disposed || disposed || !isHealerActive()) {
+            pendingPreserveRoots.clear();
+            return;
+          }
+          const roots = new Set(pendingPreserveRoots);
+          pendingPreserveRoots.clear();
+          clearMediaPreservedHeals(roots);
+        });
+      };
+      const stopDynamicPreserve = watchDynamicPreserveAttrs(env.watcher, dynamicPreserveAttrs, {
+        added: schedulePreserveCleanup,
+        changed: schedulePreserveCleanup,
+        removed: (el) => {
+          if (el.isConnected) {
+            enqueueAddedElement(el);
+          }
+        },
+      });
+      if (stopDynamicPreserve) {
+        ws.add(stopDynamicPreserve);
+      }
     }
     let replaying = true;
     ws.add(

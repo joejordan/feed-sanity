@@ -12,6 +12,7 @@ import {
   HEALER_STYLE_ID,
 } from './healer';
 import { findThemePreset } from './presets';
+import { extractDynamicPreserveAttrs, splitMediaPreserveSelectors } from './types';
 
 const warmPaper = findThemePreset('warm-paper')!.palette;
 const crimsonVelvet = findThemePreset('crimson-velvet')!.palette;
@@ -1437,5 +1438,112 @@ describe('core/theming/healer', () => {
     healer.dispose();
     scope.dispose();
     env.dispose();
+  });
+
+  it('preserves intentionally dark stages and tooltips on confirmed light hosts under light themes, while still healing dark-on-dark text and light-host surfaces', () => {
+    document.body.style.backgroundColor = 'rgb(255, 255, 255)';
+    document.body.innerHTML = `
+      <div id="video-stage" style="background-color: rgb(0, 0, 0); border: 1px solid rgb(24, 25, 26);">
+        <span id="stage-label" style="color: rgb(255, 255, 255);">Poster Name</span>
+        <span id="dark-leak-text" style="color: rgb(20, 20, 20);">Accidental dark ink</span>
+      </div>
+      <div id="dark-tooltip" role="tooltip" style="background-color: rgb(24, 25, 26); color: rgb(228, 230, 235);">
+        Mute video
+      </div>
+      <div id="light-card" style="background-color: rgb(238, 233, 242); border: 1px solid rgb(20, 20, 20);">
+        <span id="card-text" style="color: rgb(28, 25, 23);">Light card body</span>
+      </div>
+    `;
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope);
+
+    healer.setPalette(warmPaper, 'light');
+    healer.healNow();
+
+    const videoStage = document.querySelector('#video-stage') as HTMLElement;
+    const stageLabel = document.querySelector('#stage-label') as HTMLElement;
+    const darkLeakText = document.querySelector('#dark-leak-text') as HTMLElement;
+    const darkTooltip = document.querySelector('#dark-tooltip') as HTMLElement;
+    const lightCard = document.querySelector('#light-card') as HTMLElement;
+
+    // Confirmed light host + light theme: dark media stage & dark tooltip stay dark (never washed out white).
+    expect(videoStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(videoStage.hasAttribute(HEAL_BORDER_ATTR)).toBe(false);
+    expect(stageLabel.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+    expect(darkTooltip.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    // Low-contrast dark text inside the preserved black stage still heals to crisp white.
+    expect(darkLeakText.getAttribute(HEAL_FG_ATTR)).toBe('contrast-light');
+    // Light-host cards still heal their inline background and dark neutral border normally.
+    expect(lightCard.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(lightCard.getAttribute(HEAL_BORDER_ATTR)).toBe('1');
+
+    healer.dispose();
+    scope.dispose();
+    env.dispose();
+  });
+
+  it('strips stale heals when a dynamic data-fs-* mediaPreserve marker lands after mount and extracts dynamic preserve attrs accurately', async () => {
+    const selectors = [
+      'html.__fb-light-mode body .__fb-dark-mode',
+      'html.__fb-light-mode body .__fb-dark-mode *',
+      'html:not(.__fb-light-mode, [data-fs-fb-stories="1"]) body .__fb-dark-mode',
+      'html:not(.__fb-light-mode, [data-fs-fb-stories="1"]) body .__fb-dark-mode *',
+      'html[data-fs-fb-stories="1"] [data-fs-fb-stories-stage="1"]',
+      'html[data-fs-fb-stories="1"] [data-fs-fb-stories-stage="1"] *',
+    ];
+    const split = splitMediaPreserveSelectors(selectors);
+    expect(split.self).toEqual([
+      'html.__fb-light-mode body .__fb-dark-mode',
+      'html:not(.__fb-light-mode, [data-fs-fb-stories="1"]) body .__fb-dark-mode',
+      'html[data-fs-fb-stories="1"] [data-fs-fb-stories-stage="1"]',
+    ]);
+    expect(split.strictChildren).toEqual([]);
+    expect(extractDynamicPreserveAttrs(selectors)).toEqual(['data-fs-fb-stories-stage']);
+
+    document.documentElement.setAttribute('data-fs-fb-stories', '1');
+    document.body.innerHTML = `
+      <div id="push-stage" style="background-color: rgb(0, 0, 0);">
+        <span id="stage-text" style="color: rgb(255, 255, 255);">Story</span>
+      </div>
+    `;
+    const pushStage = document.querySelector('#push-stage') as HTMLElement;
+    const stageText = document.querySelector('#stage-text') as HTMLElement;
+
+    const env = createDomEnvironment();
+    const scope = new Scope();
+    const healer = createThemeHealer(env, scope, {
+      mediaPreserveSelectors: [
+        'html[data-fs-fb-stories="1"] [data-fs-fb-stories-stage="1"]',
+        'html[data-fs-fb-stories="1"] [data-fs-fb-stories-stage="1"] *',
+      ],
+    });
+
+    try {
+      // Dark host + light theme heals `#push-stage` before the dynamic marker arrives.
+      healer.setPalette(warmPaper, 'dark');
+      healer.healNow();
+      expect(pushStage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+      expect(stageText.getAttribute(HEAL_FG_ATTR)).toBe('text');
+
+      // Stamping the dynamic preserve marker clears stale heals on both the stage and its children.
+      pushStage.setAttribute('data-fs-fb-stories-stage', '1');
+      await vi.waitFor(() => {
+        expect(pushStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+        expect(stageText.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+      });
+
+      // Removing the marker re-enqueues the element cleanly.
+      pushStage.removeAttribute('data-fs-fb-stories-stage');
+      await vi.waitFor(() => {
+        expect(pushStage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+      });
+    } finally {
+      document.documentElement.removeAttribute('data-fs-fb-stories');
+      healer.dispose();
+      scope.dispose();
+      env.dispose();
+    }
   });
 });

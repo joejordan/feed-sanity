@@ -19,6 +19,7 @@ import {
   createPage,
   defineFeature,
   FB_STORIES_ATTR,
+  FB_STORIES_STAGE_ATTR,
   FB_THEATER_ATTR,
   LOCATOR_OVERRIDES,
 } from './feature';
@@ -235,7 +236,12 @@ describe('createPage', () => {
     await vi.waitFor(() => expect(header()).toBeUndefined());
   });
 
-  it('stamps FB_THEATER_ATTR on reel routes and FB_STORIES_ATTR on stories routes, tracking SPA navigation and cleaning up on disposal', () => {
+  const withRoutePage = async (
+    run: (ctx: {
+      readonly env: ReturnType<typeof createDomEnvironment>;
+      readonly navigate: (path: string) => void;
+    }) => void | Promise<void>,
+  ): Promise<void> => {
     const data = new SavedData(extensionStore, 'u');
     const env = createDomEnvironment();
     const navigate = (path: string): void => {
@@ -245,6 +251,18 @@ describe('createPage', () => {
     try {
       history.replaceState({}, '', '/');
       createPage(data, installReaders(), env);
+      await run({ env, navigate });
+    } finally {
+      env.dispose();
+      data.dispose();
+      history.replaceState({}, '', '/');
+      document.documentElement.removeAttribute(FB_THEATER_ATTR);
+      document.documentElement.removeAttribute(FB_STORIES_ATTR);
+    }
+  };
+
+  it('stamps FB_THEATER_ATTR on reel routes and FB_STORIES_ATTR on stories routes, tracking SPA navigation and cleaning up on disposal', async () => {
+    await withRoutePage(({ env, navigate }) => {
       expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
       expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
 
@@ -267,11 +285,88 @@ describe('createPage', () => {
       env.dispose();
       expect(document.documentElement.hasAttribute(FB_THEATER_ATTR)).toBe(false);
       expect(document.documentElement.hasAttribute(FB_STORIES_ATTR)).toBe(false);
-    } finally {
-      env.dispose();
-      history.replaceState({}, '', '/');
-      document.documentElement.removeAttribute(FB_THEATER_ATTR);
-      document.documentElement.removeAttribute(FB_STORIES_ATTR);
-    }
+    });
+  });
+
+  it('stamps FB_STORIES_STAGE_ATTR on a push-view Stories dialog stage as it mounts and cleans up when leaving /stories/', async () => {
+    document.body.innerHTML = '<div role="main" id="home"><div role="feed">Feed</div></div>';
+    await withRoutePage(async ({ navigate }) => {
+      navigate('/stories/12345/token/');
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.innerHTML = `
+        <div id="flex-shell">
+          <div id="stage-pane">
+            <div data-id="story-1"><div data-pagelet="StoryLayer"><video></video></div></div>
+          </div>
+        </div>
+      `;
+      document.body.append(dialog);
+
+      // Before the sidebar mounts, the push-view dialog itself is marked as the stage.
+      await vi.waitFor(() => expect(dialog.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1'));
+
+      // Once the Stories navigation sidebar mounts inside the dialog, the mark narrows to `#stage-pane`.
+      const nav = document.createElement('div');
+      nav.setAttribute('role', 'navigation');
+      nav.setAttribute('aria-label', 'Stories');
+      dialog.querySelector('#flex-shell')?.prepend(nav);
+      const stagePane = dialog.querySelector('#stage-pane') as HTMLElement;
+      await vi.waitFor(() => {
+        expect(stagePane.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1');
+        expect(dialog.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+        expect(nav.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+      });
+
+      // Leaving `/stories/` clears the stage marker cleanly.
+      navigate('/');
+      expect(stagePane.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+    });
+  });
+
+  it('re-syncs Stories stage when a photo story [data-pagelet] mounts lazily and survives transient modals with aria-hidden', async () => {
+    document.body.innerHTML = '<div role="main" id="bg-profile">Profile details</div>';
+    await withRoutePage(async ({ navigate }) => {
+      navigate('/stories/99999/photo/');
+      const bgProfile = document.querySelector('#bg-profile') as HTMLElement;
+      expect(bgProfile.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1');
+
+      // Photo story dialog mounts with an empty `[data-id]` before Suspense resolves `[data-pagelet]`.
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.innerHTML = `
+        <div id="flex-shell">
+          <div role="navigation" aria-label="Stories">All stories</div>
+          <div id="photo-stage">
+            <div data-id="photo-1" id="photo-card"></div>
+          </div>
+        </div>
+      `;
+      document.body.append(dialog);
+      const photoStage = dialog.querySelector('#photo-stage') as HTMLElement;
+      const photoCard = dialog.querySelector('#photo-card') as HTMLElement;
+
+      const pagelet = document.createElement('div');
+      pagelet.setAttribute('data-pagelet', 'StoryLayer');
+      pagelet.append(document.createElement('img'));
+      photoCard.append(pagelet);
+
+      await vi.waitFor(() => {
+        expect(photoStage.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1');
+        expect(bgProfile.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+      });
+
+      // Opening a transient modal marks the Stories dialog `aria-hidden="true"`, yet the visible
+      // stage behind it keeps `FB_STORIES_STAGE_ATTR` intact.
+      dialog.setAttribute('aria-hidden', 'true');
+      const modal = document.createElement('div');
+      modal.setAttribute('role', 'dialog');
+      modal.innerHTML = '<h2>Mute story?</h2><button type="button">Cancel</button>';
+      document.body.append(modal);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(photoStage.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1');
+      expect(modal.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+    });
   });
 });

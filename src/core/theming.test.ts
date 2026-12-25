@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FB_MODE_SYNC_ATTR } from '../facebook/display-mode-page';
-import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../facebook/feature';
+import {
+  createPage,
+  FB_STORIES_ATTR,
+  FB_STORIES_STAGE_ATTR,
+  FB_THEATER_ATTR,
+} from '../facebook/feature';
+import { installReaders } from '../facebook/testing';
+import { extensionStore } from '../platform/extension-store';
 import { facebookThemeMapping } from '../sites/facebook/theme-mapping';
 import { gmailThemeMapping } from '../sites/gmail/theme-mapping';
 import { hackernewsThemeMapping } from '../sites/hackernews/theme-mapping';
@@ -9,6 +16,8 @@ import { xThemeMapping } from '../sites/x/theme-mapping';
 import { youtubeThemeMapping } from '../sites/youtube/theme-mapping';
 import { HOST_TAG, renderInShadow, setUserThemeCss } from '../ui/mount';
 import { createDomEnvironment } from './dom-env';
+import { SavedData } from './saved';
+import { Scope } from './scope';
 import { SHELL_ATTR } from './surface';
 import {
   BACKDROP_SELECTOR,
@@ -21,6 +30,7 @@ import {
   applyEarlyThemeCss,
   applyLiveTheme,
   applyThemePreset,
+  auditThemeCoverage,
   BUILTIN_THEMES,
   clearEarlyThemeStyle,
   compileHostThemeCss,
@@ -29,8 +39,10 @@ import {
   contrastingText,
   contrastRatio,
   createThemeController,
+  createThemeHealer,
   DARKREADER_LOCK_META_ID,
   DEFAULT_THEME_DOCUMENT,
+  findThemePreset,
   HEAL_BG_ATTR,
   HEAL_FG_ATTR,
   hexToHslTriplet,
@@ -53,6 +65,7 @@ import {
   VIEW_TRANSITION_CSS,
   writeEarlyThemeCss,
 } from './theming';
+import { compileAdaptiveRootCss } from './theming/adaptive-compiler';
 import {
   compositeOver,
   MIN_INSET_SURFACE_DELTA_L,
@@ -1332,7 +1345,7 @@ describe('first-class multi-site theming engine', () => {
     expect(resolvePopups(instagramThemeMapping.surfaces)).not.toContain('[role="dialog"]');
     expect(css).toContain('--overlay-alpha-80:');
     expect(css).toContain(
-      'html:not([data-fs-fb-theater="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *),\nhtml.__fb-dark-mode[data-fs-fb-mode-sync="dark"]:not([data-fs-fb-stories="1"]):not([data-fs-fb-theater="1"]) [role="dialog"],\nhtml[data-fs-fb-stories="1"] [role="dialog"]:not([role="main"], [role="main"] *) {\n  --card-background:',
+      `html:not([data-fs-fb-theater="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *, [${FB_STORIES_STAGE_ATTR}="1"], [${FB_STORIES_STAGE_ATTR}="1"] *),\nhtml.__fb-dark-mode[data-fs-fb-mode-sync="dark"]:not([data-fs-fb-stories="1"]):not([data-fs-fb-theater="1"]) [role="dialog"],\nhtml[data-fs-fb-stories="1"] [role="dialog"]:not([role="main"], [role="main"] *, [${FB_STORIES_STAGE_ATTR}="1"], [${FB_STORIES_STAGE_ATTR}="1"] *) {\n  --card-background:`,
     );
     expect(css).toContain(
       '[role="dialog"],\n[role="alertdialog"],\n[role="tooltip"],\n[aria-modal="true"],\ndialog,',
@@ -1346,14 +1359,16 @@ describe('first-class multi-site theming engine', () => {
     // controls crisp while allowing `/stories/` chrome & sidebar to theme freely.
     expect(css).toContain('html[data-fs-fb-theater="1"] [role="main"]');
     expect(css).toContain('html[data-fs-fb-stories="1"] [role="main"]');
+    expect(css).toContain(`html[data-fs-fb-stories="1"] [${FB_STORIES_STAGE_ATTR}="1"]`);
+    expect(css).toContain('html.__fb-light-mode body .__fb-dark-mode');
     expect(css).toContain(
-      'html:not([data-fs-fb-stories="1"], [data-fs-fb-mode-sync="dark"]) body .__fb-dark-mode',
+      'html:not(.__fb-light-mode, [data-fs-fb-stories="1"], [data-fs-fb-mode-sync="dark"]) body .__fb-dark-mode',
     );
     expect(css).toContain(
-      'html[data-fs-fb-stories="1"] .__fb-dark-mode:not([role="main"], [role="main"] *)',
+      `html:not(.__fb-light-mode)[data-fs-fb-stories="1"] .__fb-dark-mode:not([role="main"], [role="main"] *, [${FB_STORIES_STAGE_ATTR}="1"], [${FB_STORIES_STAGE_ATTR}="1"] *)`,
     );
     expect(css).toContain(
-      '[data-video-id],\nhtml[data-fs-fb-stories="1"] [role="main"] [data-id] {',
+      `[data-video-id],\nhtml[data-fs-fb-stories="1"] [role="main"] [data-id],\nhtml[data-fs-fb-stories="1"] [${FB_STORIES_STAGE_ATTR}="1"] [data-id] {`,
     );
     expect(css).toContain('--filter-primary-icon: invert(100%) !important;');
 
@@ -1388,7 +1403,7 @@ describe('first-class multi-site theming engine', () => {
     const lightMirror = `html.__fb-light-mode:not([${FB_STORIES_ATTR}="1"]) body .__fb-light-mode`;
     const syncedDarkPage = `html.__fb-dark-mode[${FB_MODE_SYNC_ATTR}="dark"]:not([${FB_STORIES_ATTR}="1"])`;
     const darkMirror = `${syncedDarkPage} body .__fb-dark-mode`;
-    const darkTheater = `html:not([${FB_STORIES_ATTR}="1"], [${FB_MODE_SYNC_ATTR}="dark"]) body .__fb-dark-mode`;
+    const darkTheater = `html.__fb-light-mode body .__fb-dark-mode, html:not(.__fb-light-mode, [${FB_STORIES_ATTR}="1"], [${FB_MODE_SYNC_ATTR}="dark"]) body .__fb-dark-mode`;
     expect(fbCss).toContain(`:root.__fb-light-mode, ${lightMirror}, ${darkMirror}, `);
     // Under a Studio Backdrop the root reveal vars also hit mirrored wrappers, so ones nested
     // in a dialog re-bind the dialog's opaque surface instead of turning see-through.
@@ -1536,8 +1551,9 @@ describe('first-class multi-site theming engine', () => {
 
     const mocha = BUILTIN_THEMES.find((t) => t.id === 'catppuccin-mocha')!.palette;
     const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
-    const storiesDarkChromeSel = `html[${FB_STORIES_ATTR}="1"] .__fb-dark-mode:not([role="main"], [role="main"] *)`;
-    const storiesLightChromeSel = `html[${FB_STORIES_ATTR}="1"] .__fb-light-mode:not([role="main"], [role="main"] *)`;
+    const outsideStage = `:not([role="main"], [role="main"] *, [${FB_STORIES_STAGE_ATTR}="1"], [${FB_STORIES_STAGE_ATTR}="1"] *)`;
+    const storiesDarkChromeSel = `html:not(.__fb-light-mode)[${FB_STORIES_ATTR}="1"] .__fb-dark-mode${outsideStage}`;
+    const storiesLightChromeSel = `html[${FB_STORIES_ATTR}="1"] .__fb-light-mode${outsideStage}`;
 
     // 1. Navigate to `/stories/` via SPA push-view (`FB_STORIES_ATTR="1"`, no theater attr).
     document.documentElement.setAttribute(FB_STORIES_ATTR, '1');
@@ -1629,6 +1645,222 @@ describe('first-class multi-site theming engine', () => {
     expect(siteDefaultBackdropCss).not.toContain(
       `html[${FB_STORIES_ATTR}="1"] [role="dialog"] {\n  --card-background: rgb(255 255 255`,
     );
+  });
+
+  it('keeps Facebook push-view Stories video background black under themed light mode in both native light mode and native dark mode without turning white after healer deferral', async () => {
+    const origHref = globalThis.location.href;
+    document.documentElement.classList.add('__fb-light-mode');
+    document.body.style.backgroundColor = 'rgb(255, 255, 255)';
+    const hostStyle = document.createElement('style');
+    hostStyle.textContent = `
+      .__fb-light-mode {
+        --web-wash: #f2f4f7;
+        --surface-background: #ffffff;
+        --primary-text: #080809;
+      }
+      .__fb-dark-mode {
+        --web-wash: #000000;
+        --surface-background: #242526;
+        --primary-text: #e4e6eb;
+      }
+      .story-stage-black { background-color: rgb(0, 0, 0); }
+    `;
+    document.head.append(hostStyle);
+    document.body.innerHTML = `
+      <div id="home-shell">
+        <div role="banner">Top bar</div>
+        <div role="main" id="home-main"><div role="feed">Home feed</div></div>
+      </div>
+    `;
+
+    const env = createDomEnvironment();
+    const controller = createThemeController(env, facebookThemeMapping, vi.fn());
+    const data = new SavedData(extensionStore, 'u');
+    createPage(data, installReaders(), env);
+
+    cleanups.push(() => {
+      controller.dispose();
+      env.dispose();
+      data.dispose();
+      history.replaceState(null, '', origHref);
+      document.body.style.backgroundColor = '';
+      document.documentElement.classList.remove('__fb-light-mode', '__fb-dark-mode');
+      document.documentElement.removeAttribute(FB_STORIES_ATTR);
+      document.documentElement.removeAttribute(FB_THEATER_ATTR);
+    });
+
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+    controller.apply({ palette: warmPaper });
+
+    // Open a Stories push-view from Home: mounts inside `div[role="dialog"]` with NO `[role="main"]`.
+    history.pushState(null, '', '/stories/12345/token/');
+    const pushDialog = document.createElement('div');
+    pushDialog.setAttribute('role', 'dialog');
+    pushDialog.innerHTML = `
+      <div id="push-flex" style="background-color: rgb(0, 0, 0);">
+        <div id="sidebar-wrap" class="__fb-light-mode" style="background-color: rgb(255, 255, 255);">
+          <div role="navigation" aria-label="Stories" id="stories-nav"><span>All stories</span></div>
+        </div>
+        <div id="push-stage" class="story-stage-black" style="background-color: rgb(0, 0, 0);">
+          <div id="stage-dark-layer" class="__fb-dark-mode" style="background-color: rgb(24, 25, 26);">
+            <div data-id="story-1" id="story-card">
+              <div data-pagelet="StoryLayer"><video></video></div>
+              <a id="poster-name" href="#poster" style="color: rgb(255, 255, 255);">Poster Name</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.append(pushDialog);
+
+    // Wait past MUTATION_HEAL_DELAY_MS (120ms) + idle slice so any delayed healer bug would trigger.
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    controller.healNow?.();
+
+    const pushFlex = document.querySelector('#push-flex') as HTMLElement;
+    const pushStage = document.querySelector('#push-stage') as HTMLElement;
+    const stageDarkLayer = document.querySelector('#stage-dark-layer') as HTMLElement;
+    const posterName = document.querySelector('#poster-name') as HTMLElement;
+    const sidebarWrap = document.querySelector('#sidebar-wrap') as HTMLElement;
+    const storiesNav = document.querySelector('#stories-nav') as HTMLElement;
+
+    expect(document.documentElement.getAttribute(FB_STORIES_ATTR)).toBe('1');
+    expect(pushStage.getAttribute(FB_STORIES_STAGE_ATTR)).toBe('1');
+    expect(storiesNav.hasAttribute(FB_STORIES_STAGE_ATTR)).toBe(false);
+
+    // Neither the outer black flex backdrop, the push-view stage, nor the nested dark layer is washed white!
+    expect(pushFlex.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(pushStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(stageDarkLayer.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(posterName.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+
+    // On light Facebook (`html.__fb-light-mode`), forced-dark `.__fb-dark-mode` inside Stories is
+    // NEVER overridden by `FB_STORIES_DARK_CHROME`, while the light sidebar IS themed.
+    const outsideStage = `:not([role="main"], [role="main"] *, [${FB_STORIES_STAGE_ATTR}="1"], [${FB_STORIES_STAGE_ATTR}="1"] *)`;
+    expect(
+      stageDarkLayer.matches(
+        `html:not(.__fb-light-mode)[${FB_STORIES_ATTR}="1"] .__fb-dark-mode${outsideStage}`,
+      ),
+    ).toBe(false);
+    expect(stageDarkLayer.matches('html.__fb-light-mode body .__fb-dark-mode')).toBe(true);
+    expect(
+      sidebarWrap.matches(`html[${FB_STORIES_ATTR}="1"] .__fb-light-mode${outsideStage}`),
+    ).toBe(true);
+
+    // Even when Facebook starts in native dark mode (`html.__fb-dark-mode`) under a light theme
+    // with a Studio Backdrop, the push-view stage inside `div[role="dialog"]` stays unhealed and dark
+    // while the dark sidebar heals to light.
+    document.documentElement.classList.remove('__fb-light-mode');
+    document.documentElement.classList.add('__fb-dark-mode');
+    document.body.style.backgroundColor = 'rgb(24, 25, 26)';
+    sidebarWrap.classList.remove('__fb-light-mode');
+    sidebarWrap.classList.add('__fb-dark-mode');
+    sidebarWrap.style.backgroundColor = 'rgb(36, 37, 38)';
+    controller.apply({
+      palette: warmPaper,
+      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+    });
+
+    await vi.waitFor(() => {
+      expect(sidebarWrap.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    });
+    controller.healNow?.();
+    expect(sidebarWrap.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+    expect(pushStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(pushStage.hasAttribute(SHELL_ATTR)).toBe(false);
+    expect(stageDarkLayer.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    expect(posterName.hasAttribute(HEAL_FG_ATTR)).toBe(false);
+  });
+
+  it('re-syncs ThemeHealer when host light polarity confirms after an unconfirmed initial render', async () => {
+    // Boot on an unstyled document (unconfirmed host scheme -> `undefined`).
+    document.body.innerHTML =
+      '<div id="black-stage" style="background-color: rgb(0, 0, 0); color: rgb(255, 255, 255);">Video</div>';
+    const blackStage = document.querySelector('#black-stage') as HTMLElement;
+    const env = createDomEnvironment();
+    const controller = createThemeController(env, instagramThemeMapping, vi.fn());
+    cleanups.push(() => {
+      controller.dispose();
+      env.dispose();
+      document.documentElement.classList.remove('__fb-light-mode');
+      document.body.style.backgroundColor = '';
+    });
+
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+    controller.apply({ palette: warmPaper });
+    controller.healNow?.();
+    // Before host polarity is confirmed, dark surfaces still heal conservatively.
+    expect(blackStage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    // Once the host confirms light mode (e.g. `.__fb-light-mode` + white body), controller
+    // updates healer with confirmed `'light'`, clearing the premature heal on the black stage.
+    document.documentElement.classList.add('__fb-light-mode');
+    document.body.style.backgroundColor = 'rgb(255, 255, 255)';
+    await vi.waitFor(() => {
+      expect(blackStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    });
+    controller.healNow?.();
+    expect(blackStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+
+    // Calling `healNow()` right after a stylesheet confirms light polarity (before debounced timers)
+    // must sync healer's `activeHostScheme` rather than stranding it at `undefined`.
+    controller.dispose();
+    document.documentElement.classList.remove('__fb-light-mode');
+    document.body.style.backgroundColor = '';
+    const freshController = createThemeController(env, instagramThemeMapping, vi.fn());
+    cleanups.push(() => freshController.dispose());
+    freshController.apply({ palette: warmPaper });
+    freshController.healNow?.();
+    expect(blackStage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+    const hostStyle = document.createElement('style');
+    hostStyle.textContent = 'body { background-color: rgb(255, 255, 255); }';
+    document.head.append(hostStyle);
+    freshController.healNow?.();
+    expect(blackStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+  });
+
+  it('re-syncs backdrop shells when a dynamic data-fs-* mediaPreserve marker lands on or leaves a non-dialog Stories stage container', async () => {
+    document.documentElement.setAttribute(FB_STORIES_ATTR, '1');
+    document.documentElement.classList.add('__fb-dark-mode');
+    document.body.innerHTML = `
+      <div id="stories-layout">
+        <div role="navigation" aria-label="Stories">All stories</div>
+        <div id="black-backdrop" style="background-color: rgb(0, 0, 0);">
+          <div role="main" id="inner-main">Story</div>
+        </div>
+      </div>
+    `;
+    const env = createDomEnvironment();
+    const controller = createThemeController(env, facebookThemeMapping, vi.fn());
+    cleanups.push(() => {
+      controller.dispose();
+      env.dispose();
+      document.documentElement.classList.remove('__fb-dark-mode');
+      document.documentElement.removeAttribute(FB_STORIES_ATTR);
+    });
+
+    const warmPaper = BUILTIN_THEMES.find((t) => t.id === 'warm-paper')!.palette;
+    controller.apply({
+      palette: warmPaper,
+      effects: { ...DEFAULT_THEME_EFFECTS, backdrop: 'aurora' },
+    });
+
+    const blackBackdrop = document.querySelector('#black-backdrop') as HTMLElement;
+    // Before the dynamic stage marker lands, `#black-backdrop` (wrapping `[role="main"]`) is a shell.
+    expect(blackBackdrop.hasAttribute(SHELL_ATTR)).toBe(true);
+
+    // Stamping `FB_STORIES_STAGE_ATTR="1"` dynamically triggers `watchDynamicPreserveAttrs` and strips `SHELL_ATTR`.
+    blackBackdrop.setAttribute(FB_STORIES_STAGE_ATTR, '1');
+    await vi.waitFor(() => {
+      expect(blackBackdrop.hasAttribute(SHELL_ATTR)).toBe(false);
+    });
+
+    // Removing the marker re-syncs backdrop shells cleanly.
+    blackBackdrop.removeAttribute(FB_STORIES_STAGE_ATTR);
+    await vi.waitFor(() => {
+      expect(blackBackdrop.hasAttribute(SHELL_ATTR)).toBe(true);
+    });
   });
 
   it('compiles zero-flash site-agnostic brand attribute rules, deduplicates X dialog search pills, and routes Facebook modal search pill focus rings onto <label>', () => {
@@ -2727,5 +2959,206 @@ describe('first-class multi-site theming engine', () => {
       );
       expect(contrastRatio(palette.text, bubbleHex!)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it('maintains cross-layer polarity parity across Layer 1, Layer 2, and Layer 3 for all 4 (hostScheme × themeScheme) quadrants and late light-host confirmation', async () => {
+    const warmPaper = findThemePreset('warm-paper')!.palette;
+    const mocha = findThemePreset('catppuccin-mocha')!.palette;
+
+    const createBox = (
+      id: string,
+      bg: string,
+      fg: string,
+      text: string,
+      rect?: DOMRect,
+    ): HTMLDivElement => {
+      const el = document.createElement('div');
+      el.id = id;
+      el.style.backgroundColor = bg;
+      el.style.color = fg;
+      el.textContent = text;
+      if (rect) {
+        el.getBoundingClientRect = () => rect;
+      }
+      return el;
+    };
+
+    const withHealer = async (
+      fn: (healer: ReturnType<typeof createThemeHealer>) => void | Promise<void>,
+    ): Promise<void> => {
+      const env = createDomEnvironment();
+      const scope = new Scope();
+      const healer = createThemeHealer(env, scope);
+      try {
+        await fn(healer);
+      } finally {
+        scope.dispose();
+        env.dispose();
+      }
+    };
+
+    const quadrants = [
+      {
+        hostScheme: 'light' as const,
+        palette: warmPaper,
+        l1RemapsDarkStage: false,
+        l1RemapsLightCard: true,
+        // Dark island stays untouched across Layers 1–3; inline `#fff` tints to Warm Paper canvas.
+        l2DarkStageRole: null,
+        l2LightCardRole: 'canvas',
+        l3DarkStageLeaks: 0,
+        l3LightCardLeaks: 0,
+      },
+      {
+        hostScheme: 'dark' as const,
+        palette: warmPaper,
+        l1RemapsDarkStage: true,
+        l1RemapsLightCard: false,
+        l2DarkStageRole: 'surface',
+        l2LightCardRole: null,
+        l3DarkStageLeaks: 1,
+        l3LightCardLeaks: 0,
+      },
+      {
+        hostScheme: 'light' as const,
+        palette: mocha,
+        l1RemapsDarkStage: false,
+        l1RemapsLightCard: true,
+        l2DarkStageRole: null,
+        l2LightCardRole: 'surface',
+        l3DarkStageLeaks: 0,
+        l3LightCardLeaks: 1,
+      },
+      {
+        hostScheme: 'dark' as const,
+        palette: mocha,
+        l1RemapsDarkStage: true,
+        l1RemapsLightCard: false,
+        // Same-polarity inline `#000` canvas tinting matches Layer 1 (`palette.background`),
+        // while stray non-CTA white cards are healed as opposite-polarity surface leaks.
+        l2DarkStageRole: 'canvas',
+        l2LightCardRole: 'surface',
+        l3DarkStageLeaks: 0,
+        l3LightCardLeaks: 1,
+      },
+    ] as const;
+
+    for (const q of quadrants) {
+      document.head.innerHTML = '';
+      document.body.innerHTML = '';
+
+      const hostStyle = document.createElement('style');
+      hostStyle.textContent = `
+        .dark-stage { background-color: rgb(0, 0, 0); color: rgb(255, 255, 255); }
+        .light-card { background-color: rgb(255, 255, 255); color: rgb(15, 20, 25); }
+      `;
+      document.head.append(hostStyle);
+
+      // Layer 1 (Adaptive CSSOM compiler)
+      const l1Css = compileAdaptiveRootCss(document, q.palette, { hostScheme: q.hostScheme });
+      expect(
+        l1Css.includes('.dark-stage'),
+        `L1 dark-stage (${q.hostScheme} host × ${q.palette.colorScheme} theme)`,
+      ).toBe(q.l1RemapsDarkStage);
+      expect(
+        l1Css.includes('.light-card'),
+        `L1 light-card (${q.hostScheme} host × ${q.palette.colorScheme} theme)`,
+      ).toBe(q.l1RemapsLightCard);
+
+      // Layer 3 (Appearance Audit on raw inline dark stage vs light card)
+      const stage = createBox(
+        'parity-dark-stage',
+        'rgb(0, 0, 0)',
+        'rgb(255, 255, 255)',
+        'Video stage',
+        new DOMRect(0, 0, 480, 640),
+      );
+      const card = createBox(
+        'parity-light-card',
+        'rgb(255, 255, 255)',
+        'rgb(15, 20, 25)',
+        'Feed card',
+        new DOMRect(0, 660, 480, 120),
+      );
+      document.body.append(stage, card);
+
+      const audit = auditThemeCoverage(document, q.palette, { hostScheme: q.hostScheme });
+      const stageLeaks = audit.violations.filter(
+        (v) => v.kind === 'polarity-leak' && v.selector.includes('parity-dark-stage'),
+      ).length;
+      const cardLeaks = audit.violations.filter(
+        (v) => v.kind === 'polarity-leak' && v.selector.includes('parity-light-card'),
+      ).length;
+      expect(stageLeaks, `L3 dark-stage (${q.hostScheme} × ${q.palette.colorScheme})`).toBe(
+        q.l3DarkStageLeaks,
+      );
+      expect(cardLeaks, `L3 light-card (${q.hostScheme} × ${q.palette.colorScheme})`).toBe(
+        q.l3LightCardLeaks,
+      );
+
+      // Layer 2 (Real-time ThemeHealer — including delayed mutation heal pass)
+      await withHealer(async (healer) => {
+        healer.setPalette(q.palette, q.hostScheme);
+        healer.healNow();
+        expect(
+          stage.getAttribute(HEAL_BG_ATTR),
+          `L2 dark-stage (${q.hostScheme} × ${q.palette.colorScheme})`,
+        ).toBe(q.l2DarkStageRole);
+        expect(
+          card.getAttribute(HEAL_BG_ATTR),
+          `L2 light-card (${q.hostScheme} × ${q.palette.colorScheme})`,
+        ).toBe(q.l2LightCardRole);
+
+        // Specifically exercise the delayed mutation pass in light×light (the 120 ms flash bug).
+        if (q.hostScheme === 'light' && q.palette.colorScheme === 'light') {
+          const lateStage = createBox(
+            'parity-late-dark-stage',
+            'rgb(0, 0, 0)',
+            'rgb(255, 255, 255)',
+            'Late video',
+          );
+          const sentinel = createBox(
+            'parity-late-sentinel',
+            'rgb(255, 255, 255)',
+            'rgb(250, 250, 250)',
+            'Low contrast',
+          );
+          document.body.append(lateStage, sentinel);
+          await vi.waitFor(() => {
+            expect(sentinel.getAttribute(HEAL_FG_ATTR)).toBe('text');
+          });
+          expect(lateStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+        }
+      });
+    }
+
+    // Late async host polarity confirmation (`undefined` -> `'light'`): Layer 3 flags raw
+    // unconfirmed dark stages and drops leaks to zero once light host polarity confirms,
+    // matching Layer 2 clearing its premature heal.
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+    const asyncStage = createBox(
+      'parity-async-dark-stage',
+      'rgb(0, 0, 0)',
+      'rgb(255, 255, 255)',
+      'Stage',
+      new DOMRect(0, 0, 480, 640),
+    );
+    document.body.append(asyncStage);
+
+    expect(auditThemeCoverage(document, warmPaper).summary.polarityLeak).toBe(1);
+    expect(
+      auditThemeCoverage(document, warmPaper, { hostScheme: 'light' }).summary.polarityLeak,
+    ).toBe(0);
+
+    await withHealer((healer) => {
+      healer.setPalette(warmPaper, undefined);
+      healer.healNow();
+      expect(asyncStage.getAttribute(HEAL_BG_ATTR)).toBe('surface');
+
+      healer.setPalette(warmPaper, 'light');
+      healer.healNow();
+      expect(asyncStage.hasAttribute(HEAL_BG_ATTR)).toBe(false);
+    });
   });
 });

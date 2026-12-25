@@ -196,4 +196,25 @@ describe('core/theming/audit', () => {
     const report = auditThemeCoverage(document, warmPaper, { hostScheme: 'dark' });
     expect(report.summary.contrast).toBe(0);
   });
+
+  it('exempts intentionally dark stages and tooltips on confirmed light hosts under light themes while still flagging them when hostScheme is dark or unconfirmed', () => {
+    document.body.style.backgroundColor = 'rgb(255, 255, 255)';
+    document.body.innerHTML = `
+      <div id="video-stage" style="background-color: rgb(0, 0, 0); color: rgb(255, 255, 255);">Stage</div>
+      <div id="dark-tooltip" role="tooltip" style="background-color: rgb(24, 25, 26); color: rgb(228, 230, 235);">Mute</div>
+    `;
+    const videoStage = document.querySelector('#video-stage') as HTMLElement;
+    const darkTooltip = document.querySelector('#dark-tooltip') as HTMLElement;
+    videoStage.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    darkTooltip.getBoundingClientRect = () => new DOMRect(20, 20, 120, 32);
+
+    const onLightHost = auditThemeCoverage(document, warmPaper, { hostScheme: 'light' });
+    expect(onLightHost.summary.polarityLeak).toBe(0);
+
+    const onDarkHost = auditThemeCoverage(document, warmPaper, { hostScheme: 'dark' });
+    expect(onDarkHost.summary.polarityLeak).toBe(2);
+
+    const unconfirmed = auditThemeCoverage(document, warmPaper);
+    expect(unconfirmed.summary.polarityLeak).toBe(2);
+  });
 });

@@ -98,6 +98,8 @@ export {
   insetSurfaceColor,
   isNeutralColor,
   isOppositePolarityNeutral,
+  isOppositePolaritySurfaceLeak,
+  isPreservedLightHostDarkSurface,
   mapBrandColorToPalette,
   mapHostNeutralToPalette,
   matchesBrandHue,

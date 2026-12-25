@@ -6,21 +6,31 @@ import {
   SEARCH_INPUT_SELECTOR,
 } from '../../core/theming';
 import { FB_MODE_SYNC_ATTR } from '../../facebook/display-mode-page';
-import { FB_STORIES_ATTR, FB_THEATER_ATTR } from '../../facebook/feature';
+import { FB_STORIES_ATTR, FB_STORIES_STAGE_ATTR, FB_THEATER_ATTR } from '../../facebook/feature';
 
 const FB_THEATER_ROOT = `html[${FB_THEATER_ATTR}="1"]`;
 const FB_STORIES_ROOT = `html[${FB_STORIES_ATTR}="1"]`;
-const FB_STORIES_STAGE = `${FB_STORIES_ROOT} [role="main"]`;
-const FB_STORIES_OUTSIDE_STAGE = ':not([role="main"], [role="main"] *)';
-const FB_STORIES_DARK_CHROME = `${FB_STORIES_ROOT} .__fb-dark-mode${FB_STORIES_OUTSIDE_STAGE}`;
+const FB_STORIES_STAGE_SEL = `[${FB_STORIES_STAGE_ATTR}="1"]`;
+const FB_STORIES_STAGE_TARGETS = ['[role="main"]', FB_STORIES_STAGE_SEL] as const;
+const FB_STORIES_STAGE_LIST = FB_STORIES_STAGE_TARGETS.map((sel) => `${FB_STORIES_ROOT} ${sel}`);
+const FB_STORIES_OUTSIDE_STAGE = `:not(${FB_STORIES_STAGE_TARGETS.flatMap((sel) => [sel, `${sel} *`]).join(', ')})`;
+// On a light Facebook page (`html.__fb-light-mode`), nested `.__fb-dark-mode` wrappers are
+// always forced-dark media stages/controls (including `/stories/` push-view video stages and
+// on-video controls), so never rewrite them as Stories chrome. Only on dark Facebook pages
+// (`html:not(.__fb-light-mode)`) does `/stories/` sidebar chrome carry `.__fb-dark-mode`.
+const FB_STORIES_DARK_CHROME = `html:not(.__fb-light-mode)[${FB_STORIES_ATTR}="1"] .__fb-dark-mode${FB_STORIES_OUTSIDE_STAGE}`;
 const FB_STORIES_LIGHT_CHROME = `${FB_STORIES_ROOT} .__fb-light-mode${FB_STORIES_OUTSIDE_STAGE}`;
 const FB_SYNCED_DARK = `[${FB_MODE_SYNC_ATTR}="dark"]`;
-// Nested `div.__fb-dark-mode` wrappers under a light page are forced-dark media controls
-// (Reels, photo viewer) that stay dark under light themes. Two exceptions: `/stories/`, where
-// Comet wraps the whole push-view (sidebar included) in a nested `.__fb-dark-mode` layer while
-// the viewer stage (`[role="main"]`) stays always-dark; and pages whose mode
-// `set-display-mode` aligned to a dark theme, where nested dark wrappers follow the page.
-const FB_NESTED_DARK_THEATER = `html:not([${FB_STORIES_ATTR}="1"], ${FB_SYNCED_DARK}) body .__fb-dark-mode`;
+// Nested `div.__fb-dark-mode` wrappers under a light page are always forced-dark media
+// stages/controls (Stories stage, Reels, photo viewer) that stay dark under light themes.
+// On a dark page, two exceptions drop the guard: `/stories/` (where Comet wraps the sidebar
+// chrome in a nested `.__fb-dark-mode` layer while the viewer stage stays always-dark) and
+// pages whose mode `set-display-mode` aligned to a dark theme, where nested dark wrappers
+// follow the page.
+const FB_NESTED_DARK_THEATER_LIST = [
+  'html.__fb-light-mode body .__fb-dark-mode',
+  `html:not(.__fb-light-mode, [${FB_STORIES_ATTR}="1"], ${FB_SYNCED_DARK}) body .__fb-dark-mode`,
+] as const;
 // Comet repeats the page's own mode class on portaled layer roots (post/comment dialogs),
 // each comment and the comment box, and each wrapper re-declares Facebook's tokens, so the
 // theme must reach them too. A light page always qualifies; a dark page only once
@@ -37,17 +47,24 @@ const FB_DIALOG_MIRRORS = [
   `${FB_SYNCED_DARK_PAGE} [role="dialog"] .__fb-dark-mode`,
 ].join(',\n');
 const FB_THEATER_SCOPE_LIST = [
-  FB_NESTED_DARK_THEATER,
+  ...FB_NESTED_DARK_THEATER_LIST,
   `${FB_THEATER_ROOT} [role="main"]`,
   `${FB_THEATER_ROOT} [role="dialog"]`,
-  FB_STORIES_STAGE,
+  ...FB_STORIES_STAGE_LIST,
 ] as const;
 const FB_THEATER_SCOPES = [
   ...FB_THEATER_SCOPE_LIST,
-  `${FB_STORIES_STAGE} .__fb-dark-mode`,
-  `${FB_STORIES_STAGE} .__fb-light-mode`,
+  ...FB_STORIES_STAGE_LIST.flatMap((stage) => [
+    `${stage} .__fb-dark-mode`,
+    `${stage} .__fb-light-mode`,
+  ]),
 ].join(',\n');
-const FB_THEATER_CANVAS_SELECTORS = `${FB_THEATER_ROOT},\n${FB_THEATER_ROOT} body,\n${FB_THEATER_ROOT} [role="main"],\n${FB_STORIES_STAGE}`;
+const FB_THEATER_CANVAS_SELECTORS = [
+  FB_THEATER_ROOT,
+  `${FB_THEATER_ROOT} body`,
+  `${FB_THEATER_ROOT} [role="main"]`,
+  ...FB_STORIES_STAGE_LIST,
+].join(',\n');
 
 const FB_DARK_FILTER_PRIMARY_ICON = 'invert(89%) sepia(6%) hue-rotate(185deg)';
 const FB_DARK_FILTER_SECONDARY_ICON =
@@ -232,7 +249,7 @@ export const facebookThemeMapping: SiteThemeMapping = {
       rules.push(
         ...FB_THEATER_DARK_RULES,
         `[data-video-id],
-${FB_STORIES_STAGE} [data-id] {
+${FB_STORIES_STAGE_LIST.map((stage) => `${stage} [data-id]`).join(',\n')} {
   --primary-icon: #ffffff !important;
   --secondary-icon: rgba(255, 255, 255, 0.82) !important;
   --primary-text: #ffffff !important;
@@ -279,7 +296,7 @@ ${FB_STORIES_STAGE} [data-id] {
     extraRevealCss: (p, { cardAlpha, popupAlpha, surfaceBg }) => {
       const popBg = hexWithAlpha(p?.surface ?? surfaceBg, popupAlpha);
       const nonTheaterDialogSel = [
-        `html:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *)`,
+        `html:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]:not(.__fb-dark-mode, .__fb-dark-mode *, ${FB_STORIES_STAGE_SEL}, ${FB_STORIES_STAGE_SEL} *)`,
         `${FB_SYNCED_DARK_PAGE}:not([${FB_THEATER_ATTR}="1"]) [role="dialog"]`,
       ].join(',\n');
       const dialogSel = p

@@ -14,6 +14,7 @@ import { PageBridge } from '../core/bridge';
 import { defineFeature as defineCoreFeature } from '../core/feature';
 import { IDENTITY_RESOLVER, isLocatorSpec, Locators, readLocatorOverrides } from '../core/locator';
 import { pageWatcher } from '../core/page-watcher';
+import { isOwnUiElement } from '../core/surface';
 import { mountHomeLeftRail, mountHomeRightRail, setHomeFeed } from './home-rails';
 import { setKeepFeedPosts } from './keep-feed-posts';
 import { isReelPageType, pageContext } from './page';
@@ -23,6 +24,7 @@ import { Posts } from './posts';
 import * as selectors from './selectors';
 import { postSponsored, rightRailSponsored } from './sponsored';
 import { setStopFeedRefresh } from './stop-feed-refresh';
+import { findStoriesStage, isStoriesStageTrigger } from './stories';
 import { videoSources } from './video-sources';
 import { Videos } from './videos';
 
@@ -32,6 +34,9 @@ export const FB_THEATER_ATTR = 'data-fs-fb-theater';
 /** Document root marker stamped on Facebook Stories routes (`/stories/`). */
 export const FB_STORIES_ATTR = 'data-fs-fb-stories';
 
+/** Element marker stamped on Facebook's Stories viewer media stage (direct or push-view dialog). */
+export const FB_STORIES_STAGE_ATTR = 'data-fs-fb-stories-stage';
+
 function syncFlagAttr(root: Element, attr: string, active: boolean): void {
   if (active) {
     if (root.getAttribute(attr) !== '1') {
@@ -40,6 +45,96 @@ function syncFlagAttr(root: Element, attr: string, active: boolean): void {
   } else if (root.hasAttribute(attr)) {
     root.removeAttribute(attr);
   }
+}
+
+function watchFacebookRouteAttrs(env: DomEnvironment): () => void {
+  let stopStoriesStageWatch: (() => void) | undefined;
+  let markedStoriesStage: Element | null = null;
+  let storiesStageSyncQueued = false;
+
+  const clearMarkedStoriesStage = (): void => {
+    if (markedStoriesStage) {
+      markedStoriesStage.removeAttribute(FB_STORIES_STAGE_ATTR);
+      markedStoriesStage = null;
+    }
+  };
+
+  const syncStoriesStage = (): void => {
+    storiesStageSyncQueued = false;
+    const next = findStoriesStage(env.doc);
+    if (next !== markedStoriesStage) {
+      clearMarkedStoriesStage();
+      markedStoriesStage = next;
+    }
+    if (next) {
+      syncFlagAttr(next, FB_STORIES_STAGE_ATTR, true);
+    }
+  };
+
+  const scheduleStoriesStageSync = (): void => {
+    if (storiesStageSyncQueued) {
+      return;
+    }
+    storiesStageSyncQueued = true;
+    queueMicrotask(() => {
+      if (storiesStageSyncQueued && stopStoriesStageWatch) {
+        syncStoriesStage();
+      }
+    });
+  };
+
+  const setStoriesStageWatchActive = (active: boolean): void => {
+    if (!active) {
+      storiesStageSyncQueued = false;
+      stopStoriesStageWatch?.();
+      stopStoriesStageWatch = undefined;
+      clearMarkedStoriesStage();
+      return;
+    }
+    syncStoriesStage();
+    if (stopStoriesStageWatch) {
+      return;
+    }
+    stopStoriesStageWatch = env.watcher.watchTree({
+      added: (el) => {
+        if (storiesStageSyncQueued || isOwnUiElement(el)) {
+          return;
+        }
+        if (!markedStoriesStage?.isConnected || isStoriesStageTrigger(el)) {
+          scheduleStoriesStageSync();
+        }
+      },
+      removed: (el) => {
+        if (storiesStageSyncQueued || isOwnUiElement(el)) {
+          return;
+        }
+        if (!markedStoriesStage || el === markedStoriesStage || !markedStoriesStage.isConnected) {
+          scheduleStoriesStageSync();
+        }
+      },
+    });
+  };
+
+  const syncRouteAttrs = (): void => {
+    const root = env.doc.documentElement;
+    if (!root) {
+      return;
+    }
+    const type = pageContext().type;
+    const isStories = type === 'stories';
+    syncFlagAttr(root, FB_THEATER_ATTR, isReelPageType(type));
+    syncFlagAttr(root, FB_STORIES_ATTR, isStories);
+    setStoriesStageWatchActive(isStories);
+  };
+
+  syncRouteAttrs();
+  const stopRouteAttrs = env.watcher.onUrlChange(syncRouteAttrs, { phase: 'teardown' });
+  return () => {
+    stopRouteAttrs();
+    setStoriesStageWatchActive(false);
+    env.doc.documentElement?.removeAttribute(FB_THEATER_ATTR);
+    env.doc.documentElement?.removeAttribute(FB_STORIES_ATTR);
+  };
 }
 
 /**
@@ -339,21 +434,9 @@ export function createPage(
   const posts = new Posts(locate);
   const bridge = new PageBridge(installPageWorld, { reconnectOnReady: Boolean(env) });
   if (env) {
-    const syncRouteAttrs = (): void => {
-      const root = env.doc.documentElement;
-      if (!root) {
-        return;
-      }
-      const type = pageContext().type;
-      syncFlagAttr(root, FB_THEATER_ATTR, isReelPageType(type));
-      syncFlagAttr(root, FB_STORIES_ATTR, type === 'stories');
-    };
-    syncRouteAttrs();
-    const stopRouteAttrs = env.watcher.onUrlChange(syncRouteAttrs);
+    const stopRouteAttrs = watchFacebookRouteAttrs(env);
     env.scope.add(() => {
       stopRouteAttrs();
-      env.doc.documentElement?.removeAttribute(FB_THEATER_ATTR);
-      env.doc.documentElement?.removeAttribute(FB_STORIES_ATTR);
       stopOverrides();
       posts.dispose();
       bridge.dispose();

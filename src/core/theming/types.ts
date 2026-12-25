@@ -1,3 +1,4 @@
+import type { PageWatcher, WatchHandlers } from '../page-watcher';
 import type { ThemeEffectsConfig } from '../theme-effects/model';
 import type { CompiledTheme, LayoutTokens, SiteId } from '../theme-engine/types';
 import { OWN_ATTR } from '../surface';
@@ -363,6 +364,52 @@ export interface SiteThemeMapping {
   readonly adaptive?: AdaptiveThemeMappingOptions;
 }
 
+function scanTopLevelSelector(
+  selector: string,
+  visit: (ch: string, index: number) => boolean | void,
+): void {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i] ?? '';
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+    } else if (ch === '[') {
+      bracketDepth++;
+    } else if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+    } else if (parenDepth === 0 && bracketDepth === 0 && visit(ch, i)) {
+      return;
+    }
+  }
+}
+
+function hasTopLevelComma(selector: string): boolean {
+  let found = false;
+  scanTopLevelSelector(selector, (ch) => {
+    if (ch === ',') {
+      found = true;
+      return true;
+    }
+  });
+  return found;
+}
+
 /**
  * Splits `mediaPreserveSelectors` into self-or-ancestor selectors (`S`),
  * strict-ancestor container bases (`S` stripped from `S *` not already in `self`),
@@ -383,7 +430,7 @@ export function splitMediaPreserveSelectors(selectors?: readonly string[]): {
     if (!trimmed) {
       continue;
     }
-    if (trimmed.endsWith(' *') && !trimmed.includes(',')) {
+    if (trimmed.endsWith(' *') && !hasTopLevelComma(trimmed)) {
       const base = trimmed.slice(0, -2).trim();
       if (base && !/[>+~]$/.test(base)) {
         strictBases.push(base);
@@ -395,4 +442,78 @@ export function splitMediaPreserveSelectors(selectors?: readonly string[]): {
   const self = [...selfSet];
   const strictChildren = [...new Set(strictBases.filter((base) => !selfSet.has(base)))];
   return { self, strictChildren, allBases: [...self, ...strictChildren] };
+}
+
+const DYNAMIC_PRESERVE_ATTR_RE = /\[\s*(data-fs-[a-z0-9_-]+)(?:\s*=[^\]]*)?\s*\]/gi;
+const ROOT_COMPOUND_RE = /^(?:html|:root)(?:$|[.#[:])/i;
+
+function lastCompoundSelector(selector: string): string {
+  let lastCombinator = -1;
+  scanTopLevelSelector(selector, (ch, index) => {
+    if (ch === ' ' || ch === '\t' || ch === '>' || ch === '+' || ch === '~') {
+      lastCombinator = index;
+    }
+  });
+  return selector.slice(lastCombinator + 1).trim();
+}
+
+/**
+ * Extracts Feed Sanity element-level preserve marker attributes (`data-fs-*`)
+ * from the target compound of `mediaPreserveSelectors`, excluding root-only
+ * `html[...]` / `:root[...]` flags already synced on route changes.
+ */
+export function extractDynamicPreserveAttrs(selectors?: readonly string[]): readonly string[] {
+  const { allBases } = splitMediaPreserveSelectors(selectors);
+  if (allBases.length === 0) {
+    return [];
+  }
+  const attrs = new Set<string>();
+  for (const base of allBases) {
+    const tail = lastCompoundSelector(base);
+    if (!tail || ROOT_COMPOUND_RE.test(tail)) {
+      continue;
+    }
+    for (const match of tail.matchAll(DYNAMIC_PRESERVE_ATTR_RE)) {
+      const name = match[1]?.toLowerCase();
+      if (name) {
+        attrs.add(name);
+      }
+    }
+  }
+  return [...attrs];
+}
+
+/**
+ * Watches dynamic element-level `data-fs-*` preserve marker attributes on a
+ * shared `PageWatcher`, skipping the synchronous initial replay of already-marked
+ * elements so callers that just synced the document do not schedule duplicate work.
+ */
+export function watchDynamicPreserveAttrs(
+  watcher: Pick<PageWatcher, 'watch'>,
+  attrs: readonly string[],
+  handlers: WatchHandlers,
+): (() => void) | undefined {
+  if (attrs.length === 0) {
+    return undefined;
+  }
+  let initializing = true;
+  const stop = watcher.watch(
+    attrs.map((attr) => `[${attr}]`).join(', '),
+    {
+      ...(handlers.added
+        ? {
+            added: (el) => {
+              if (!initializing) {
+                handlers.added?.(el);
+              }
+            },
+          }
+        : {}),
+      ...(handlers.changed ? { changed: handlers.changed } : {}),
+      ...(handlers.removed ? { removed: handlers.removed } : {}),
+    },
+    { attributes: attrs },
+  );
+  initializing = false;
+  return stop;
 }

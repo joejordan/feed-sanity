@@ -602,6 +602,50 @@ export function isOppositePolarityNeutral(
   return colorScheme === 'light' ? lch.L < 0.42 : lch.L > 0.8;
 }
 
+/**
+ * True when a dark color sits on a confirmed light host under a light theme —
+ * intentional dark islands (video/Stories stages, media lightboxes, dark tooltips)
+ * that Layers 1, 2, and 3 must preserve rather than wash out to light surfaces.
+ */
+export function isPreservedLightHostDarkSurface(
+  color: RgbaColor,
+  hostScheme: ThemeColorScheme | undefined,
+  themeScheme: ThemeColorScheme,
+  oklch?: OklchColor,
+): boolean {
+  return (
+    hostScheme === 'light' && themeScheme === 'light' && colorSchemeOf(color, oklch) === 'dark'
+  );
+}
+
+/**
+ * Single cross-layer predicate for whether an opaque neutral surface is an
+ * unthemed opposite-polarity leak that Layer 2 should heal and Layer 3 should flag.
+ *
+ * Keeps Layer 2 (`healer.ts`) and Layer 3 (`audit.ts`) aligned with Layer 1
+ * (`mapHostNeutralToPalette`): dark islands on a confirmed light host under a
+ * light theme return `false`, while unconfirmed (`hostScheme === undefined`),
+ * cross-polarity, and dark-on-dark stray light surfaces fall through to
+ * `isOppositePolarityNeutral`.
+ */
+export function isOppositePolaritySurfaceLeak(
+  color: RgbaColor,
+  hostScheme: ThemeColorScheme | undefined,
+  themeScheme: ThemeColorScheme,
+  oklch?: OklchColor,
+  maxChroma = DEFAULT_NEUTRAL_MAX_CHROMA,
+): boolean {
+  if (color.a < 0.5) {
+    return false;
+  }
+  // On a confirmed light host under a light theme, every neutral matching `L < 0.42`
+  // is a dark surface (`isPreservedLightHostDarkSurface`), so short-circuit before OKLCH.
+  if (hostScheme === 'light' && themeScheme === 'light') {
+    return false;
+  }
+  return isOppositePolarityNeutral(color, themeScheme, oklch, maxChroma);
+}
+
 /** Shortest angular distance between two hues in degrees (`0..180`). */
 function hueDistance(a: number, b: number): number {
   const diff = Math.abs(a - b) % 360;
@@ -1196,6 +1240,10 @@ export function mapHostNeutralToPalette(
 
   let baseHex: string;
   if (kind === 'background') {
+    // Explicit cross-layer guardrail matching Layer 2/3 (even if `surfaceAltCutoff` changes).
+    if (isPreservedLightHostDarkSurface(color, hostScheme, palette.colorScheme, lch)) {
+      return null;
+    }
     const bgCutoff = hostScheme === 'dark' ? CANVAS_BG_CUTOFF_DARK : CANVAS_BG_CUTOFF_LIGHT;
     const surfaceCutoff = hostScheme === 'dark' ? 0.32 : 0.07;
     const surfaceAltCutoff = hostScheme === 'dark' ? 0.55 : 0.25;

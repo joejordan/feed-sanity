@@ -14,7 +14,7 @@ import type { ThemeColorScheme, ThemePalette } from './types';
 import { containsAcrossShadows } from '../dom';
 import { describeDiagnosticElement } from '../pii';
 import {
-  isOppositePolarityNeutral,
+  isOppositePolaritySurfaceLeak,
   parseCssColor,
   rgbaContrastRatio,
   sameRgbaApprox,
@@ -252,11 +252,19 @@ export function auditThemeCoverage(
       }
     }
 
-    // 2. Check opposite-polarity opaque neutral surface leaks (excluding compact high-contrast CTAs
-    //    and surfaces explicitly matching the user's chosen palette colors).
+    // 2. Check opposite-polarity opaque neutral surface leaks (excluding compact high-contrast CTAs,
+    //    surfaces matching the user's palette, and intentionally dark surfaces on a confirmed light
+    //    host under a light theme — via the shared Layer 1/2/3 polarity predicate).
     if (
       bg &&
-      isOppositePolarityNeutral(bg, palette.colorScheme, undefined, options.neutralMaxChroma) &&
+      bgAlpha >= 0.5 &&
+      isOppositePolaritySurfaceLeak(
+        bg,
+        options.hostScheme,
+        palette.colorScheme,
+        undefined,
+        options.neutralMaxChroma,
+      ) &&
       !matchesPaletteSurface(bg) &&
       !isIntentionalInvertedPill(
         el,
