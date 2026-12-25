@@ -146,9 +146,17 @@ export const YT_VIDEO_CONTROLS = anyOf('yt-video-controls', [
 /** Live Chat text message rows scoped strictly to `#items` (excludes nested pinned banner copies). */
 export const YT_LIVE_CHAT_MESSAGE_SELECTOR = '#items yt-live-chat-text-message-renderer';
 
-/** Live Chat monetization rows & ticker inside `iframe#chatframe`. */
-export const YT_LIVE_CHAT_PAID_SELECTOR =
-  '#items yt-live-chat-paid-message-renderer, #items yt-gift-message-view-model, yt-live-chat-ticker-renderer';
+/** Live Chat monetization rows (Super Chats, Super Stickers, memberships/gifts, donations, Jewels) & ticker inside `iframe#chatframe`. */
+export const YT_LIVE_CHAT_PAID_SELECTOR = [
+  '#items yt-live-chat-paid-message-renderer',
+  '#items yt-live-chat-paid-sticker-renderer',
+  '#items yt-live-chat-membership-item-renderer',
+  '#items ytd-sponsorships-live-chat-gift-purchase-announcement-renderer',
+  '#items ytd-sponsorships-live-chat-gift-redemption-announcement-renderer',
+  '#items yt-live-chat-donation-announcement-renderer',
+  '#items yt-gift-message-view-model',
+  'yt-live-chat-ticker-renderer',
+].join(', ');
 
 /** Live Chat floating emoji reactions inside `iframe#chatframe`. */
 export const YT_LIVE_CHAT_REACTIONS_SELECTOR =

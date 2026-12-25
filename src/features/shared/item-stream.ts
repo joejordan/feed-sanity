@@ -218,7 +218,8 @@ export interface DomItemStream<Item extends FilterableItem> extends ItemFilterSo
  * `DomEnvironment.watch`. Starts watching when the first subscriber attaches
  * and tears down all observers automatically when the last subscriber leaves.
  */
-function isHtmlElement(el: Element | null): el is HTMLElement {
+/** True when `el` is a non-null HTML element (has `style` and `nodeType === 1`). */
+export function isHtmlElement(el: Element | null): el is HTMLElement {
   return el !== null && el.nodeType === 1 && 'style' in el;
 }
 

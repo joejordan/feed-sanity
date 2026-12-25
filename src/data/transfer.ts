@@ -8,6 +8,7 @@ import type { ReadHistory } from '../facebook/read-history';
 import type { SavedVideoSpeed } from '../sites/x/features/video-speed-model';
 import { readFilters } from '../core/filter-types';
 import { readLocatorOverrides } from '../core/locator';
+import { isValidOptionValue } from '../core/options';
 import { isRecord } from '../core/storage';
 import {
   analyzeThemeDocument,
@@ -66,9 +67,6 @@ export type ParsedBackup =
       readonly ok: false;
       readonly error: string;
     };
-
-const isValidChoice = (spec: OptionSpec, value: OptionValue): boolean =>
-  !spec.choices || spec.choices.some((choice) => choice.value === value);
 
 /** Serializes all current options, filters, theme, custom locator overrides, and optional global data as pretty-printed JSON. */
 export function exportBackup({
@@ -157,19 +155,29 @@ export function parseBackup(text: string, specs: readonly [string, OptionSpec][]
     if (!isRecord(raw.options)) {
       return { ok: false, error: '"options" must be a JSON object.' };
     }
+    const rawPrimitives: Record<string, OptionValue> = {};
     for (const [key, value] of Object.entries(raw.options)) {
-      const spec = specByKey.get(key);
       if (
-        spec &&
-        !spec.noBackup &&
-        (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') &&
-        typeof value === typeof spec.default &&
-        (typeof value !== 'number' || Number.isFinite(value)) &&
-        isValidChoice(spec, value)
+        typeof value === 'boolean' ||
+        typeof value === 'string' ||
+        (typeof value === 'number' && Number.isFinite(value))
       ) {
+        rawPrimitives[key] = value;
+      }
+      const spec = specByKey.get(key);
+      if (spec && !spec.noBackup && isValidOptionValue(spec, value)) {
         parsedOptions[key] = value;
       } else {
         skippedOptions++;
+      }
+    }
+    for (const [key, spec] of specByKey) {
+      if (spec.noBackup || !spec.migrate || Object.hasOwn(raw.options, key)) {
+        continue;
+      }
+      const migrated = spec.migrate(rawPrimitives);
+      if (isValidOptionValue(spec, migrated)) {
+        parsedOptions[key] = migrated;
       }
     }
   }

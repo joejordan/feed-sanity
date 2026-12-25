@@ -338,4 +338,102 @@ describe('Options', () => {
       asyncScope.dispose();
     });
   });
+
+  describe('migrate', () => {
+    it('reads migrated values from legacy keys until overwritten, reacts to external legacy updates, and ignores invalid migrated values', async () => {
+      await browser.storage.local.set({ '42/options': { legacy_flag: true } });
+      const options = new Options(extensionStore, '42/options');
+      options.register({
+        mode: {
+          section: 'General',
+          title: 'Mode',
+          description: '',
+          default: 'off',
+          choices: [
+            { value: 'off', label: 'Off' },
+            { value: 'on', label: 'On' },
+          ],
+          migrate: (saved) => {
+            if (saved.legacy_flag === true) {
+              return 'on';
+            }
+            if (saved.legacy_flag === 'bogus') {
+              return 'invalid-choice';
+            }
+          },
+        },
+      });
+      await options.load();
+
+      expect(options.get('mode')).toBe('on');
+
+      const seen: unknown[] = [];
+      options.watch('mode', (val) => seen.push(val));
+      expect(seen).toEqual(['on']);
+
+      // External update clearing legacy key reverts to default and notifies watchers.
+      await browser.storage.local.set({ '42/options': { legacy_flag: false } });
+      expect(options.get('mode')).toBe('off');
+      expect(seen).toEqual(['on', 'off']);
+
+      // Invalid migrated value falls back to default.
+      await browser.storage.local.set({ '42/options': { legacy_flag: 'bogus' } });
+      expect(options.get('mode')).toBe('off');
+
+      // Explicit set permanently overrides legacy keys.
+      await browser.storage.local.set({ '42/options': { legacy_flag: true } });
+      expect(options.get('mode')).toBe('on');
+      await options.set('mode', 'off');
+      expect(options.get('mode')).toBe('off');
+      expect(await browser.storage.local.get('42/options')).toEqual({
+        '42/options': { legacy_flag: true, mode: 'off' },
+      });
+    });
+
+    it('keeps watchers synchronized when target and legacy keys change in the same external update', async () => {
+      await browser.storage.local.set({
+        '43/options': { mode: 'off', legacy_flag: true },
+      });
+      const options = new Options(extensionStore, '43/options');
+      options.register({
+        mode: {
+          section: 'General',
+          title: 'Mode',
+          description: '',
+          default: 'off',
+          choices: [
+            { value: 'off', label: 'Off' },
+            { value: 'on', label: 'On' },
+            { value: 'alt', label: 'Alt' },
+          ],
+          migrate: (saved) => (saved.legacy_flag === true ? 'on' : undefined),
+        },
+      });
+      await options.load();
+
+      const seen: unknown[] = [];
+      options.watch('mode', (val) => seen.push(val));
+      expect(seen).toEqual(['off']);
+
+      // Simultaneous reset (`{ mode: 'off', legacy_flag: true } -> {}`) must NOT emit a transient `'on'`.
+      await browser.storage.local.set({ '43/options': {} });
+      expect(options.get('mode')).toBe('off');
+      expect(seen).toEqual(['off']);
+
+      // Overwriting `{ mode: 'alt' } -> { legacy_flag: true }` must deliver the final migrated `'on'`.
+      await browser.storage.local.set({ '43/options': { mode: 'alt' } });
+      expect(seen).toEqual(['off', 'alt']);
+      await browser.storage.local.set({ '43/options': { legacy_flag: true } });
+      expect(options.get('mode')).toBe('on');
+      expect(seen).toEqual(['off', 'alt', 'on']);
+
+      // Materializing `{ legacy_flag: true } -> { legacy_flag: false, mode: 'on' }` keeps the same
+      // effective value and must NOT emit a duplicate notification.
+      await browser.storage.local.set({
+        '43/options': { legacy_flag: false, mode: 'on' },
+      });
+      expect(options.get('mode')).toBe('on');
+      expect(seen).toEqual(['off', 'alt', 'on']);
+    });
+  });
 });

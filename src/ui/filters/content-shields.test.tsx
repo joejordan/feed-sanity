@@ -12,7 +12,11 @@ import {
   FB_POST_SHIELD_KEYS,
 } from '../../features/post-filters/content-shields';
 import { FACEBOOK_FILTER_SCHEMA } from '../../features/post-filters/schema';
-import { buildContentShieldOptionSpecs } from '../../features/shared/content-shields';
+import {
+  buildContentShieldOptionSpecs,
+  contentShieldKeys,
+  liveChatShieldScopeConfig,
+} from '../../features/shared/content-shields';
 import {
   TRUTHSOCIAL_CONTENT_SHIELDS_CONFIG,
   TS_POST_SHIELD_KEYS,
@@ -20,6 +24,12 @@ import {
   TS_REPLY_SHIELD_KEYS,
 } from '../../sites/truthsocial/content-shields';
 import { TRUTHSOCIAL_FILTER_SCHEMA } from '../../sites/truthsocial/filter-schema';
+import {
+  YOUTUBE_CONTENT_SHIELDS_CONFIG,
+  YT_COMMENT_SHIELD_KEYS,
+  YT_LIVE_CHAT_SHIELD_KEYS,
+} from '../../sites/youtube/content-shields';
+import { YOUTUBE_FILTER_SCHEMA } from '../../sites/youtube/filter-schema';
 import { ContentShields } from './content-shields';
 import { createFiltersPanel, SiteFiltersPanel } from './filters-panel';
 
@@ -261,5 +271,80 @@ describe('ContentShields', () => {
 
     const tagOnlyItem = (panel.searchItems?.() ?? []).find((item) => item.id === 'shield:tag-only');
     expect(tagOnlyItem?.title).toBe('Hide tag-only posts');
+  });
+
+  it('renders capability-scoped Live Chat tab alongside Comments on YouTube and filters search items for live-chat-only sites', async () => {
+    const user = userEvent.setup();
+    const store = inMemoryStore();
+    const options = new Options(store, 'v2/youtube/test/options');
+    const liveChatScope = YOUTUBE_CONTENT_SHIELDS_CONFIG.scopes[1]!;
+    options.register({
+      ...buildContentShieldOptionSpecs(YT_COMMENT_SHIELD_KEYS, {
+        section: 'Filtering',
+        group: 'Content shields',
+        nounSingular: 'comment',
+        nounPlural: 'comments',
+      }),
+      ...buildContentShieldOptionSpecs(YT_LIVE_CHAT_SHIELD_KEYS, {
+        section: 'Filtering',
+        group: 'Content shields',
+        nounSingular: 'message',
+        nounPlural: 'messages',
+        ...(liveChatScope.capabilities ? { capabilities: liveChatScope.capabilities } : {}),
+      }),
+    });
+    await options.load();
+
+    render(<ContentShields config={YOUTUBE_CONTENT_SHIELDS_CONFIG} options={options} />);
+
+    // Comments tab shows full shield controls.
+    expect(screen.getByText('Photos & Videos')).toBeTruthy();
+    expect(screen.getByText('Links')).toBeTruthy();
+
+    // Switching to Live Chat tab hides unsupported media/link/tag/mention rows and projects presets.
+    await user.click(screen.getByRole('button', { name: /Live Chat/i }));
+    expect(screen.queryByText('Photos & Videos')).toBeNull();
+    expect(screen.queryByText('Links')).toBeNull();
+    expect(screen.queryByText('Block @mention spam')).toBeNull();
+    expect(screen.getByText('Emojis')).toBeTruthy();
+    expect(screen.getByText('Minimum written words')).toBeTruthy();
+    expect(screen.getByText('Hide emoji-only messages.')).toBeTruthy();
+
+    // Applying Text-First preset on Live Chat sets emojiMode = 'limit' and minWords = 3 without touching unsupported keys.
+    await user.click(screen.getByRole('button', { name: /Text-First/i }));
+    await waitFor(() => {
+      expect(options.get(YT_LIVE_CHAT_SHIELD_KEYS.emojiMode)).toBe('limit');
+      expect(options.get(YT_LIVE_CHAT_SHIELD_KEYS.maxEmojis)).toBe(3);
+      expect(options.get(YT_LIVE_CHAT_SHIELD_KEYS.minWords)).toBe(3);
+    });
+
+    // Mixed-capability YouTube config only targets Comments for `shield:tag-only` (not Live Chat messages).
+    const ytData = new SavedData(store, 'v2/youtube/test');
+    const ytPanel = createFiltersPanel(ytData, YOUTUBE_FILTER_SCHEMA, {
+      shields: YOUTUBE_CONTENT_SHIELDS_CONFIG,
+    });
+    await ytPanel.ready;
+    const ytTagOnly = (ytPanel.searchItems?.() ?? []).find((item) => item.id === 'shield:tag-only');
+    expect(ytTagOnly?.title).toBe('Hide tag-only comments');
+
+    // Live-chat-only site (e.g. Kick/Twitch) only indexes supported shield search items.
+    const liveChatOnlyKeys = contentShieldKeys('kick_chat', 'kick_chat_keywords');
+    const data = new SavedData(store, 'v2/kick/test');
+    const panel = createFiltersPanel(data, YOUTUBE_FILTER_SCHEMA, {
+      shields: {
+        siteName: 'Kick',
+        scopes: [liveChatShieldScopeConfig(liveChatOnlyKeys)],
+      },
+    });
+    await panel.ready;
+    const shieldIds = (panel.searchItems?.() ?? [])
+      .filter((item) => item.id.startsWith('shield:'))
+      .map((item) => item.id);
+    expect(shieldIds).toEqual([
+      'shield:presets',
+      'shield:emojis',
+      'shield:min-words',
+      'shield:keywords',
+    ]);
   });
 });

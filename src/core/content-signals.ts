@@ -10,6 +10,7 @@ import {
   classifyEmojiText,
   countWrittenWords,
   DEFAULT_EMOJI_SPAM_MAX,
+  isEmojiOnlyText,
   normalizeEmojiSpamMax,
 } from './emoji';
 import { Listeners } from './listeners';
@@ -23,6 +24,68 @@ export type LinkFilterMode = 'allow' | 'external' | 'all';
 export type EmojiFilterMode = 'allow' | 'emoji-only' | 'limit';
 export type ContentShieldPresetId = 'clean' | 'anti-spam' | 'text-first';
 export type UrlScopeKind = 'internal' | 'external' | 'ignored';
+export type ContentShieldCapability =
+  | 'media'
+  | 'links'
+  | 'tagOnly'
+  | 'mentions'
+  | 'emojis'
+  | 'minWords';
+
+const ALL_CONTENT_SHIELD_CAPABILITIES: readonly ContentShieldCapability[] = [
+  'media',
+  'links',
+  'tagOnly',
+  'mentions',
+  'emojis',
+  'minWords',
+];
+
+export const LIVE_CHAT_SHIELD_CAPABILITIES: readonly ContentShieldCapability[] = [
+  'emojis',
+  'minWords',
+];
+
+/** True when `capabilities` is omitted (all shields enabled) or includes `cap`. */
+export function hasShieldCapability(
+  capabilities: readonly ContentShieldCapability[] | undefined,
+  cap: ContentShieldCapability,
+): boolean {
+  return capabilities === undefined || capabilities.includes(cap);
+}
+
+function isFullCapabilitySet(
+  capabilities: readonly ContentShieldCapability[] | undefined,
+): boolean {
+  if (capabilities === undefined) {
+    return true;
+  }
+  return ALL_CONTENT_SHIELD_CAPABILITIES.every((cap) => capabilities.includes(cap));
+}
+
+/** Neutralizes shield dimensions outside `capabilities` while preserving supported settings. */
+export function projectContentShieldState(
+  state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
+): ContentShieldState {
+  if (isFullCapabilitySet(capabilities)) {
+    return state;
+  }
+  return {
+    mediaMode: hasShieldCapability(capabilities, 'media') ? state.mediaMode : 'allow',
+    linkMode: hasShieldCapability(capabilities, 'links') ? state.linkMode : 'allow',
+    hideTagOnly: hasShieldCapability(capabilities, 'tagOnly') ? state.hideTagOnly : false,
+    limitMentions: hasShieldCapability(capabilities, 'mentions') ? state.limitMentions : false,
+    maxMentions: hasShieldCapability(capabilities, 'mentions')
+      ? state.maxMentions
+      : DEFAULT_MENTION_SPAM_MAX,
+    emojiMode: hasShieldCapability(capabilities, 'emojis') ? state.emojiMode : 'allow',
+    maxEmojis: hasShieldCapability(capabilities, 'emojis')
+      ? state.maxEmojis
+      : DEFAULT_EMOJI_SPAM_MAX,
+    minWords: hasShieldCapability(capabilities, 'minWords') ? state.minWords : 0,
+  };
+}
 
 export interface ContentShieldState {
   readonly mediaMode: MediaFilterMode;
@@ -36,8 +99,10 @@ export interface ContentShieldState {
 }
 
 export interface ContentSignalsInput {
-  /** Post/reply body with @mentions, #hashtags, and inline URLs already excluded. */
+  /** Post/reply/message body with @mentions, #hashtags, and inline URLs already excluded. */
   readonly writtenText: string;
+  /** Optional count of custom emote `<img>` elements already counted outside `writtenText`. */
+  readonly extraEmojiCount?: number;
   readonly hasImage: boolean;
   readonly hasVideo: boolean;
   readonly isQuoted: boolean;
@@ -137,6 +202,64 @@ export const CONTENT_SHIELD_PRESETS: readonly ContentShieldPreset[] = [
     },
   },
 ];
+
+function formatShieldClauses(
+  state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
+  minWordsUnit = 'words',
+): string[] {
+  const clauses: string[] = [];
+  if (state.mediaMode !== 'allow' && hasShieldCapability(capabilities, 'media')) {
+    clauses.push(state.mediaMode === 'media-only' ? 'media-only' : 'all photos & videos');
+  }
+  if (state.linkMode !== 'allow' && hasShieldCapability(capabilities, 'links')) {
+    clauses.push(state.linkMode === 'external' ? 'external links' : 'all links');
+  }
+  if (state.hideTagOnly && hasShieldCapability(capabilities, 'tagOnly')) {
+    clauses.push('tag-only');
+  }
+  if (state.limitMentions && hasShieldCapability(capabilities, 'mentions')) {
+    clauses.push(`> ${state.maxMentions} @mentions`);
+  }
+  if (state.emojiMode !== 'allow' && hasShieldCapability(capabilities, 'emojis')) {
+    clauses.push(state.emojiMode === 'emoji-only' ? 'emoji-only' : `> ${state.maxEmojis} emojis`);
+  }
+  if (state.minWords > 0 && hasShieldCapability(capabilities, 'minWords')) {
+    clauses.push(`< ${state.minWords} ${minWordsUnit}`);
+  }
+  return clauses;
+}
+
+/**
+ * Returns built-in Content Shield presets projected onto `capabilities`.
+ * Full-capability scopes receive `CONTENT_SHIELD_PRESETS` verbatim; subset scopes
+ * (such as Live Chat) receive projected states and capability-accurate descriptions.
+ */
+export function getContentShieldPresets(
+  capabilities?: readonly ContentShieldCapability[],
+  nounPlural = 'messages',
+): readonly ContentShieldPreset[] {
+  if (isFullCapabilitySet(capabilities)) {
+    return CONTENT_SHIELD_PRESETS;
+  }
+  return CONTENT_SHIELD_PRESETS.map((preset) => {
+    const projected = projectContentShieldState(preset.state, capabilities);
+    const clauses = formatShieldClauses(projected, capabilities, 'written words');
+    let description: string;
+    if (clauses.length === 0) {
+      description = `Allow all ${nounPlural}; rely on muted words only.`;
+    } else if (clauses.length === 1) {
+      description = `Hide ${clauses[0]} ${nounPlural}.`;
+    } else {
+      description = `Hide ${nounPlural} with ${clauses.slice(0, -1).join(', ')} or ${clauses.at(-1)}.`;
+    }
+    return {
+      ...preset,
+      description,
+      state: projected,
+    };
+  });
+}
 
 const MEDIA_MODES: ReadonlySet<string> = new Set<MediaFilterMode>(['allow', 'media-only', 'all']);
 const LINK_MODES: ReadonlySet<string> = new Set<LinkFilterMode>(['allow', 'external', 'all']);
@@ -285,6 +408,167 @@ export function classifyUrl(
 }
 
 const BODY_NON_TEXT_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg']);
+const CHAT_EMOTE_ALT_RE = /^:[a-zA-Z0-9_+-]+:$/;
+const PLAIN_TEXT_MENTION_RE = /(^|[\s([{"'])@[\p{L}\p{N}_.-]+/gu;
+
+function stripPlainTextMentions(raw: string): { readonly text: string; readonly count: number } {
+  if (!raw.includes('@')) {
+    return { text: raw, count: 0 };
+  }
+  let count = 0;
+  const text = raw.replace(PLAIN_TEXT_MENTION_RE, (_match, prefix: string) => {
+    count++;
+    return prefix;
+  });
+  return { text, count };
+}
+
+function isEmoteLabel(raw: string | null): boolean {
+  const trimmed = raw?.trim() ?? '';
+  return trimmed.length > 0 && (CHAT_EMOTE_ALT_RE.test(trimmed) || isEmojiOnlyText(trimmed));
+}
+
+/**
+ * Shared live-chat custom-emote `<img>` heuristic covering YouTube, Kick, and Twitch
+ * emote conventions (`.emoji`, `.emote`, `[data-emoji-id]`, `[data-emote-id]`,
+ * `:shortcode:` alts, or Unicode-emoji alts/tooltips).
+ */
+export function isDefaultChatEmojiImage(img: Element): boolean {
+  if (
+    img.classList.contains('emoji') ||
+    img.classList.contains('emote') ||
+    img.hasAttribute('data-emoji-id') ||
+    img.hasAttribute('data-emote-id')
+  ) {
+    return true;
+  }
+  return (
+    isEmoteLabel(img.getAttribute('alt')) || isEmoteLabel(img.getAttribute('shared-tooltip-text'))
+  );
+}
+
+export interface LiveChatSignalsExtractOptions {
+  /** Predicate identifying custom emote `<img>` elements (defaults to `isDefaultChatEmojiImage`). */
+  readonly isEmojiImage?: (img: Element) => boolean;
+  /** Optional attribute whose element subtrees are skipped (e.g. `OWN_ATTR`). */
+  readonly skipAttr?: string;
+  /** Optional predicate whose matching element subtrees are skipped completely. */
+  readonly skipElement?: (el: Element) => boolean;
+  /** Optional predicate identifying `@mention` elements excluded from written word counts. */
+  readonly isMentionElement?: (el: Element) => boolean;
+  /** Whether to descend into open `ShadowRoot`s (defaults to `false`). */
+  readonly pierceShadow?: boolean;
+}
+
+/**
+ * Extracts canonical `ContentSignals` from one live-chat message body element
+ * across YouTube, Kick, or Twitch.
+ *
+ * Returns `null` when `container` has zero visible text and zero element children
+ * (e.g. an unhydrated Polymer/React row before message content mounts) so `minWords`
+ * never falsely hides unhydrated rows.
+ */
+export function extractLiveChatMessageSignals(
+  container: Element,
+  options: LiveChatSignalsExtractOptions = {},
+): ContentSignals | null {
+  let rawWritten = '';
+  let emoteCount = 0;
+  let hasNonEmojiImage = false;
+  let mentionCount = 0;
+  let linkCount = 0;
+
+  if (container.childElementCount === 0 && !(options.pierceShadow && container.shadowRoot)) {
+    rawWritten = (container.textContent ?? '').trim();
+    if (rawWritten.length === 0) {
+      return null;
+    }
+  } else {
+    const isEmojiImg = options.isEmojiImage ?? isDefaultChatEmojiImage;
+    const { skipAttr, skipElement, isMentionElement, pierceShadow = false } = options;
+    let firstText: string | null = null;
+    let writtenParts: string[] | undefined;
+    let hasContent = false;
+
+    const walk = (node: Node, isRoot: boolean): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const trimmed = node.nodeValue?.trim();
+        if (trimmed) {
+          hasContent = true;
+          if (firstText === null) {
+            firstText = trimmed;
+          } else {
+            writtenParts ??= [firstText];
+            writtenParts.push(trimmed);
+          }
+        }
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        return;
+      }
+      const el = node as Element;
+      if (
+        !isRoot &&
+        (BODY_NON_TEXT_TAGS.has(el.localName) ||
+          (skipAttr !== undefined && el.hasAttribute(skipAttr)) ||
+          skipElement?.(el) === true)
+      ) {
+        return;
+      }
+      const tag = el.localName;
+      if (tag === 'img') {
+        hasContent = true;
+        if (isEmojiImg(el)) {
+          emoteCount++;
+        } else {
+          hasNonEmojiImage = true;
+        }
+        return;
+      }
+      if (!isRoot && isMentionElement?.(el)) {
+        hasContent = true;
+        mentionCount++;
+        return;
+      }
+      if (!isRoot && tag === 'a' && el.hasAttribute('href')) {
+        hasContent = true;
+        linkCount++;
+        return;
+      }
+      for (let child = el.firstChild; child !== null; child = child.nextSibling) {
+        walk(child, false);
+      }
+      if (pierceShadow && el.shadowRoot) {
+        for (let child = el.shadowRoot.firstChild; child !== null; child = child.nextSibling) {
+          walk(child, false);
+        }
+      }
+    };
+
+    walk(container, true);
+
+    if (!hasContent) {
+      return null;
+    }
+    rawWritten = writtenParts ? writtenParts.join(' ') : (firstText ?? '');
+  }
+
+  const { text: writtenText, count: plainMentionCount } = stripPlainTextMentions(rawWritten);
+
+  return classifyContentSignals({
+    writtenText,
+    extraEmojiCount: emoteCount,
+    hasImage: hasNonEmojiImage,
+    hasVideo: false,
+    isQuoted: false,
+    hasLinkCard: false,
+    externalLinkCount: linkCount,
+    internalLinkCount: 0,
+    mentionCount: mentionCount + plainMentionCount,
+    hashtagCount: 0,
+  });
+}
 
 export interface BodySignalExtractOptions {
   /** Site hostname(s) considered internal (e.g. `['x.com', 'twitter.com']`). */
@@ -439,11 +723,13 @@ export function extractBodySignals(
  * or inline URLs).
  */
 export function classifyContentSignals(input: ContentSignalsInput): ContentSignals {
-  const { unicodeCount: emojiCount, hasOtherText } = classifyEmojiText(
+  const { unicodeCount, hasOtherText } = classifyEmojiText(
     input.writtenText,
     Number.POSITIVE_INFINITY,
   );
-  const wordCount = countWrittenWords(input.writtenText, emojiCount === 0);
+  const extraEmojiCount = Math.max(0, input.extraEmojiCount ?? 0);
+  const emojiCount = unicodeCount + extraEmojiCount;
+  const wordCount = hasOtherText ? countWrittenWords(input.writtenText, unicodeCount === 0) : 0;
   const hasMedia = input.hasImage || input.hasVideo;
   const externalLinkCount = Math.max(0, input.externalLinkCount);
   const internalLinkCount = Math.max(0, input.internalLinkCount);
@@ -488,61 +774,82 @@ export function classifyContentSignals(input: ContentSignalsInput): ContentSigna
 export function evaluateContentShields(
   signals: ContentSignals,
   state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
 ): ContentHideReason | null {
-  if (state.mediaMode === 'all' && signals.hasMedia) {
-    return signals.isMediaOnly ? 'media-only' : 'media';
+  if (state.mediaMode !== 'allow' && hasShieldCapability(capabilities, 'media')) {
+    if (state.mediaMode === 'all' && signals.hasMedia) {
+      return signals.isMediaOnly ? 'media-only' : 'media';
+    }
+    if (state.mediaMode === 'media-only' && signals.isMediaOnly) {
+      return 'media-only';
+    }
   }
-  if (state.mediaMode === 'media-only' && signals.isMediaOnly) {
-    return 'media-only';
+  if (state.linkMode !== 'allow' && hasShieldCapability(capabilities, 'links')) {
+    if (state.linkMode === 'external' && signals.hasExternalLink) {
+      return 'external-link';
+    }
+    if (state.linkMode === 'all' && signals.hasAnyLink) {
+      return signals.hasExternalLink ? 'external-link' : 'internal-link';
+    }
   }
-  if (state.linkMode === 'external' && signals.hasExternalLink) {
-    return 'external-link';
-  }
-  if (state.linkMode === 'all' && signals.hasAnyLink) {
-    return signals.hasExternalLink ? 'external-link' : 'internal-link';
-  }
-  if (state.hideTagOnly && signals.isTagOnly) {
+  if (state.hideTagOnly && signals.isTagOnly && hasShieldCapability(capabilities, 'tagOnly')) {
     return 'tag-only';
   }
-  if (state.limitMentions && signals.mentionCount > state.maxMentions) {
+  if (
+    state.limitMentions &&
+    signals.mentionCount > state.maxMentions &&
+    hasShieldCapability(capabilities, 'mentions')
+  ) {
     return 'mention-spam';
   }
-  if (state.emojiMode === 'emoji-only' && signals.isEmojiOnly) {
-    return 'emoji-only';
+  if (state.emojiMode !== 'allow' && hasShieldCapability(capabilities, 'emojis')) {
+    if (state.emojiMode === 'emoji-only' && signals.isEmojiOnly) {
+      return 'emoji-only';
+    }
+    if (state.emojiMode === 'limit' && signals.emojiCount > state.maxEmojis) {
+      return 'emoji-spam';
+    }
   }
-  if (state.emojiMode === 'limit' && signals.emojiCount > state.maxEmojis) {
-    return 'emoji-spam';
-  }
-  if (state.minWords > 0 && signals.wordCount < state.minWords) {
+  if (
+    state.minWords > 0 &&
+    signals.wordCount < state.minWords &&
+    hasShieldCapability(capabilities, 'minWords')
+  ) {
     return 'short';
   }
   return null;
 }
 
 /** True when at least one content shield in `state` is active. */
-export function hasActiveContentShields(state: ContentShieldState): boolean {
-  return countActiveContentShields(state) > 0;
+export function hasActiveContentShields(
+  state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
+): boolean {
+  return countActiveContentShields(state, capabilities) > 0;
 }
 
 /** Counts how many distinct shield dimensions are currently enabled in `state`. */
-export function countActiveContentShields(state: ContentShieldState): number {
+export function countActiveContentShields(
+  state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
+): number {
   let count = 0;
-  if (state.mediaMode !== 'allow') {
+  if (state.mediaMode !== 'allow' && hasShieldCapability(capabilities, 'media')) {
     count++;
   }
-  if (state.linkMode !== 'allow') {
+  if (state.linkMode !== 'allow' && hasShieldCapability(capabilities, 'links')) {
     count++;
   }
-  if (state.hideTagOnly) {
+  if (state.hideTagOnly && hasShieldCapability(capabilities, 'tagOnly')) {
     count++;
   }
-  if (state.limitMentions) {
+  if (state.limitMentions && hasShieldCapability(capabilities, 'mentions')) {
     count++;
   }
-  if (state.emojiMode !== 'allow') {
+  if (state.emojiMode !== 'allow' && hasShieldCapability(capabilities, 'emojis')) {
     count++;
   }
-  if (state.minWords > 0) {
+  if (state.minWords > 0 && hasShieldCapability(capabilities, 'minWords')) {
     count++;
   }
   return count;
@@ -562,25 +869,31 @@ export function sameContentShieldState(a: ContentShieldState, b: ContentShieldSt
   );
 }
 
-function sameEffectiveShieldState(a: ContentShieldState, b: ContentShieldState): boolean {
+function sameEffectiveShieldState(
+  a: ContentShieldState,
+  b: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
+): boolean {
   return (
-    a.mediaMode === b.mediaMode &&
-    a.linkMode === b.linkMode &&
-    a.hideTagOnly === b.hideTagOnly &&
-    a.limitMentions === b.limitMentions &&
-    (!a.limitMentions || a.maxMentions === b.maxMentions) &&
-    a.emojiMode === b.emojiMode &&
-    (a.emojiMode !== 'limit' || a.maxEmojis === b.maxEmojis) &&
-    a.minWords === b.minWords
+    (!hasShieldCapability(capabilities, 'media') || a.mediaMode === b.mediaMode) &&
+    (!hasShieldCapability(capabilities, 'links') || a.linkMode === b.linkMode) &&
+    (!hasShieldCapability(capabilities, 'tagOnly') || a.hideTagOnly === b.hideTagOnly) &&
+    (!hasShieldCapability(capabilities, 'mentions') ||
+      (a.limitMentions === b.limitMentions &&
+        (!a.limitMentions || a.maxMentions === b.maxMentions))) &&
+    (!hasShieldCapability(capabilities, 'emojis') ||
+      (a.emojiMode === b.emojiMode && (a.emojiMode !== 'limit' || a.maxEmojis === b.maxEmojis))) &&
+    (!hasShieldCapability(capabilities, 'minWords') || a.minWords === b.minWords)
   );
 }
 
 /** Returns the matching preset id when `state` equals a built-in preset, else `'custom'`. */
 export function detectContentShieldPreset(
   state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
 ): ContentShieldPresetId | 'custom' {
   for (const preset of CONTENT_SHIELD_PRESETS) {
-    if (sameEffectiveShieldState(state, preset.state)) {
+    if (sameEffectiveShieldState(state, preset.state, capabilities)) {
       return preset.id;
     }
   }
@@ -592,37 +905,15 @@ export function summarizeContentShields(
   state: ContentShieldState,
   nounPlural = 'posts',
   mutedWordCount = 0,
+  capabilities?: readonly ContentShieldCapability[],
 ): string {
-  const clauses: string[] = [];
-  if (state.mediaMode === 'media-only') {
-    clauses.push('media-only');
-  } else if (state.mediaMode === 'all') {
-    clauses.push('all photos & videos');
-  }
-  if (state.linkMode === 'external') {
-    clauses.push('external links');
-  } else if (state.linkMode === 'all') {
-    clauses.push('all links');
-  }
-  if (state.hideTagOnly) {
-    clauses.push('tag-only');
-  }
-  if (state.limitMentions) {
-    clauses.push(`> ${state.maxMentions} @mentions`);
-  }
-  if (state.emojiMode === 'emoji-only') {
-    clauses.push('emoji-only');
-  } else if (state.emojiMode === 'limit') {
-    clauses.push(`> ${state.maxEmojis} emojis`);
-  }
-  if (state.minWords > 0) {
-    clauses.push(`< ${state.minWords} words`);
-  }
+  const clauses = formatShieldClauses(state, capabilities, 'words');
   if (mutedWordCount > 0) {
     clauses.push(`${mutedWordCount} muted ${mutedWordCount === 1 ? 'word' : 'words'}`);
   }
   if (clauses.length === 0) {
-    return `Allowing all organic ${nounPlural}. Pick a preset or tune any shield below.`;
+    const scopeLabel = isFullCapabilitySet(capabilities) ? `organic ${nounPlural}` : nounPlural;
+    return `Allowing all ${scopeLabel}. Pick a preset or tune any shield below.`;
   }
   return `Hiding ${nounPlural} with ${clauses.join(' · ')}.`;
 }

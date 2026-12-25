@@ -1,4 +1,4 @@
-import type { ContentShieldState } from '../../../core/content-signals';
+import type { ContentShieldCapability, ContentShieldState } from '../../../core/content-signals';
 import type { DockDiagnosticsSnapshot } from '../../../diagnostics/schema';
 import type { ItemFilterController } from '../item-filters';
 import type { ScopeHideReason, ScopeLedgerView } from '../page-tally';
@@ -31,6 +31,7 @@ export interface ScopeFilterInstrumentState {
 export interface ScopeFilterInstrumentHandlers {
   readonly toggleReveal?: () => void;
   readonly patchShields?: (patch: (current: ContentShieldState) => ContentShieldState) => void;
+  readonly onPopoverClose?: () => void;
 }
 
 interface ScopeFilterInstrumentBaseConfig {
@@ -46,6 +47,8 @@ interface ScopeFilterInstrumentBaseConfig {
   readonly scopeTitle: string;
   /** Primary scope display name for `matchPrimary` note (e.g. `'Feed Posts'`). */
   readonly primaryScopeLabel?: string;
+  /** Optional subset of Content Shield controls shown in the popover (defaults to all 6). */
+  readonly shieldCapabilities?: readonly ContentShieldCapability[];
   /** Optional selector for bottom-right host chrome (buttons, FABs, drawers, input bars) that the floating dock should clear. */
   readonly dockObstacleSelector?: string;
   /** Optional attribute names toggled in-place on `dockObstacleSelector` matches (e.g. `['active']` for `ytd-miniplayer[active]`). */
@@ -75,6 +78,7 @@ export interface ScopeFilterInstrumentController {
   readonly root: HTMLDivElement;
   readonly dock: HTMLDivElement;
   readonly update: (state: ScopeFilterInstrumentState) => void;
+  readonly isPopoverOpen?: () => boolean;
   /** Pull-based dock geometry & obstacle placement trace for Diagnostics (`detailed=false` uses cached placement without DOM reads). */
   readonly diagnostics?: (detailed?: boolean) => DockDiagnosticsSnapshot;
   readonly dispose: () => void;

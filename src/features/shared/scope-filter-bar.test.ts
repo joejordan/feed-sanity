@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ContentShieldState } from '../../core/content-signals';
 import type { Platform } from '../../core/platform';
 import type { ScopeHideReason } from './scope-filter-bar';
-import { DEFAULT_CONTENT_SHIELD_STATE } from '../../core/content-signals';
+import {
+  DEFAULT_CONTENT_SHIELD_STATE,
+  LIVE_CHAT_SHIELD_CAPABILITIES,
+} from '../../core/content-signals';
 import { addStyle } from '../../core/dom';
 import { createDomEnvironment } from '../../core/dom-env';
 import { FilterHitTracker } from '../../core/filter-hits';
@@ -1324,5 +1327,135 @@ describe('ScopeFilterInstrument (shared bar-and-dock & floating modes)', () => {
       Object.defineProperty(globalThis, 'innerHeight', { value: origH, configurable: true });
       globalThis.requestAnimationFrame = origRaf;
     }
+  });
+
+  it('reveals the Max emojis stepper on Limit mode and restricts popover rows to shieldCapabilities', () => {
+    let shields: ContentShieldState = { ...DEFAULT_CONTENT_SHIELD_STATE };
+    const instrument = mountScopeFilterInstrument(
+      document,
+      {
+        mode: 'floating',
+        tagPrefix: 'chat-cap',
+        popoverId: 'fs-chat-cap-popover',
+        nounSingular: 'message',
+        nounPlural: 'messages',
+        scopeTitle: 'Live Chat',
+        shieldCapabilities: LIVE_CHAT_SHIELD_CAPABILITIES,
+      },
+      {
+        patchShields: (patch) => {
+          shields = patch(shields);
+          instrument!.update({
+            hasHideRule: shields.emojiMode !== 'allow' || shields.minWords > 0,
+            revealAllActive: false,
+            shields,
+          });
+        },
+      },
+    )!;
+
+    instrument.update({
+      hasHideRule: false,
+      revealAllActive: false,
+      shields,
+    });
+    instrument.dock
+      .querySelector<HTMLButtonElement>(`[${OWN_ATTR}="chat-cap-dock-trigger"]`)!
+      .click();
+
+    const pop = document.querySelector<HTMLDivElement>('#fs-chat-cap-popover')!;
+    expect(pop.textContent).not.toContain('Photos & videos');
+    expect(pop.textContent).not.toContain('Links');
+    expect(pop.textContent).not.toContain('Limit @mention spam');
+
+    const maxEmojiVal = pop.querySelector<HTMLElement>(`[${OWN_ATTR}="chat-cap-emoji-step-val"]`)!;
+    const maxEmojiRow = maxEmojiVal.closest<HTMLElement>('.fs-rf-row')!;
+    expect(maxEmojiRow.hidden).toBe(true);
+
+    // Switching Emojis to Limit reveals Max emojis stepper and updates maxEmojis cleanly.
+    const limitBtn = [
+      ...pop.querySelectorAll<HTMLButtonElement>(`[${OWN_ATTR}="chat-cap-seg"]`),
+    ].find((btn) => btn.textContent === 'Limit')!;
+    limitBtn.click();
+    expect(shields.emojiMode).toBe('limit');
+    expect(maxEmojiRow.hidden).toBe(false);
+    expect(maxEmojiVal.textContent).toBe('3');
+
+    pop.querySelector<HTMLButtonElement>('button[aria-label="Decrease maximum emojis"]')!.click();
+    expect(shields.maxEmojis).toBe(2);
+    expect(maxEmojiVal.textContent).toBe('2');
+
+    // Switching back to Allow hides the Max emojis stepper again.
+    const allowBtn = [
+      ...pop.querySelectorAll<HTMLButtonElement>(`[${OWN_ATTR}="chat-cap-seg"]`),
+    ].find((btn) => btn.textContent === 'Allow')!;
+    allowBtn.click();
+    expect(maxEmojiRow.hidden).toBe(true);
+
+    instrument.dispose();
+  });
+
+  it('createScopeFilterHost keeps an open popover mounted when the last rule turns off and unmounts cleanly once closed', async () => {
+    const scope = new Scope();
+    const ledger = new ScopeLedger(new FilterHitTracker());
+    let hasRule = true;
+    const host = createScopeFilterHost({
+      doc: document,
+      scope,
+      controller: {
+        ledger,
+        hasActiveRules: () => hasRule,
+        hasItems: () => hasRule,
+        isPaused: () => false,
+        setPaused: () => undefined,
+        togglePaused: () => undefined,
+      },
+      config: {
+        mode: 'floating',
+        tagPrefix: 'keep-open',
+        popoverId: 'fs-keep-open-popover',
+        nounSingular: 'item',
+        nounPlural: 'items',
+        scopeTitle: 'Feed',
+      },
+    });
+
+    host.flush();
+    expect(host.isConnected()).toBe(true);
+    const trigger = document.querySelector<HTMLButtonElement>(
+      `[${OWN_ATTR}="keep-open-dock-trigger"]`,
+    )!;
+    trigger.click();
+    const pop = document.querySelector<HTMLDivElement>('#fs-keep-open-popover')!;
+    expect(pop.hidden).toBe(false);
+
+    // Turning off the last rule while the popover is open keeps it mounted (`Filters · Off`).
+    hasRule = false;
+    host.flush();
+    expect(host.isConnected()).toBe(true);
+    expect(pop.hidden).toBe(false);
+    expect(pop.textContent).toContain('Feed filters');
+
+    // Closing the popover allows the host to unmount cleanly on the next microtask.
+    trigger.click();
+    expect(pop.hidden).toBe(true);
+    await vi.waitFor(() => {
+      expect(host.isConnected()).toBe(false);
+    });
+
+    // If the host SPA detaches the dock while its popover is open and no rules remain,
+    // flushing must NOT remount a zombie closed dock.
+    hasRule = true;
+    host.flush();
+    document.querySelector<HTMLButtonElement>(`[${OWN_ATTR}="keep-open-dock-trigger"]`)!.click();
+    hasRule = false;
+    host.flush();
+    expect(host.isConnected()).toBe(true);
+    document.querySelector(`[${OWN_ATTR}="keep-open-dock"]`)!.remove();
+    expect(host.isConnected()).toBe(false);
+    host.flush();
+    expect(host.isConnected()).toBe(false);
+    expect(document.querySelector(`[${OWN_ATTR}="keep-open-dock"]`)).toBeNull();
+    scope.dispose();
   });
 });

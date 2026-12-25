@@ -36,7 +36,7 @@ export function youtubePageType(loc: Pick<Location, 'pathname'> = location): You
   if (path === '/') {
     return 'home';
   }
-  if (path === '/watch') {
+  if (path === '/watch' || path.startsWith('/live/')) {
     return 'watch';
   }
   if (path === '/shorts' || path.startsWith('/shorts/')) {
@@ -96,5 +96,6 @@ export const scrubYouTubePii = (message: string): string =>
       .replaceAll(/\S*\b(?:(?:www\.|m\.)?youtube\.com|youtu\.be)\S*/gi, '<address>')
       .replaceAll(/\/channel\/UC[A-Za-z0-9_-]+/g, '/channel/<id>')
       .replaceAll(/\/shorts\/[A-Za-z0-9_-]+/g, '/shorts/<id>')
+      .replaceAll(/\/live\/[A-Za-z0-9_-]+/g, '/live/<id>')
       .replaceAll(/[?&](?:v|list)=[A-Za-z0-9_-]+/g, '<param>'),
   ).replaceAll(/(^|[^A-Za-z0-9_])@[A-Za-z0-9._-]{2,}\b/g, '$1<handle>');

@@ -3,6 +3,7 @@
 
 import type {
   ContentHideReason,
+  ContentShieldCapability,
   ContentShieldState,
   ContentSignals,
   EmojiFilterMode,
@@ -16,6 +17,8 @@ import {
   DEFAULT_MENTION_SPAM_MAX,
   evaluateContentShields,
   hasActiveContentShields,
+  hasShieldCapability,
+  LIVE_CHAT_SHIELD_CAPABILITIES,
   normalizeContentShieldState,
   sameContentShieldState,
 } from '../../core/content-signals';
@@ -41,6 +44,8 @@ export interface ContentShieldScopeConfig {
   readonly nounSingular: string;
   readonly nounPlural: string;
   readonly keys: ContentShieldOptionKeys;
+  /** Optional subset of shield dimensions supported by this scope (defaults to all 6 shields). */
+  readonly capabilities?: readonly ContentShieldCapability[];
   /** Optional boolean option key allowing this scope to inherit the primary scope's shields. */
   readonly matchPrimaryKey?: string;
   readonly matchPrimaryLabel?: string;
@@ -55,6 +60,9 @@ export interface ModeChoice<T extends string> {
   readonly value: T;
   readonly label: string;
 }
+
+/** Upper bound for the max-emojis shield control shared by Settings and quick popovers. */
+export const MAX_EMOJIS_CAP = 20;
 
 /** Upper bound for the minimum written-words shield control shared by Settings and quick popovers. */
 export const MAX_MIN_WORDS_CAP = 50;
@@ -86,6 +94,7 @@ export function singleScopeShieldsConfig(
     readonly id?: string;
     readonly nounSingular?: string;
     readonly nounPlural?: string;
+    readonly capabilities?: readonly ContentShieldCapability[];
   },
 ): ContentShieldsConfig {
   return {
@@ -97,8 +106,30 @@ export function singleScopeShieldsConfig(
         nounSingular: meta?.nounSingular ?? 'post',
         nounPlural: meta?.nounPlural ?? 'posts',
         keys,
+        ...(meta?.capabilities ? { capabilities: meta.capabilities } : {}),
       },
     ],
+  };
+}
+
+/** Builds a Live Chat `ContentShieldScopeConfig` (emojis + minimum written words + optional muted words). */
+export function liveChatShieldScopeConfig(
+  keys: ContentShieldOptionKeys,
+  meta?: {
+    readonly id?: string;
+    readonly label?: string;
+    readonly nounSingular?: string;
+    readonly nounPlural?: string;
+    readonly capabilities?: readonly ContentShieldCapability[];
+  },
+): ContentShieldScopeConfig {
+  return {
+    id: meta?.id ?? 'live-chat',
+    label: meta?.label ?? 'Live Chat',
+    nounSingular: meta?.nounSingular ?? 'message',
+    nounPlural: meta?.nounPlural ?? 'messages',
+    keys,
+    capabilities: meta?.capabilities ?? LIVE_CHAT_SHIELD_CAPABILITIES,
   };
 }
 
@@ -155,6 +186,7 @@ export function contentShieldKeys(prefix: string, keywordsKey?: string): Content
  * Generates standard `hiddenInList: true` `OptionSpec` entries for one content
  * shield scope so values persist in standard `Options`, sync live across tabs,
  * and participate in Backup & Reset while rendering cleanly inside `ContentShields`.
+ * When `meta.capabilities` is set, only keys for supported dimensions are registered.
  */
 export function buildContentShieldOptionSpecs(
   keys: ContentShieldOptionKeys,
@@ -163,80 +195,99 @@ export function buildContentShieldOptionSpecs(
     readonly group: string;
     readonly nounSingular: string;
     readonly nounPlural: string;
+    readonly capabilities?: readonly ContentShieldCapability[];
+    readonly migrations?: Partial<
+      Record<keyof ContentShieldOptionKeys, NonNullable<OptionSpec['migrate']>>
+    >;
   },
 ): Record<string, OptionSpec> {
-  const { section, group, nounSingular, nounPlural } = meta;
+  const { section, group, nounSingular, nounPlural, capabilities, migrations } = meta;
   const base = { section, group, hiddenInList: true } as const;
-  const specs: Record<string, OptionSpec> = {
-    [keys.mediaMode]: {
+  const withMigration = (field: keyof ContentShieldOptionKeys, spec: OptionSpec): OptionSpec => {
+    const migrate = migrations?.[field];
+    return migrate ? { ...spec, migrate } : spec;
+  };
+  const specs: Record<string, OptionSpec> = {};
+  if (hasShieldCapability(capabilities, 'media')) {
+    specs[keys.mediaMode] = withMigration('mediaMode', {
       ...base,
       title: `Photos & videos (${nounPlural})`,
       description: `Control whether ${nounPlural} with photos or videos are allowed, hidden when media-only, or hidden completely.`,
       keywords: ['image', 'images', 'photo', 'video', 'videos', 'media', 'meme', nounPlural],
       default: DEFAULT_CONTENT_SHIELD_STATE.mediaMode,
       choices: MEDIA_MODE_CHOICES,
-    },
-    [keys.linkMode]: {
+    });
+  }
+  if (hasShieldCapability(capabilities, 'links')) {
+    specs[keys.linkMode] = withMigration('linkMode', {
       ...base,
       title: `Links (${nounPlural})`,
       description: `Hide ${nounPlural} containing external links or any internal/external link.`,
       keywords: ['link', 'links', 'url', 'external', 'internal', 'card', nounPlural],
       default: DEFAULT_CONTENT_SHIELD_STATE.linkMode,
       choices: LINK_MODE_CHOICES,
-    },
-    [keys.hideTagOnly]: {
+    });
+  }
+  if (hasShieldCapability(capabilities, 'tagOnly')) {
+    specs[keys.hideTagOnly] = withMigration('hideTagOnly', {
       ...base,
       title: `Hide tag-only ${nounPlural}`,
       description: `Hide ${nounPlural} containing only #hashtags or @mentions with no written text.`,
       keywords: ['tag', 'tags', 'hashtag', 'hashtags', 'mention', 'spam', nounPlural],
       default: DEFAULT_CONTENT_SHIELD_STATE.hideTagOnly,
-    },
-    [keys.limitMentions]: {
+    });
+  }
+  if (hasShieldCapability(capabilities, 'mentions')) {
+    specs[keys.limitMentions] = withMigration('limitMentions', {
       ...base,
       title: `Block @mention spam (${nounPlural})`,
       description: `Hide ${nounPlural} tagging more than the allowed number of accounts.`,
       keywords: ['mention', 'mentions', 'at', 'spam', 'spammer', 'tag', nounPlural],
       default: DEFAULT_CONTENT_SHIELD_STATE.limitMentions,
-    },
-    [keys.maxMentions]: {
+    });
+    specs[keys.maxMentions] = withMigration('maxMentions', {
       ...base,
       title: `Max @mentions per ${nounSingular}`,
       description: `Hide ${nounPlural} tagging more than this many accounts (default ${DEFAULT_MENTION_SPAM_MAX}).`,
       keywords: ['mention', 'mentions', 'at', 'limit', 'max', 'threshold', nounPlural],
       default: DEFAULT_MENTION_SPAM_MAX,
-    },
-    [keys.emojiMode]: {
+    });
+  }
+  if (hasShieldCapability(capabilities, 'emojis')) {
+    specs[keys.emojiMode] = withMigration('emojiMode', {
       ...base,
       title: `Emojis (${nounPlural})`,
       description: `Hide emoji-only ${nounPlural} or ${nounPlural} exceeding the allowed emoji limit.`,
-      keywords: ['emoji', 'emojis', 'spam', 'icons', nounPlural],
+      keywords: ['emoji', 'emojis', 'emote', 'emotes', 'spam', 'icons', nounPlural],
       default: DEFAULT_CONTENT_SHIELD_STATE.emojiMode,
       choices: EMOJI_MODE_CHOICES,
-    },
-    [keys.maxEmojis]: {
+    });
+    specs[keys.maxEmojis] = withMigration('maxEmojis', {
       ...base,
       title: `Max emojis per ${nounSingular}`,
-      description: `Hide ${nounPlural} containing more than this many Unicode emojis (default ${DEFAULT_EMOJI_SPAM_MAX}).`,
-      keywords: ['emoji', 'spam', 'limit', 'max', 'threshold', nounPlural],
+      description: `Hide ${nounPlural} containing more than this many emojis or emotes (default ${DEFAULT_EMOJI_SPAM_MAX}).`,
+      keywords: ['emoji', 'emote', 'spam', 'limit', 'max', 'threshold', nounPlural],
       default: DEFAULT_EMOJI_SPAM_MAX,
-    },
-    [keys.minWords]: {
+    });
+  }
+  if (hasShieldCapability(capabilities, 'minWords')) {
+    specs[keys.minWords] = withMigration('minWords', {
       ...base,
       title: `Minimum written words per ${nounSingular}`,
       description: `Hide ${nounPlural} with fewer than this many written words (ignores @mentions, #hashtags, links, and emojis; 0 disables).`,
       keywords: ['words', 'short', 'filler', 'length', 'quality', nounPlural],
       default: 0,
-    },
-  };
+    });
+  }
   if (keys.keywords) {
-    specs[keys.keywords] = {
+    specs[keys.keywords] = withMigration('keywords', {
       ...base,
       title: `Muted words (${nounPlural})`,
       description: `One word or phrase per line (case-insensitive). Hides matching ${nounPlural}.`,
       keywords: ['mute', 'words', 'keywords', 'blocklist', nounPlural],
       default: '',
       multiline: true,
-    };
+    });
   }
   return specs;
 }
@@ -289,21 +340,43 @@ export function buildThreadShieldOptionSpecs(opts: {
   };
 }
 
-/** Reads a canonical `ContentShieldState` snapshot from `options` using `keys`. */
+const SHIELD_CAPABILITY_FIELDS: readonly {
+  readonly capability: ContentShieldCapability;
+  readonly fields: readonly (keyof ContentShieldState)[];
+}[] = [
+  { capability: 'media', fields: ['mediaMode'] },
+  { capability: 'links', fields: ['linkMode'] },
+  { capability: 'tagOnly', fields: ['hideTagOnly'] },
+  { capability: 'mentions', fields: ['limitMentions', 'maxMentions'] },
+  { capability: 'emojis', fields: ['emojiMode', 'maxEmojis'] },
+  { capability: 'minWords', fields: ['minWords'] },
+];
+
+function forEachSupportedShieldField(
+  capabilities: readonly ContentShieldCapability[] | undefined,
+  visit: (field: keyof ContentShieldState) => void,
+): void {
+  for (const entry of SHIELD_CAPABILITY_FIELDS) {
+    if (!hasShieldCapability(capabilities, entry.capability)) {
+      continue;
+    }
+    for (const field of entry.fields) {
+      visit(field);
+    }
+  }
+}
+
+/** Reads a canonical `ContentShieldState` snapshot from `options` using `keys` (respecting optional `capabilities`). */
 export function readContentShieldState(
   options: Pick<Options, 'get'>,
   keys: ContentShieldOptionKeys,
+  capabilities?: readonly ContentShieldCapability[],
 ): ContentShieldState {
-  return normalizeContentShieldState({
-    mediaMode: options.get(keys.mediaMode),
-    linkMode: options.get(keys.linkMode),
-    hideTagOnly: options.get(keys.hideTagOnly),
-    limitMentions: options.get(keys.limitMentions),
-    maxMentions: options.get(keys.maxMentions),
-    emojiMode: options.get(keys.emojiMode),
-    maxEmojis: options.get(keys.maxEmojis),
-    minWords: options.get(keys.minWords),
+  const raw: Partial<Record<keyof ContentShieldState, unknown>> = {};
+  forEachSupportedShieldField(capabilities, (field) => {
+    raw[field] = options.get(keys[field]);
   });
+  return normalizeContentShieldState(raw);
 }
 
 /** Reads and parses the optional muted-keywords list for `keys`. */
@@ -314,21 +387,22 @@ export function readContentShieldKeywords(
   return keys.keywords ? parseKeywords(String(options.get(keys.keywords) ?? '')) : [];
 }
 
-/** Builds an option-patch record representing `state` under `keys`. */
+/** Builds an option-patch record representing `state` under `keys` (only for supported `capabilities`). */
 function contentShieldPatch(
   keys: ContentShieldOptionKeys,
   state: ContentShieldState,
+  capabilities?: readonly ContentShieldCapability[],
 ): Record<string, OptionValue> {
-  return {
-    [keys.mediaMode]: state.mediaMode,
-    [keys.linkMode]: state.linkMode,
-    [keys.hideTagOnly]: state.hideTagOnly,
-    [keys.limitMentions]: state.limitMentions,
-    [keys.maxMentions]: state.maxMentions,
-    [keys.emojiMode]: state.emojiMode,
-    [keys.maxEmojis]: state.maxEmojis,
-    [keys.minWords]: state.minWords,
-  };
+  const patch: Record<string, OptionValue> = {};
+  forEachSupportedShieldField(capabilities, (field) => {
+    patch[keys[field]] = state[field];
+  });
+  return patch;
+}
+
+export interface WriteContentShieldOptions {
+  readonly extraPatch?: Readonly<Record<string, OptionValue>>;
+  readonly capabilities?: readonly ContentShieldCapability[];
 }
 
 /**
@@ -339,11 +413,11 @@ export async function writeContentShieldState(
   options: Pick<Options, 'setMany'>,
   keys: ContentShieldOptionKeys,
   state: ContentShieldState,
-  extraPatch?: Readonly<Record<string, OptionValue>>,
+  writeOpts?: WriteContentShieldOptions,
 ): Promise<void> {
-  const patch = contentShieldPatch(keys, state);
-  if (extraPatch) {
-    Object.assign(patch, extraPatch);
+  const patch = contentShieldPatch(keys, state, writeOpts?.capabilities);
+  if (writeOpts?.extraPatch) {
+    Object.assign(patch, writeOpts.extraPatch);
   }
   await options.setMany(patch);
 }
@@ -403,19 +477,25 @@ export function createShieldPatchHandler(
 export function classifyContentShieldItem(
   state: ContentShieldState,
   keywords: readonly string[],
-  readSignals: (() => ContentSignals) | undefined,
+  readSignals: (() => ContentSignals | null) | undefined,
   readLowerText: () => string,
+  capabilities?: readonly ContentShieldCapability[],
 ): ContentShieldHideReason | null {
-  if (readSignals && hasActiveContentShields(state)) {
-    const shieldReason = evaluateContentShields(readSignals(), state);
-    if (shieldReason !== null) {
-      return shieldReason;
+  if (readSignals && hasActiveContentShields(state, capabilities)) {
+    const signals = readSignals();
+    if (signals !== null) {
+      const shieldReason = evaluateContentShields(signals, state, capabilities);
+      if (shieldReason !== null) {
+        return shieldReason;
+      }
     }
   }
   if (keywords.length > 0) {
     const lower = readLowerText();
-    if (keywords.some((word) => lower.includes(word))) {
-      return 'keyword';
+    for (const word of keywords) {
+      if (lower.includes(word)) {
+        return 'keyword';
+      }
     }
   }
   return null;
@@ -440,19 +520,29 @@ export function bindContentShieldScope(
   scope: Scope,
   config: {
     readonly keys: ContentShieldOptionKeys;
+    readonly capabilities?: readonly ContentShieldCapability[];
     readonly matchPrimaryKey?: string;
     readonly primaryKeys?: ContentShieldOptionKeys;
     readonly onChange: () => void;
   },
 ): ContentShieldScopeBinding {
+  const capabilities = config.capabilities;
   let matchPrimary = false;
   let primaryState: ContentShieldState = DEFAULT_CONTENT_SHIELD_STATE;
-  let ownState: ContentShieldState = readContentShieldState(options, config.keys);
+  let ownState: ContentShieldState = readContentShieldState(options, config.keys, capabilities);
   let keywords: readonly string[] = readContentShieldKeywords(options, config.keys);
+  let active = false;
   let batching = false;
   let ready = false;
 
+  const recomputeActive = (): void => {
+    active =
+      keywords.length > 0 ||
+      hasActiveContentShields(matchPrimary ? primaryState : ownState, capabilities);
+  };
+
   const notifyIfReady = (): void => {
+    recomputeActive();
     if (ready && !batching && !scope.disposed) {
       config.onChange();
     }
@@ -462,14 +552,19 @@ export function bindContentShieldScope(
     const primaryKeys = config.primaryKeys;
     watchOptionScope(options, scope, config.matchPrimaryKey, (matchScope) => {
       matchPrimary = true;
-      primaryState = readContentShieldState(options, primaryKeys);
+      primaryState = readContentShieldState(options, primaryKeys, capabilities);
       matchScope.add(
-        watchContentShieldOptions(options, primaryKeys, {
-          onState: (next) => {
-            primaryState = next;
-            notifyIfReady();
+        watchContentShieldOptions(
+          options,
+          primaryKeys,
+          {
+            onState: (next) => {
+              primaryState = next;
+              notifyIfReady();
+            },
           },
-        }),
+          capabilities,
+        ),
       );
       matchScope.add(() => {
         matchPrimary = false;
@@ -480,41 +575,47 @@ export function bindContentShieldScope(
   }
 
   scope.add(
-    watchContentShieldOptions(options, config.keys, {
-      onState: (next) => {
-        ownState = next;
-        if (!matchPrimary) {
+    watchContentShieldOptions(
+      options,
+      config.keys,
+      {
+        onState: (next) => {
+          ownState = next;
+          if (!matchPrimary) {
+            notifyIfReady();
+          }
+        },
+        onKeywords: (next) => {
+          keywords = next;
           notifyIfReady();
-        }
+        },
       },
-      onKeywords: (next) => {
-        keywords = next;
-        notifyIfReady();
-      },
-    }),
+      capabilities,
+    ),
   );
 
+  recomputeActive();
   ready = true;
 
   return {
     getState: () => (matchPrimary ? primaryState : ownState),
     getKeywords: () => keywords,
-    hasActive: () =>
-      hasActiveContentShields(matchPrimary ? primaryState : ownState) || keywords.length > 0,
+    hasActive: () => active,
     isMatchingPrimary: () => matchPrimary,
     writeOwnState: async (next) => {
       const wasMatching = matchPrimary;
       ownState = next;
       matchPrimary = false;
+      recomputeActive();
       let pending: Promise<void>;
       batching = true;
       try {
-        pending = writeContentShieldState(
-          options,
-          config.keys,
-          next,
-          wasMatching && config.matchPrimaryKey ? { [config.matchPrimaryKey]: false } : undefined,
-        );
+        pending = writeContentShieldState(options, config.keys, next, {
+          ...(wasMatching && config.matchPrimaryKey
+            ? { extraPatch: { [config.matchPrimaryKey]: false } }
+            : {}),
+          ...(capabilities ? { capabilities } : {}),
+        });
       } finally {
         batching = false;
       }
@@ -524,24 +625,24 @@ export function bindContentShieldScope(
   };
 }
 
-/** Lists all option keys belonging to `keys` (for subscriptions / watchers). */
-export function listContentShieldOptionKeys(keys: ContentShieldOptionKeys): string[] {
-  return [
-    keys.mediaMode,
-    keys.linkMode,
-    keys.hideTagOnly,
-    keys.limitMentions,
-    keys.maxMentions,
-    keys.emojiMode,
-    keys.maxEmojis,
-    keys.minWords,
-    ...(keys.keywords ? [keys.keywords] : []),
-  ];
+/** Lists all option keys belonging to `keys` (filtered by optional `capabilities`). */
+export function listContentShieldOptionKeys(
+  keys: ContentShieldOptionKeys,
+  capabilities?: readonly ContentShieldCapability[],
+): string[] {
+  const out: string[] = [];
+  forEachSupportedShieldField(capabilities, (field) => {
+    out.push(keys[field]);
+  });
+  if (keys.keywords) {
+    out.push(keys.keywords);
+  }
+  return out;
 }
 
 /**
  * Watches all shield keys (and optional `keys.keywords`) on `options`, skipping
- * each watcher's synchronous initial emission to avoid 8× startup replay storms.
+ * each watcher's synchronous initial emission to avoid startup replay storms.
  * Callers should read initial state once via `readContentShieldState` and
  * `parseKeywords(String(options.get(keys.keywords) ?? ''))`.
  */
@@ -552,10 +653,11 @@ export function watchContentShieldOptions(
     readonly onState: (next: ContentShieldState) => void;
     readonly onKeywords?: (next: readonly string[]) => void;
   },
+  capabilities?: readonly ContentShieldCapability[],
 ): () => void {
-  let lastState = readContentShieldState(options, keys);
+  let lastState = readContentShieldState(options, keys, capabilities);
   const stops: Array<() => void> = [];
-  for (const key of listContentShieldOptionKeys(keys)) {
+  for (const key of listContentShieldOptionKeys(keys, capabilities)) {
     const isKeywordsKey = Boolean(keys.keywords && key === keys.keywords);
     if (isKeywordsKey && !handlers.onKeywords) {
       continue;
@@ -571,7 +673,7 @@ export function watchContentShieldOptions(
           handlers.onKeywords?.(parseKeywords(String(val)));
           return;
         }
-        const next = readContentShieldState(options, keys);
+        const next = readContentShieldState(options, keys, capabilities);
         if (sameContentShieldState(lastState, next)) {
           return;
         }

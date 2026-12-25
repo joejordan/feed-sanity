@@ -1,4 +1,5 @@
 import type {
+  ContentShieldCapability,
   ContentShieldPresetId,
   ContentShieldState,
   EmojiFilterMode,
@@ -17,12 +18,14 @@ import type {
 import {
   DEFAULT_CONTENT_SHIELD_STATE,
   detectContentShieldPreset,
+  hasShieldCapability,
 } from '../../../core/content-signals';
 import { onManagedStyleChange } from '../../../core/dom';
 import { OWN_ATTR } from '../../../core/surface';
 import { detectConfirmedHostColorScheme } from '../../../core/theming/host-scheme';
-import { EMOJI_MODE_CHOICES, MAX_MIN_WORDS_CAP } from '../content-shields';
+import { EMOJI_MODE_CHOICES, MAX_EMOJIS_CAP, MAX_MIN_WORDS_CAP } from '../content-shields';
 import {
+  buildPopoverPresets,
   CHEVRON_DOWN_PATH,
   CHEVRON_UP_PATH,
   clampNumber,
@@ -39,8 +42,6 @@ import {
   MAX_INLINE_CHIPS,
   POPOVER_LINK_CHOICES,
   POPOVER_MEDIA_CHOICES,
-  PRESET_CHOICES,
-  PRESET_STATE_BY_ID,
   prefersReducedMotion,
   setAttrIfChanged,
   setBoolAttr,
@@ -59,6 +60,153 @@ interface InlineBarRefs {
   readonly revealBtn: HTMLButtonElement | null;
   readonly modeBtn: HTMLButtonElement;
   readonly modeText: HTMLSpanElement;
+}
+
+function createPopoverShieldControls(
+  doc: Document,
+  opts: {
+    readonly tagPrefix: string;
+    readonly nounPlural: string;
+    readonly capabilities: readonly ContentShieldCapability[] | undefined;
+    readonly patchShields: (patch: (current: ContentShieldState) => ContentShieldState) => void;
+  },
+): {
+  readonly presetSection: HTMLDivElement;
+  readonly rowsContainer: HTMLDivElement;
+  readonly sync: (shields: ContentShieldState, paused: boolean) => void;
+} {
+  const { tagPrefix, nounPlural, capabilities, patchShields } = opts;
+  const supports = (cap: ContentShieldCapability): boolean =>
+    hasShieldCapability(capabilities, cap);
+  const { choices: presetChoices, stateById: presetStateById } = buildPopoverPresets(
+    capabilities,
+    nounPlural,
+  );
+  const presetSection = doc.createElement('div');
+  presetSection.className = 'fs-rf-popover-section';
+  const presetRow = createSegmentedRow<ContentShieldPresetId>(
+    doc,
+    tagPrefix,
+    'Preset',
+    presetChoices,
+    (presetId) => {
+      const target = presetStateById.get(presetId);
+      if (target) {
+        patchShields(() => ({ ...target }));
+      }
+    },
+    'radiogroup',
+  );
+  presetSection.append(presetRow.row);
+
+  const mediaRow = supports('media')
+    ? createSegmentedRow<MediaFilterMode>(
+        doc,
+        tagPrefix,
+        'Photos & videos',
+        POPOVER_MEDIA_CHOICES,
+        (mediaMode) => patchShields((cur) => ({ ...cur, mediaMode })),
+      )
+    : null;
+  const linkRow = supports('links')
+    ? createSegmentedRow<LinkFilterMode>(
+        doc,
+        tagPrefix,
+        'Links',
+        POPOVER_LINK_CHOICES,
+        (linkMode) => patchShields((cur) => ({ ...cur, linkMode })),
+      )
+    : null;
+  const emojiRow = supports('emojis')
+    ? createSegmentedRow<EmojiFilterMode>(
+        doc,
+        tagPrefix,
+        'Emojis',
+        EMOJI_MODE_CHOICES,
+        (emojiMode) => patchShields((cur) => ({ ...cur, emojiMode })),
+      )
+    : null;
+  const maxEmojisRow = emojiRow
+    ? createStepperRow(doc, tagPrefix, 'Max emojis', {
+        max: MAX_EMOJIS_CAP,
+        ariaName: 'maximum emojis',
+        ownSuffix: 'emoji-step',
+        formatValue: (n) => String(n),
+        onStep: (delta) =>
+          patchShields((cur) => ({
+            ...cur,
+            maxEmojis: clampNumber(cur.maxEmojis + delta, 0, MAX_EMOJIS_CAP),
+          })),
+      })
+    : null;
+  if (maxEmojisRow) {
+    maxEmojisRow.row.hidden = true;
+  }
+  const tagOnlyRow = supports('tagOnly')
+    ? createSwitchRow(doc, `${tagPrefix}-switch`, `Hide tag-only ${nounPlural}`, () =>
+        patchShields((cur) => ({ ...cur, hideTagOnly: !cur.hideTagOnly })),
+      )
+    : null;
+  const mentionSpamRow = supports('mentions')
+    ? createSwitchRow(doc, `${tagPrefix}-switch`, 'Limit @mention spam', () =>
+        patchShields((cur) => ({ ...cur, limitMentions: !cur.limitMentions })),
+      )
+    : null;
+  const minWordsRow = supports('minWords')
+    ? createStepperRow(doc, tagPrefix, 'Min written words', {
+        max: MAX_MIN_WORDS_CAP,
+        ariaName: 'minimum written words',
+        onStep: (delta) =>
+          patchShields((cur) => ({
+            ...cur,
+            minWords: clampNumber(cur.minWords + delta, 0, MAX_MIN_WORDS_CAP),
+          })),
+      })
+    : null;
+
+  const rowsContainer = doc.createElement('div');
+  rowsContainer.className = 'fs-rf-popover-rows';
+  for (const row of [
+    mediaRow?.row,
+    linkRow?.row,
+    emojiRow?.row,
+    maxEmojisRow?.row,
+    tagOnlyRow?.row,
+    mentionSpamRow?.row,
+    minWordsRow?.row,
+  ]) {
+    if (row) {
+      rowsContainer.append(row);
+    }
+  }
+
+  let lastShields: ContentShieldState | undefined;
+  let lastPaused: boolean | undefined;
+
+  return {
+    presetSection,
+    rowsContainer,
+    sync: (shields, paused) => {
+      if (shields === lastShields && paused === lastPaused) {
+        return;
+      }
+      lastShields = shields;
+      lastPaused = paused;
+      const matchedPreset = detectContentShieldPreset(shields, capabilities);
+      presetRow.setValue(!paused && matchedPreset !== 'custom' ? matchedPreset : null);
+      setPresenceAttr(rowsContainer, 'data-paused', paused);
+      mediaRow?.setValue(shields.mediaMode);
+      linkRow?.setValue(shields.linkMode);
+      emojiRow?.setValue(shields.emojiMode);
+      if (maxEmojisRow) {
+        maxEmojisRow.row.hidden = shields.emojiMode !== 'limit';
+        maxEmojisRow.setValue(shields.maxEmojis);
+      }
+      tagOnlyRow?.setChecked(shields.hideTagOnly);
+      mentionSpamRow?.setChecked(shields.limitMentions);
+      minWordsRow?.setValue(shields.minWords);
+    },
+  };
 }
 
 /**
@@ -415,87 +563,17 @@ export function mountScopeFilterInstrument(
 
   // Optional Quick Presets and fine-tune Content Shield controls.
   let syncShieldControls: ((shields: ContentShieldState, paused: boolean) => void) | null = null;
+  const shieldCapabilities = config.shieldCapabilities;
 
   if (patchShields) {
-    const presetSection = doc.createElement('div');
-    presetSection.className = 'fs-rf-popover-section';
-    const presetRow = createSegmentedRow<ContentShieldPresetId>(
-      doc,
+    const controls = createPopoverShieldControls(doc, {
       tagPrefix,
-      'Preset',
-      PRESET_CHOICES,
-      (presetId) => {
-        const target = PRESET_STATE_BY_ID.get(presetId);
-        if (target) {
-          patchShields(() => ({ ...target }));
-        }
-      },
-      'radiogroup',
-    );
-    presetSection.append(presetRow.row);
-    popover.append(presetSection);
-
-    const mediaRow = createSegmentedRow<MediaFilterMode>(
-      doc,
-      tagPrefix,
-      'Photos & videos',
-      POPOVER_MEDIA_CHOICES,
-      (mediaMode) => patchShields((cur) => ({ ...cur, mediaMode })),
-    );
-    const linkRow = createSegmentedRow<LinkFilterMode>(
-      doc,
-      tagPrefix,
-      'Links',
-      POPOVER_LINK_CHOICES,
-      (linkMode) => patchShields((cur) => ({ ...cur, linkMode })),
-    );
-    const emojiRow = createSegmentedRow<EmojiFilterMode>(
-      doc,
-      tagPrefix,
-      'Emojis',
-      EMOJI_MODE_CHOICES,
-      (emojiMode) => patchShields((cur) => ({ ...cur, emojiMode })),
-    );
-    const tagOnlyRow = createSwitchRow(
-      doc,
-      `${tagPrefix}-switch`,
-      `Hide tag-only ${nounPlural}`,
-      () => patchShields((cur) => ({ ...cur, hideTagOnly: !cur.hideTagOnly })),
-    );
-    const mentionSpamRow = createSwitchRow(doc, `${tagPrefix}-switch`, 'Limit @mention spam', () =>
-      patchShields((cur) => ({ ...cur, limitMentions: !cur.limitMentions })),
-    );
-    const minWordsRow = createStepperRow(doc, tagPrefix, 'Min written words', {
-      max: MAX_MIN_WORDS_CAP,
-      onStep: (delta) =>
-        patchShields((cur) => ({
-          ...cur,
-          minWords: clampNumber(cur.minWords + delta, 0, MAX_MIN_WORDS_CAP),
-        })),
+      nounPlural,
+      capabilities: shieldCapabilities,
+      patchShields,
     });
-    const popRows = doc.createElement('div');
-    popRows.className = 'fs-rf-popover-rows';
-    popRows.append(
-      mediaRow.row,
-      linkRow.row,
-      emojiRow.row,
-      tagOnlyRow.row,
-      mentionSpamRow.row,
-      minWordsRow.row,
-    );
-    popover.append(popRows);
-
-    syncShieldControls = (shields, paused) => {
-      const matchedPreset = detectContentShieldPreset(shields);
-      presetRow.setValue(!paused && matchedPreset !== 'custom' ? matchedPreset : null);
-      setPresenceAttr(popRows, 'data-paused', paused);
-      mediaRow.setValue(shields.mediaMode);
-      linkRow.setValue(shields.linkMode);
-      emojiRow.setValue(shields.emojiMode);
-      tagOnlyRow.setChecked(shields.hideTagOnly);
-      mentionSpamRow.setChecked(shields.limitMentions);
-      minWordsRow.setValue(shields.minWords);
-    };
+    popover.append(controls.presetSection, controls.rowsContainer);
+    syncShieldControls = controls.sync;
   }
   applySchemeAttr(popover, initialIsDark);
   doc.body.append(popover);
@@ -719,6 +797,9 @@ export function mountScopeFilterInstrument(
     } else if (nextAnchor !== 'bar' && prevAnchor === 'bar') {
       view.removeEventListener('scroll', onBarScrollOrResize);
       view.removeEventListener('resize', onBarScrollOrResize);
+    }
+    if (!isOpen && wasOpen && !disposed) {
+      handlers.onPopoverClose?.();
     }
   };
 
@@ -980,20 +1061,20 @@ export function mountScopeFilterInstrument(
     if (bar) {
       bar.chips.sync(!state.revealAllActive && buckets.length > 0, buckets, breakdownText);
       syncRevealButton(bar.revealBtn, !state.revealAllActive && total === 0, state.revealAllActive);
-      const modeLabel = formatModeTriggerLabel(state);
+      const modeLabel = formatModeTriggerLabel(state, shieldCapabilities);
       setTextIfChanged(bar.modeText, modeLabel);
       setAttrIfChanged(bar.modeBtn, 'aria-label', `${scopeTitle} filter settings: ${modeLabel}`);
     }
 
-    // Subtle badge pop when filtered count ticks up while docked.
+    // Subtle badge pop when filtered count ticks up while docked (skip restarting an in-flight pop).
     if (
       isDocked &&
       !state.revealAllActive &&
       lastCount >= 0 &&
       total > lastCount &&
+      !badgeAnim &&
       !prefersReducedMotion()
     ) {
-      badgeAnim?.cancel();
       badgeAnim = startAnimation(
         dockStatus.badge,
         [
@@ -1056,6 +1137,7 @@ export function mountScopeFilterInstrument(
     root: bar?.root ?? dock,
     dock,
     update,
+    isPopoverOpen: () => popoverAnchor !== null,
     diagnostics: (detailed = false) => {
       const mounted = !disposed && dock.isConnected;
       const visible = mounted && !dock.hidden;

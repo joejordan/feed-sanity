@@ -206,7 +206,14 @@ describe('gmailSite adapter (zero React, strict Trusted Types, ThreadListCapabil
     expect(kwRow.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(dynRow.hasAttribute(HIDDEN_ATTR)).toBe(false);
     expect(badges.at(-1)).toEqual({ count: 0, failed: false });
-    expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock"]')).toBeNull();
+    // An open popover stays mounted as `Filters · Off` instead of vanishing mid-edit, then unmounts once closed.
+    expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock"]')).not.toBeNull();
+    document
+      .querySelector<HTMLButtonElement>('[data-feed-sanity="gmail-inbox-dock-trigger"]')!
+      .click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-feed-sanity="gmail-inbox-dock"]')).toBeNull(),
+    );
     expect(document.querySelector('#feed_sanity_clutter_gmail_hide_side_panel')).toBeNull();
     expect(document.querySelector('#feed_sanity_custom_stylesheet')).toBeNull();
   });

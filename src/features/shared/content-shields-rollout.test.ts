@@ -329,7 +329,7 @@ describe('cross-site Content Shields rollout (X, Instagram, Reddit)', () => {
     cleanups.push(() => siteSettings.dispose?.());
     cleanups.push(() => themeLibrary.dispose());
 
-    for (const siteId of ['facebook', 'x', 'instagram', 'reddit'] as const) {
+    for (const siteId of ['facebook', 'x', 'instagram', 'reddit', 'youtube'] as const) {
       const session = createStandaloneSiteSession({
         siteId,
         storagePrefix: `v2/${siteId}/test`,
@@ -347,6 +347,10 @@ describe('cross-site Content Shields rollout (X, Instagram, Reddit)', () => {
       expect(searchIds, `${siteId} should expose shield:media in standalone Settings`).toContain(
         'shield:media',
       );
+      expect(
+        searchIds,
+        `${siteId} should expose shield:min-words in standalone Settings`,
+      ).toContain('shield:min-words');
     }
   });
 });

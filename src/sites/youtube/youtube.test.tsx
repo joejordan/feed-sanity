@@ -11,6 +11,7 @@ import { youtubeSite } from '.';
 import { YT_COMMENT_SHIELD_KEYS } from './content-shields';
 import {
   countChatMessageEmojis,
+  countChatMessageWords,
   countUnicodeEmojis,
   isEmojiOnlyChatMessage,
   isEmojiOnlyText,
@@ -397,8 +398,12 @@ describe('youtubeSite adapter (Polymer/ViewModel, strict Trusted Types, Watch Qo
     expect(normalRow.getAttribute(HIDDEN_ATTR)).toBeNull();
     expect(pinnedCopy.getAttribute(HIDDEN_ATTR)).toBeNull();
 
-    // Paid chat hide stylesheet and theme stylesheet both mirrored into iframe#chatframe
-    expect(chatDoc.querySelector('#feed_sanity_yt_hide_chat_paid')).not.toBeNull();
+    // Paid chat hide stylesheet (including Super Stickers & memberships) and theme stylesheet both mirrored into iframe#chatframe
+    const paidCss = chatDoc.querySelector('#feed_sanity_yt_hide_chat_paid')?.textContent ?? '';
+    expect(paidCss).toContain('yt-live-chat-paid-message-renderer');
+    expect(paidCss).toContain('yt-live-chat-paid-sticker-renderer');
+    expect(paidCss).toContain('yt-live-chat-membership-item-renderer');
+    expect(paidCss).toContain('yt-live-chat-donation-announcement-renderer');
     await vi.waitFor(() =>
       expect(document.querySelector('#feed_sanity_user_theme')?.textContent).toContain(
         '--yt-sys-color-baseline--base-background',
@@ -1035,12 +1040,143 @@ describe('youtubeSite adapter (Polymer/ViewModel, strict Trusted Types, Watch Qo
 
     itemsHeight = 640;
     await setYouTubeOptions(platform, { yt_hide_chat_emoji_only: false });
-    expect(chatDoc.querySelector('[data-feed-sanity="yt-chat-dock"]')).toBeNull();
-    expect(chatDoc.querySelector('#fs-yt-chat-popover')).toBeNull();
+    // Message stream & pre-hide CSS tear down and re-sync height, while the dock stays reachable (`Filters · Off`) until disabled.
+    expect(chatDoc.querySelector('[data-feed-sanity="yt-chat-dock"]')).not.toBeNull();
+    expect(chatDoc.querySelector('#fs-yt-chat-popover')).not.toBeNull();
     expect(chatDoc.querySelector('#feed_sanity_yt_chat_prehide')).toBeNull();
     expect(visibleRow.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
     expect(initialSpam.hasAttribute('data-feed-sanity-chat-checked')).toBe(false);
     expect(offset.style.height).toBe('640px');
+
+    await setYouTubeOptions(platform, {
+      yt_hide_chat_emoji_only: false,
+      yt_chat_show_filter_dock: false,
+    });
+    expect(chatDoc.querySelector('[data-feed-sanity="yt-chat-dock"]')).toBeNull();
+    expect(chatDoc.querySelector('#fs-yt-chat-popover')).toBeNull();
+  });
+
+  it('applies Truth Social-style Content Shields (emoji limit + minimum written words + presets) in YouTube Live Chat and its floating dock', async () => {
+    const chatDoc = mountChatFrame();
+    const items = chatDoc.createElement('div');
+    items.id = 'items';
+
+    const oneWordRow = makeChatRow(chatDoc, 'Viewer1', (msg) => {
+      msg.textContent = 'W';
+    });
+    const mentionShortRow = makeChatRow(chatDoc, 'Viewer1b', (msg) => {
+      msg.textContent = '@kaan_ozdn np';
+    });
+    const shortEmojiRow = makeChatRow(chatDoc, 'Viewer2', (msg) => {
+      msg.append(makeChatEmote(chatDoc, ':pog:'), chatDoc.createTextNode(' nice'));
+    });
+    const punctOnlyRow = makeChatRow(chatDoc, 'Viewer3', (msg) => {
+      msg.textContent = '!!! ???';
+    });
+    const linkOnlyRow = makeChatRow(chatDoc, 'Viewer4', (msg) => {
+      const a = chatDoc.createElement('a');
+      a.href = 'https://example.com/clip';
+      a.textContent = 'https://example.com/clip';
+      msg.append(a);
+    });
+    const substantiveRow = makeChatRow(chatDoc, 'Viewer5', (msg) => {
+      msg.append(
+        makeChatEmote(chatDoc, '🔥'),
+        chatDoc.createTextNode(' Really great breakdown of the benchmark'),
+      );
+    });
+    const emojiWallRow = makeChatRow(chatDoc, 'Viewer6', (msg) => {
+      msg.append(
+        chatDoc.createTextNode('This is such a fun stream '),
+        makeChatEmote(chatDoc, ':a:'),
+        makeChatEmote(chatDoc, ':b:'),
+        makeChatEmote(chatDoc, ':c:'),
+        makeChatEmote(chatDoc, ':d:'),
+      );
+    });
+    const unhydratedRow = makeChatRow(chatDoc, 'Viewer7');
+    const emptyMsgRow = makeChatRow(chatDoc, 'Viewer8', (msg) => {
+      msg.textContent = '   ';
+    });
+
+    expect(countChatMessageWords(oneWordRow)).toBe(1);
+    expect(countChatMessageWords(mentionShortRow)).toBe(1);
+    expect(countChatMessageWords(shortEmojiRow)).toBe(1);
+    expect(countChatMessageWords(punctOnlyRow)).toBe(0);
+    expect(countChatMessageWords(linkOnlyRow)).toBe(0);
+    expect(countChatMessageWords(substantiveRow)).toBe(6);
+    expect(countChatMessageWords(emojiWallRow)).toBe(6);
+    expect(countChatMessageWords(unhydratedRow)).toBe(0);
+    expect(countChatMessageWords(emptyMsgRow)).toBe(0);
+
+    items.append(
+      oneWordRow,
+      mentionShortRow,
+      shortEmojiRow,
+      punctOnlyRow,
+      linkOnlyRow,
+      substantiveRow,
+      emojiWallRow,
+      unhydratedRow,
+      emptyMsgRow,
+    );
+    chatDoc.body.append(items);
+
+    const { platform } = makePlatform({
+      'v2/youtube/anonymous/options': {
+        yt_chat_emoji_mode: 'limit',
+        yt_chat_emoji_spam_max: 3,
+        yt_chat_min_words: 2,
+      },
+    });
+    const failed = await startSite(youtubeSite, platform);
+    await flush();
+    expect(failed).toEqual([]);
+
+    // Messages with < 2 written words or > 3 emojis hide; substantive message & unhydrated/empty Polymer rows stay visible.
+    expect(oneWordRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(mentionShortRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(shortEmojiRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(punctOnlyRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(linkOnlyRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(emojiWallRow.getAttribute(HIDDEN_ATTR)).toBe('none');
+    expect(substantiveRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(unhydratedRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(emptyMsgRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Floating Live Chat dock popover renders capability-scoped shields (Emojis + Max emojis + Min written words) and updates live.
+    const dockTrigger = chatDoc.querySelector<HTMLButtonElement>(
+      '[data-feed-sanity="yt-chat-dock-trigger"]',
+    )!;
+    dockTrigger.click();
+    const pop = chatDoc.querySelector<HTMLDivElement>('#fs-yt-chat-popover')!;
+    expect(pop.hidden).toBe(false);
+    expect(pop.textContent).toContain('short');
+    expect(pop.textContent).toContain('emoji');
+    expect(pop.textContent).toContain('Max emojis');
+    expect(pop.textContent).toContain('Min written words');
+    expect(pop.textContent).not.toContain('Photos & videos');
+
+    // Raising Max emojis from 3 -> 4 via dock stepper reveals `emojiWallRow` live.
+    pop.querySelector<HTMLButtonElement>('button[aria-label="Increase maximum emojis"]')!.click();
+    await flush();
+    expect(emojiWallRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+
+    // Clicking Anti-Spam preset switches to emoji-only (minWords = 0) and reveals short text rows while hiding emoji-only.
+    const emojiOnlyRow = makeChatRow(chatDoc, 'Viewer9', (msg) => {
+      msg.textContent = '🔥🔥';
+    });
+    items.append(emojiOnlyRow);
+    await flush();
+
+    const antiSpamRadio = [...pop.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+      (btn) => btn.textContent === 'Anti-Spam',
+    )!;
+    antiSpamRadio.click();
+    await flush();
+    expect(oneWordRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(shortEmojiRow.getAttribute(HIDDEN_ATTR)).toBeNull();
+    expect(emojiOnlyRow.getAttribute(HIDDEN_ATTR)).toBe('none');
   });
 
   it('filters YouTube Watch comments with Content Shields, isolates top-level comments from replies, supports Keep rules, mounts bar-and-dock, and yields feed dock on /watch', async () => {

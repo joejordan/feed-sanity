@@ -7,14 +7,14 @@
 // dialog saves work in progress; Cancel restores the list as it was.
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import type { ContentShieldTracker } from '../../core/content-signals';
+import type { ContentShieldCapability, ContentShieldTracker } from '../../core/content-signals';
 import type { FilterHitTracker } from '../../core/filter-hits';
 import type { Filter } from '../../core/filter-types';
 import type { SavedData } from '../../core/saved';
 import type { ContentShieldsConfig } from '../../features/shared/content-shields';
 import type { OptionsPanel, PanelProps, PanelSearchItem } from '../options-dialog/panel';
 import type { FilterSchema } from './schema';
-import { getContentShieldTracker } from '../../core/content-signals';
+import { getContentShieldTracker, hasShieldCapability } from '../../core/content-signals';
 import { getFilterHitTracker } from '../../core/filter-hits';
 import { newFilterId, savedFilters, withUniqueIds } from '../../core/filter-types';
 import { definePanel } from '../options-dialog/panel';
@@ -547,62 +547,86 @@ export function SiteFiltersPanel({
 
 function shieldSearchItemsFor(shields: ContentShieldsConfig): readonly PanelSearchItem[] {
   const scopeNames = shields.scopes.map((s) => s.label.toLowerCase());
-  const scopeNouns = shields.scopes.map((s) => s.nounPlural);
-  const tagOnlyTarget = scopeNouns.length > 0 ? scopeNouns.join(' & ') : 'items';
-  return [
+  const tagOnlyNouns = shields.scopes
+    .filter((scope) => hasShieldCapability(scope.capabilities, 'tagOnly'))
+    .map((scope) => scope.nounPlural);
+  const tagOnlyTarget = tagOnlyNouns.length > 0 ? tagOnlyNouns.join(' & ') : 'items';
+  const anyScopeSupports = (cap: ContentShieldCapability): boolean =>
+    shields.scopes.some((scope) => hasShieldCapability(scope.capabilities, cap));
+  const items: PanelSearchItem[] = [
     {
       id: 'shield:presets',
       title: 'Content shield presets (Clean, Anti-Spam, Text-First)',
       description: `Apply a one-click filter preset on ${shields.siteName}.`,
       keywords: ['preset', 'clean', 'anti-spam', 'text-first', 'shield', ...scopeNames],
     },
-    {
+  ];
+  if (anyScopeSupports('media')) {
+    items.push({
       id: 'shield:media',
       title: 'Photos & Videos filter',
       description: 'Allow media, hide media-only items, or hide all photos and videos.',
       keywords: ['photo', 'photos', 'image', 'images', 'video', 'videos', 'media', 'meme'],
-    },
-    {
+    });
+  }
+  if (anyScopeSupports('links')) {
+    items.push({
       id: 'shield:links',
       title: 'Links filter (external or internal)',
       description: 'Hide items containing external links or any internal/external link.',
       keywords: ['link', 'links', 'url', 'external', 'internal', 'card', 'preview'],
-    },
-    {
+    });
+  }
+  if (anyScopeSupports('tagOnly')) {
+    items.push({
       id: 'shield:tag-only',
       title: `Hide tag-only ${tagOnlyTarget}`,
       description: 'Hide items containing only #hashtags or @mentions with zero written words.',
       keywords: ['tag', 'tags', 'hashtag', 'hashtags', 'mention', 'tag-only', 'spam'],
-    },
-    {
+    });
+  }
+  if (anyScopeSupports('mentions')) {
+    items.push({
       id: 'shield:mentions',
       title: 'Block @mention spam',
       description: 'Hide items tagging more than your chosen number of @accounts.',
       keywords: ['mention', 'mentions', 'at', 'spam', 'spammer', 'limit', 'max'],
-    },
-    {
+    });
+  }
+  if (anyScopeSupports('emojis')) {
+    items.push({
       id: 'shield:emojis',
       title: 'Emoji filter',
       description: 'Hide emoji-only items or cap how many emojis an item may include.',
-      keywords: ['emoji', 'emojis', 'emoji-only', 'spam', 'limit'],
-    },
-    {
+      keywords: [
+        'emoji',
+        'emojis',
+        'emote',
+        'emotes',
+        'emoji-only',
+        'spam',
+        'limit',
+        ...scopeNames,
+      ],
+    });
+  }
+  if (anyScopeSupports('minWords')) {
+    items.push({
       id: 'shield:min-words',
       title: 'Minimum written words',
       description: 'Hide short filler items below a minimum written word count.',
-      keywords: ['words', 'short', 'length', 'filler', 'minimum'],
-    },
-    ...(shields.scopes.some((s) => Boolean(s.keys.keywords))
-      ? [
-          {
-            id: 'shield:keywords',
-            title: 'Muted words',
-            description: `Hide ${shields.siteName} items containing any word or phrase in your blocklist.`,
-            keywords: ['mute', 'muted', 'words', 'keywords', 'blocklist', 'phrase', ...scopeNames],
-          },
-        ]
-      : []),
-  ];
+      keywords: ['words', 'short', 'length', 'filler', 'minimum', ...scopeNames],
+    });
+  }
+  if (shields.scopes.some((s) => Boolean(s.keys.keywords))) {
+    items.push({
+      id: 'shield:keywords',
+      title: 'Muted words',
+      description: `Hide ${shields.siteName} items containing any word or phrase in your blocklist.`,
+      keywords: ['mute', 'muted', 'words', 'keywords', 'blocklist', 'phrase', ...scopeNames],
+    });
+  }
+  return items;
 }
 
 /** Creates an Options dialog Filtering panel configured for any site's `FilterSchema`. */

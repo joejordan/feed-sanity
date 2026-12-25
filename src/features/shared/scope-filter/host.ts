@@ -101,7 +101,11 @@ export function createScopeFilterHost(opts: {
       opts.controller.isPaused() ||
       opts.controller.ledger.totalCount > 0 ||
       opts.controller.hasItems?.() === true);
-  const shouldMount = (): boolean => opts.canSchedule?.() !== false && hasContent();
+  // Keep a connected open popover mounted when the user turns off the last rule inside it
+  // so controls don't vanish mid-edit; `onPopoverClose` re-checks once dismissed.
+  const shouldMount = (): boolean =>
+    opts.canSchedule?.() !== false &&
+    (hasContent() || (isConnected() && instrument?.isPopoverOpen?.() === true));
 
   const remove = (): void => {
     flushQueued = false;
@@ -116,6 +120,10 @@ export function createScopeFilterHost(opts: {
       flush();
     },
     ...opts.handlers,
+    onPopoverClose: () => {
+      scheduleIfChanged();
+      opts.handlers?.onPopoverClose?.();
+    },
   };
 
   const flush = (): void => {

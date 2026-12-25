@@ -81,7 +81,8 @@ html[style*="color-scheme: dark"] .fs-rf-popover {
 .fs-rf-popover-sub[hidden],
 .fs-rf-popover-note[hidden],
 .fs-rf-popover-section[hidden],
-.fs-rf-popover-rows[hidden] {
+.fs-rf-popover-rows[hidden],
+.fs-rf-row[hidden] {
   display: none !important;
 }
 

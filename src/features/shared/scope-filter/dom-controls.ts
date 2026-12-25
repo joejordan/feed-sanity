@@ -1,4 +1,5 @@
 import type {
+  ContentShieldCapability,
   ContentShieldPresetId,
   ContentShieldState,
   LinkFilterMode,
@@ -7,9 +8,9 @@ import type {
 import type { ModeChoice } from '../content-shields';
 import type { ScopeFilterInstrumentState } from './types';
 import {
-  CONTENT_SHIELD_PRESETS,
   countActiveContentShields,
   detectContentShieldPreset,
+  getContentShieldPresets,
 } from '../../../core/content-signals';
 import { OWN_ATTR } from '../../../core/surface';
 import { SCOPE_REASON_BUCKET_LABEL } from '../page-tally';
@@ -39,17 +40,23 @@ const PRESET_BAR_LABELS: Readonly<Record<ContentShieldPresetId, string>> = {
   'text-first': 'Text-First',
 };
 
-export const PRESET_STATE_BY_ID: ReadonlyMap<ContentShieldPresetId, ContentShieldState> = new Map(
-  CONTENT_SHIELD_PRESETS.map((p) => [p.id, p.state]),
-);
-
-export const PRESET_CHOICES: readonly (ModeChoice<ContentShieldPresetId> & {
-  readonly title: string;
-})[] = CONTENT_SHIELD_PRESETS.map((p) => ({
-  value: p.id,
-  label: PRESET_BAR_LABELS[p.id],
-  title: p.description,
-}));
+export function buildPopoverPresets(
+  capabilities?: readonly ContentShieldCapability[],
+  nounPlural?: string,
+): {
+  readonly choices: readonly (ModeChoice<ContentShieldPresetId> & { readonly title: string })[];
+  readonly stateById: ReadonlyMap<ContentShieldPresetId, ContentShieldState>;
+} {
+  const presets = getContentShieldPresets(capabilities, nounPlural);
+  return {
+    choices: presets.map((p) => ({
+      value: p.id,
+      label: PRESET_BAR_LABELS[p.id],
+      title: p.description,
+    })),
+    stateById: new Map(presets.map((p) => [p.id, p.state])),
+  };
+}
 
 export interface ReasonBucket {
   readonly label: string;
@@ -110,13 +117,26 @@ export function startAnimation(
   void anim.finished?.catch(() => undefined);
   if (onDone) {
     anim.onfinish = () => onDone(anim);
+    anim.oncancel = () => onDone(anim);
   }
   return anim;
 }
 
+let cachedMatchMedia: typeof globalThis.matchMedia | undefined;
+let reducedMotionMql: MediaQueryList | null = null;
+
 export function prefersReducedMotion(): boolean {
   try {
-    return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    const mm = globalThis.matchMedia;
+    if (typeof mm !== 'function') {
+      return false;
+    }
+    if (mm !== cachedMatchMedia) {
+      const mql = mm('(prefers-reduced-motion: reduce)');
+      cachedMatchMedia = mm;
+      reducedMotionMql = mql;
+    }
+    return reducedMotionMql?.matches === true;
   } catch {
     return false;
   }
@@ -286,10 +306,18 @@ export function createStepperRow(
   tagPrefix: string,
   labelText: string,
   opts: {
+    readonly min?: number;
     readonly max: number;
+    readonly ariaName?: string;
+    readonly ownSuffix?: string;
+    readonly formatValue?: (value: number) => string;
     readonly onStep: (delta: -1 | 1) => void;
   },
 ): { readonly row: HTMLDivElement; readonly setValue: (value: number) => void } {
+  const min = opts.min ?? 0;
+  const ariaName = opts.ariaName ?? labelText.toLowerCase();
+  const ownSuffix = opts.ownSuffix ?? 'step';
+  const formatValue = opts.formatValue ?? ((n: number) => (n > 0 ? `${n}+` : 'Off'));
   const row = createLabeledRow(doc, labelText);
   const stepper = doc.createElement('div');
   stepper.className = 'fs-rf-stepper';
@@ -298,21 +326,21 @@ export function createStepperRow(
 
   const dec = createActionButton(doc, {
     className: 'fs-rf-step-btn',
-    ownTag: `${tagPrefix}-step`,
+    ownTag: `${tagPrefix}-${ownSuffix}`,
     text: '−',
-    ariaLabel: 'Decrease minimum written words',
+    ariaLabel: `Decrease ${ariaName}`,
     onClick: () => opts.onStep(-1),
   });
   const val = doc.createElement('span');
   val.className = 'fs-rf-step-val';
-  val.setAttribute(OWN_ATTR, `${tagPrefix}-step-val`);
+  val.setAttribute(OWN_ATTR, `${tagPrefix}-${ownSuffix}-val`);
   val.setAttribute('aria-live', 'polite');
-  val.textContent = 'Off';
+  val.textContent = formatValue(min);
   const inc = createActionButton(doc, {
     className: 'fs-rf-step-btn',
-    ownTag: `${tagPrefix}-step`,
+    ownTag: `${tagPrefix}-${ownSuffix}`,
     text: '+',
-    ariaLabel: 'Increase minimum written words',
+    ariaLabel: `Increase ${ariaName}`,
     onClick: () => opts.onStep(1),
   });
   stepper.append(dec, val, inc);
@@ -320,8 +348,8 @@ export function createStepperRow(
   return {
     row,
     setValue: (n) => {
-      setTextIfChanged(val, n > 0 ? `${n}+` : 'Off');
-      dec.disabled = n <= 0;
+      setTextIfChanged(val, formatValue(n));
+      dec.disabled = n <= min;
       inc.disabled = n >= opts.max;
     },
   };
@@ -461,24 +489,31 @@ export function summarizeHiddenReasons(state: ScopeFilterInstrumentState): Hidde
   } else if (extraAds > 0) {
     buckets.push({ label: 'ads', count: extraAds });
   }
+  if (buckets.length === 1) {
+    const only = buckets[0]!;
+    return { total, buckets, breakdownText: `${only.count} ${only.label}` };
+  }
   buckets.sort((a, b) => b.count - a.count);
   const breakdownText = buckets.map((b) => `${b.count} ${b.label}`).join(' · ');
   return { total, buckets, breakdownText };
 }
 
-export function formatModeTriggerLabel(state: ScopeFilterInstrumentState): string {
+export function formatModeTriggerLabel(
+  state: ScopeFilterInstrumentState,
+  capabilities?: readonly ContentShieldCapability[],
+): string {
   if (state.revealAllActive) {
     return 'Paused';
   }
   if (state.shields) {
-    const preset = detectContentShieldPreset(state.shields);
+    const preset = detectContentShieldPreset(state.shields, capabilities);
     if (preset === 'clean') {
       return state.hasHideRule ? 'Custom' : 'Filters · Off';
     }
     if (preset !== 'custom') {
       return PRESET_BAR_LABELS[preset];
     }
-    const activeCount = countActiveContentShields(state.shields);
+    const activeCount = countActiveContentShields(state.shields, capabilities);
     return activeCount > 0 ? `Custom (${activeCount})` : 'Filters';
   }
   return state.hasHideRule ? 'Filters' : 'Filters · Off';

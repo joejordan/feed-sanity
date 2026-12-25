@@ -966,8 +966,9 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
             yt_hide_ai_ask: true,
             yt_ad_auto_mute: true,
             yt_hide_chat_paid: true,
-            yt_hide_chat_emoji_only: true,
-            yt_hide_chat_emoji_spam: true,
+            yt_chat_emoji_mode: 'limit',
+            yt_chat_emoji_spam_max: 3,
+            yt_chat_min_words: 2,
             yt_chat_keywords: 'spam\n',
           },
           'v2/youtube/anonymous/theme': applyThemePreset(
@@ -1025,18 +1026,20 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
         )
         .toBe(false);
 
-      // Same-origin Live Chat iframe: spam, emoji-only (`<img>` & Unicode), emoji-spam (> 3), and paid rows hide;
-      // mixed text+emoji (<= 3), plain numbers, normal rows & pinned banner copy stay visible!
+      // Same-origin Live Chat iframe: spam, emoji-only (`<img>` & Unicode, 0 words), short (< 2 words),
+      // emoji-spam (> 3), and paid rows hide; multi-word mixed text+emoji (<= 3), normal rows & pinned copy stay visible!
       const chatFrame = page.frameLocator('#chatframe');
       await expect(chatFrame.locator('#chat-spam')).toBeHidden();
       await expect(chatFrame.locator('#chat-emoji-unicode')).toBeHidden();
       await expect(chatFrame.locator('#chat-emoji-img')).toBeHidden();
       await expect(chatFrame.locator('#chat-emoji-spam')).toBeHidden();
+      await expect(chatFrame.locator('#chat-short-word')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-three')).toBeHidden();
+      await expect(chatFrame.locator('#chat-numbers')).toBeHidden();
       await expect(chatFrame.locator('#chat-super')).toBeHidden();
+      await expect(chatFrame.locator('#chat-super-sticker')).toBeHidden();
       await expect(chatFrame.locator('#chat-ticker')).toBeHidden();
       await expect(chatFrame.locator('#chat-emoji-mixed')).toBeVisible();
-      await expect(chatFrame.locator('#chat-emoji-three')).toBeVisible();
-      await expect(chatFrame.locator('#chat-numbers')).toBeVisible();
       await expect(chatFrame.locator('#chat-ok')).toBeVisible();
       await expect(chatFrame.locator('#pinned-copy')).toBeVisible();
 
@@ -1105,19 +1108,36 @@ test.describe('multi-site E2E (X.com and Instagram)', () => {
       await expect(chatFrame.locator('#chat-dynamic-ok')).toBeVisible();
 
       // Verify the unified floating Live Chat dock mounts inside the real Chromium same-origin
-      // iframe, opens its popover, pauses via "Show all", and resumes cleanly.
+      // iframe, exposes emoji limit + min-words steppers, pauses via "Show all", and resumes cleanly.
       await page.locator('#chatframe').scrollIntoViewIfNeeded();
       const chatDock = chatFrame.locator('[data-feed-sanity="yt-chat-dock"]');
       await expect(chatDock).toBeVisible();
       await chatFrame.locator('[data-feed-sanity="yt-chat-dock-trigger"]').click();
       const chatPopover = chatFrame.locator('#fs-yt-chat-popover');
       await expect(chatPopover).toBeVisible();
+      await expect(chatPopover).toContainText('Max emojis');
+      await expect(chatPopover).toContainText('Min written words');
       await chatFrame.locator('[data-feed-sanity="yt-chat-pop-reveal"]').click();
       await expect(chatFrame.locator('#chat-spam')).toBeVisible();
       await expect(chatFrame.locator('#chat-emoji-unicode')).toBeVisible();
+      await expect(chatFrame.locator('#chat-short-word')).toBeVisible();
       await chatFrame.locator('[data-feed-sanity="yt-chat-pop-reveal"]').click();
       await expect(chatFrame.locator('#chat-spam')).toBeHidden();
       await expect(chatFrame.locator('#chat-emoji-unicode')).toBeHidden();
+      await expect(chatFrame.locator('#chat-short-word')).toBeHidden();
+      // Stepping Min written words down from 2 -> 1 -> Off reveals 1-word rows while keeping emoji-spam (> 3) hidden!
+      const decMinWords = chatPopover.getByRole('button', {
+        name: 'Decrease minimum written words',
+      });
+      await decMinWords.click();
+      await expect(chatFrame.locator('#chat-short-word')).toBeVisible();
+      await expect(chatFrame.locator('#chat-emoji-three')).toBeVisible();
+      await expect(chatFrame.locator('#chat-numbers')).toBeVisible();
+      await expect(chatFrame.locator('#chat-emoji-img')).toBeHidden();
+      await expect(chatFrame.locator('#chat-emoji-spam')).toBeHidden();
+      // Restore min_words back to 2 so `#items` height matches the expected post-append growth.
+      await chatPopover.getByRole('button', { name: 'Increase minimum written words' }).click();
+      await expect(chatFrame.locator('#chat-short-word')).toBeHidden();
       await chatFrame.locator('[data-feed-sanity="yt-chat-dock-trigger"]').click();
       await expect(chatPopover).toBeHidden();
       await expect

@@ -116,7 +116,8 @@ const KNOWN_SECTIONS: Readonly<Record<string, SectionMeta>> = {
     group: 'site',
     order: 35,
     icon: 'sliders',
-    subtitle: 'Filter noisy messages, paid tickers, and reactions in Live Chat.',
+    subtitle:
+      'Live stream clutter toggles and floating chat dock — emoji, min-word, and muted-word shields live in Filtering.',
   },
   'Appearance': {
     group: 'site',

@@ -9,10 +9,15 @@ import {
   detectContentShieldPreset,
   evaluateContentShields,
   extractBodySignals,
+  extractLiveChatMessageSignals,
+  getContentShieldPresets,
   getContentShieldTracker,
   hasActiveContentShields,
+  isDefaultChatEmojiImage,
+  LIVE_CHAT_SHIELD_CAPABILITIES,
   normalizeContentShieldState,
   normalizeNonNegativeInt,
+  projectContentShieldState,
   summarizeContentShields,
 } from './content-signals';
 import { DEFAULT_EMOJI_SPAM_MAX } from './emoji';
@@ -325,5 +330,149 @@ describe('core/content-signals', () => {
       maxEmojis: DEFAULT_EMOJI_SPAM_MAX,
       minWords: 0,
     });
+  });
+
+  it('scopes presets, active counts, evaluation, and summaries to LIVE_CHAT_SHIELD_CAPABILITIES', () => {
+    const presets = getContentShieldPresets(LIVE_CHAT_SHIELD_CAPABILITIES, 'messages');
+    expect(presets.map((p) => p.id)).toEqual(['clean', 'anti-spam', 'text-first']);
+    expect(presets[0]!.description).toBe('Allow all messages; rely on muted words only.');
+    expect(presets[1]!.description).toBe('Hide emoji-only messages.');
+    expect(presets[1]!.state.mediaMode).toBe('allow');
+    expect(presets[1]!.state.hideTagOnly).toBe(false);
+    expect(presets[1]!.state.emojiMode).toBe('emoji-only');
+    expect(presets[2]!.description).toBe('Hide messages with > 3 emojis or < 3 written words.');
+    expect(presets[2]!.state.emojiMode).toBe('limit');
+    expect(presets[2]!.state.minWords).toBe(3);
+    // Unsupported thresholds (`maxMentions`, `maxEmojis`) reset to canonical defaults so no-op equality holds.
+    expect(presets[2]!.state.maxMentions).toBe(DEFAULT_MENTION_SPAM_MAX);
+    expect(
+      projectContentShieldState({ ...DEFAULT_CONTENT_SHIELD_STATE, maxMentions: 1, maxEmojis: 9 }, [
+        'minWords',
+      ]),
+    ).toEqual({
+      ...DEFAULT_CONTENT_SHIELD_STATE,
+      maxMentions: DEFAULT_MENTION_SPAM_MAX,
+      maxEmojis: DEFAULT_EMOJI_SPAM_MAX,
+    });
+
+    // Unsupported shield dimensions are ignored when capabilities are restricted.
+    const mixedState = {
+      ...DEFAULT_CONTENT_SHIELD_STATE,
+      mediaMode: 'all' as const,
+      hideTagOnly: true,
+      emojiMode: 'emoji-only' as const,
+    };
+    expect(projectContentShieldState(mixedState, LIVE_CHAT_SHIELD_CAPABILITIES)).toEqual({
+      ...DEFAULT_CONTENT_SHIELD_STATE,
+      emojiMode: 'emoji-only',
+    });
+    expect(countActiveContentShields(mixedState, LIVE_CHAT_SHIELD_CAPABILITIES)).toBe(1);
+    expect(detectContentShieldPreset(mixedState, LIVE_CHAT_SHIELD_CAPABILITIES)).toBe('anti-spam');
+    expect(summarizeContentShields(mixedState, 'messages', 0, LIVE_CHAT_SHIELD_CAPABILITIES)).toBe(
+      'Hiding messages with emoji-only.',
+    );
+    expect(
+      summarizeContentShields(
+        DEFAULT_CONTENT_SHIELD_STATE,
+        'messages',
+        0,
+        LIVE_CHAT_SHIELD_CAPABILITIES,
+      ),
+    ).toBe('Allowing all messages. Pick a preset or tune any shield below.');
+
+    const mediaSignal = classifyContentSignals({
+      writtenText: 'Check this out now',
+      hasImage: true,
+      hasVideo: false,
+      isQuoted: false,
+      hasLinkCard: false,
+      externalLinkCount: 0,
+      internalLinkCount: 0,
+      mentionCount: 0,
+      hashtagCount: 0,
+    });
+    expect(
+      evaluateContentShields(mediaSignal, mixedState, LIVE_CHAT_SHIELD_CAPABILITIES),
+    ).toBeNull();
+  });
+
+  it('extractLiveChatMessageSignals handles Unicode emojis, custom emotes, mentions, links, non-emoji images, and unhydrated containers', () => {
+    // Empty / whitespace-only containers return null so unhydrated chat rows are never falsely hidden.
+    const empty = document.createElement('span');
+    empty.textContent = '   ';
+    expect(extractLiveChatMessageSignals(empty)).toBeNull();
+
+    const emptyWrapper = document.createElement('span');
+    emptyWrapper.append(document.createElement('span'));
+    expect(extractLiveChatMessageSignals(emptyWrapper)).toBeNull();
+
+    // Custom emote <img> detection across YouTube, Kick, and Twitch patterns.
+    const kickEmote = document.createElement('img');
+    kickEmote.setAttribute('data-emote-id', '12345');
+    const twitchEmote = document.createElement('img');
+    twitchEmote.className = 'emote';
+    const shortcodeEmote = document.createElement('img');
+    shortcodeEmote.setAttribute('alt', ':KEKW:');
+    const normalImg = document.createElement('img');
+    normalImg.setAttribute('alt', 'Avatar');
+    expect(isDefaultChatEmojiImage(kickEmote)).toBe(true);
+    expect(isDefaultChatEmojiImage(twitchEmote)).toBe(true);
+    expect(isDefaultChatEmojiImage(shortcodeEmote)).toBe(true);
+    expect(isDefaultChatEmojiImage(normalImg)).toBe(false);
+
+    // Mixed Unicode + custom emotes + @mention + link + written text.
+    const msg = document.createElement('span');
+    const mention = document.createElement('span');
+    mention.className = 'mention-fragment';
+    mention.textContent = '@streamer';
+    const link = document.createElement('a');
+    link.href = 'https://example.com/clip';
+    link.textContent = 'https://example.com/clip';
+    msg.append(
+      mention,
+      document.createTextNode(' Nice clutch 🔥 '),
+      kickEmote,
+      twitchEmote,
+      document.createTextNode(' '),
+      link,
+    );
+    const signals = extractLiveChatMessageSignals(msg, {
+      isMentionElement: (el) => el.classList.contains('mention-fragment'),
+    });
+    expect(signals).not.toBeNull();
+    expect(signals!.emojiCount).toBe(3);
+    expect(signals!.wordCount).toBe(2);
+    expect(signals!.isEmojiOnly).toBe(false);
+    expect(signals!.mentionCount).toBe(1);
+    expect(signals!.externalLinkCount).toBe(1);
+
+    // Emote + non-emoji image is NOT emoji-only, but still counts the emote.
+    const mixedImg = document.createElement('span');
+    mixedImg.append(shortcodeEmote.cloneNode(), normalImg.cloneNode());
+    const mixedSignals = extractLiveChatMessageSignals(mixedImg);
+    expect(mixedSignals!.emojiCount).toBe(1);
+    expect(mixedSignals!.hasImage).toBe(true);
+    expect(mixedSignals!.isEmojiOnly).toBe(false);
+    expect(mixedSignals!.wordCount).toBe(0);
+
+    // Plain-text @mentions (common on YouTube, Kick, and Twitch) are excluded from written word counts without breaking emails.
+    const plainMention = document.createElement('span');
+    plainMention.textContent = '@kaan_ozdn 2 hours';
+    const plainMentionSignals = extractLiveChatMessageSignals(plainMention)!;
+    expect(plainMentionSignals.wordCount).toBe(2);
+    expect(plainMentionSignals.mentionCount).toBe(1);
+
+    const mentionWithEmoji = document.createElement('span');
+    mentionWithEmoji.textContent = '@alice 🔥🔥';
+    const mentionEmojiSignals = extractLiveChatMessageSignals(mentionWithEmoji)!;
+    expect(mentionEmojiSignals.wordCount).toBe(0);
+    expect(mentionEmojiSignals.mentionCount).toBe(1);
+    expect(mentionEmojiSignals.isEmojiOnly).toBe(false);
+
+    const emailMsg = document.createElement('span');
+    emailMsg.textContent = 'Email user@example.com today';
+    const emailSignals = extractLiveChatMessageSignals(emailMsg)!;
+    expect(emailSignals.mentionCount).toBe(0);
+    expect(emailSignals.wordCount).toBeGreaterThanOrEqual(4);
   });
 });

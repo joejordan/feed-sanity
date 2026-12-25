@@ -21,6 +21,7 @@ import {
   readSavedVideoSpeed,
   X_VIDEO_SPEED_KEY,
 } from '../sites/x/features/video-speed-model';
+import ytLiveChatFeature from '../sites/youtube/features/live-chat';
 import { readThemeDocument, THEME_DATA_KEY } from '../ui/appearance';
 import { applyBackup, exportBackup, parseBackup, resetAllData } from './transfer';
 
@@ -361,5 +362,75 @@ describe('data transfer', () => {
     expect(themeLibrary.list()).toHaveLength(2);
     themeLibrary.dispose();
     siteSettings.dispose?.();
+  });
+
+  it('migrates legacy YouTube Live Chat options during backup parse and respects invalid target keys', async () => {
+    const ytOptions = new Options(extensionStore, '42/yt-options');
+    ytOptions.register(ytLiveChatFeature.options ?? {});
+    await ytOptions.load();
+    const ytSpecs = ytOptions.list();
+
+    // Dual-flag legacy backup (`emoji_only: true` + `emoji_spam: true`) migrates to `limit` + `minWords: 1`.
+    const parsedDual = parseBackup(
+      JSON.stringify({
+        options: { yt_hide_chat_emoji_only: true, yt_hide_chat_emoji_spam: true },
+      }),
+      ytSpecs,
+    );
+    expect(parsedDual.ok).toBe(true);
+    if (parsedDual.ok) {
+      expect(parsedDual.options).toEqual({
+        yt_chat_emoji_mode: 'limit',
+        yt_chat_min_words: 1,
+      });
+    }
+
+    // Legacy pre-upgrade backup with both flags `false` resets active shields back to `'allow'` / `0`.
+    await ytOptions.setMany({ yt_chat_emoji_mode: 'limit', yt_chat_min_words: 3 });
+    const parsedOff = parseBackup(
+      JSON.stringify({
+        options: { yt_hide_chat_emoji_only: false, yt_hide_chat_emoji_spam: false },
+      }),
+      ytSpecs,
+    );
+    expect(parsedOff.ok).toBe(true);
+    if (parsedOff.ok) {
+      expect(parsedOff.options).toEqual({
+        yt_chat_emoji_mode: 'allow',
+        yt_chat_min_words: 0,
+      });
+      await applyBackup(parsedOff, { ...makeStores(), options: ytOptions });
+      expect(ytOptions.get('yt_chat_emoji_mode')).toBe('allow');
+      expect(ytOptions.get('yt_chat_min_words')).toBe(0);
+    }
+
+    // Explicit target key in backup takes precedence over legacy keys, even when invalid
+    // (matching `Options.get` semantics instead of silently applying legacy migration).
+    const parsedExplicit = parseBackup(
+      JSON.stringify({
+        options: { yt_hide_chat_emoji_only: true, yt_chat_emoji_mode: 'allow' },
+      }),
+      ytSpecs,
+    );
+    expect(parsedExplicit.ok).toBe(true);
+    if (parsedExplicit.ok) {
+      expect(parsedExplicit.options).toEqual({
+        yt_chat_emoji_mode: 'allow',
+        yt_chat_min_words: 0,
+      });
+    }
+
+    const parsedInvalidTarget = parseBackup(
+      JSON.stringify({
+        options: { yt_hide_chat_emoji_only: true, yt_chat_emoji_mode: 'bogus' },
+      }),
+      ytSpecs,
+    );
+    expect(parsedInvalidTarget.ok).toBe(true);
+    if (parsedInvalidTarget.ok) {
+      expect(parsedInvalidTarget.options.yt_chat_emoji_mode).toBeUndefined();
+      expect(parsedInvalidTarget.skippedOptions).toBe(2);
+    }
+    ytOptions.dispose();
   });
 });

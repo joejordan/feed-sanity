@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import type {
+  ContentShieldCapability,
   ContentShieldPreset,
   ContentShieldState,
   ContentShieldTracker,
@@ -16,9 +17,10 @@ import type {
   ContentShieldsConfig,
 } from '../../features/shared/content-shields';
 import {
-  CONTENT_SHIELD_PRESETS,
   countActiveContentShields,
   detectContentShieldPreset,
+  getContentShieldPresets,
+  hasShieldCapability,
   summarizeContentShields,
 } from '../../core/content-signals';
 import { parseKeywords } from '../../features/shared/apply-filter-outcome';
@@ -26,8 +28,10 @@ import {
   EMOJI_MODE_CHOICES,
   LINK_MODE_CHOICES,
   listContentShieldOptionKeys,
+  MAX_EMOJIS_CAP,
   MAX_MIN_WORDS_CAP,
   MEDIA_MODE_CHOICES,
+  readContentShieldKeywords,
   readContentShieldState,
   writeContentShieldState,
 } from '../../features/shared/content-shields';
@@ -43,16 +47,11 @@ import {
 import { watchOptionChanges } from '../use-option-value';
 
 const MAX_MENTIONS_CAP = 20;
-const MAX_EMOJIS_CAP = 20;
 const KEYWORDS_PLACEHOLDER = 'crypto\nairdrop\nclick here';
 const NOOP = () => undefined;
 
 function pluralize(count: number, singular: string, plural: string): string {
   return count === 1 ? singular : plural;
-}
-
-function countMutedKeywords(raw: unknown): number {
-  return typeof raw === 'string' ? parseKeywords(raw).length : 0;
 }
 
 function mediaDescription(mode: MediaFilterMode, singular: string, plural: string): string {
@@ -77,10 +76,10 @@ function linkDescription(mode: LinkFilterMode, plural: string, siteName: string)
 
 function emojiDescription(mode: EmojiFilterMode, maxEmojis: number, plural: string): string {
   if (mode === 'emoji-only') {
-    return `Hiding ${plural} made up solely of emojis with no written words.`;
+    return `Hiding ${plural} made up solely of emojis or emotes with no written words.`;
   }
   if (mode === 'limit') {
-    return `Hiding ${plural} with more than ${maxEmojis} Unicode ${pluralize(maxEmojis, 'emoji', 'emojis')}.`;
+    return `Hiding ${plural} with more than ${maxEmojis} ${pluralize(maxEmojis, 'emoji or emote', 'emojis or emotes')}.`;
   }
   return `Allowing emoji reactions and emoji-heavy ${plural}.`;
 }
@@ -100,9 +99,12 @@ function readScopeSnapshot(
 ): ScopeSnapshot {
   const isInheriting =
     scope.matchPrimaryKey !== undefined && options.get(scope.matchPrimaryKey) === true;
-  const effectiveState = isInheriting ? primaryState : readContentShieldState(options, scope.keys);
-  const mutedCount = scope.keys.keywords ? countMutedKeywords(options.get(scope.keys.keywords)) : 0;
-  const activeCount = countActiveContentShields(effectiveState) + (mutedCount > 0 ? 1 : 0);
+  const effectiveState = isInheriting
+    ? primaryState
+    : readContentShieldState(options, scope.keys, scope.capabilities);
+  const mutedCount = readContentShieldKeywords(options, scope.keys).length;
+  const activeCount =
+    countActiveContentShields(effectiveState, scope.capabilities) + (mutedCount > 0 ? 1 : 0);
   return { scope, isInheriting, effectiveState, mutedCount, activeCount };
 }
 
@@ -190,7 +192,7 @@ function MutedWordsDrawer({ optionKey, options, nounPlural, notify }: MutedWords
   const saved = String(options.get(optionKey) ?? '');
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(saved);
-  const count = countMutedKeywords(saved);
+  const count = useMemo(() => parseKeywords(saved).length, [saved]);
   const dirty = draft !== saved;
 
   useEffect(() => {
@@ -263,7 +265,7 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
   const watchedKeys = useMemo(() => {
     const keys: string[] = [];
     for (const scope of config.scopes) {
-      keys.push(...listContentShieldOptionKeys(scope.keys));
+      keys.push(...listContentShieldOptionKeys(scope.keys, scope.capabilities));
       if (scope.matchPrimaryKey) {
         keys.push(scope.matchPrimaryKey);
       }
@@ -276,11 +278,25 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
     [options, watchedKeys],
   );
 
+  const activeScopeConfig =
+    config.scopes.find((scope) => scope.id === activeScopeId) ?? primaryScope;
+  const presets = useMemo(
+    () =>
+      activeScopeConfig
+        ? getContentShieldPresets(activeScopeConfig.capabilities, activeScopeConfig.nounPlural)
+        : [],
+    [activeScopeConfig],
+  );
+
   if (!primaryScope) {
     return null;
   }
 
-  const primaryState = readContentShieldState(options, primaryScope.keys);
+  const primaryState = readContentShieldState(
+    options,
+    primaryScope.keys,
+    primaryScope.capabilities,
+  );
   const snapshots = config.scopes.map((scope) => readScopeSnapshot(scope, options, primaryState));
   const activeSnapshot =
     snapshots.find((entry) => entry.scope.id === activeScopeId) ?? snapshots[0];
@@ -295,18 +311,28 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
     mutedCount,
     activeCount,
   } = activeSnapshot;
-  const activePreset = detectContentShieldPreset(effectiveState);
-  const summaryText = summarizeContentShields(effectiveState, activeScope.nounPlural, mutedCount);
+  const activeCapabilities = activeScope.capabilities;
+  const supports = (cap: ContentShieldCapability): boolean =>
+    hasShieldCapability(activeCapabilities, cap);
+  const activePreset = detectContentShieldPreset(effectiveState, activeCapabilities);
+  const summaryText = summarizeContentShields(
+    effectiveState,
+    activeScope.nounPlural,
+    mutedCount,
+    activeCapabilities,
+  );
 
   const setOption = (key: string, value: boolean | number | string) => {
     void options.set(key, value);
   };
 
+  const writeOpts = activeCapabilities ? { capabilities: activeCapabilities } : undefined;
+
   const applyPreset = (preset: ContentShieldPreset) => {
-    const previous = readContentShieldState(options, activeScope.keys);
-    void writeContentShieldState(options, activeScope.keys, preset.state);
+    const previous = readContentShieldState(options, activeScope.keys, activeCapabilities);
+    void writeContentShieldState(options, activeScope.keys, preset.state, writeOpts);
     notify?.(`Applied ${preset.label} shields to ${activeScope.label}`, () => {
-      void writeContentShieldState(options, activeScope.keys, previous);
+      void writeContentShieldState(options, activeScope.keys, previous, writeOpts);
     });
   };
 
@@ -315,10 +341,16 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
       return;
     }
     const matchKey = activeScope.matchPrimaryKey;
-    const prevReplyState = readContentShieldState(options, activeScope.keys);
-    void writeContentShieldState(options, activeScope.keys, primaryState, { [matchKey]: false });
+    const prevReplyState = readContentShieldState(options, activeScope.keys, activeCapabilities);
+    void writeContentShieldState(options, activeScope.keys, primaryState, {
+      ...writeOpts,
+      extraPatch: { [matchKey]: false },
+    });
     notify?.(`Copied ${primaryScope.label} shields into ${activeScope.label}`, () => {
-      void writeContentShieldState(options, activeScope.keys, prevReplyState, { [matchKey]: true });
+      void writeContentShieldState(options, activeScope.keys, prevReplyState, {
+        ...writeOpts,
+        extraPatch: { [matchKey]: true },
+      });
     });
   };
 
@@ -368,7 +400,7 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
           aria-label={`Shield presets for ${activeScope.label}`}
           data-fs-jump-id="shield:presets"
         >
-          {CONTENT_SHIELD_PRESETS.map((preset) => (
+          {presets.map((preset) => (
             <button
               key={preset.id}
               type="button"
@@ -422,129 +454,141 @@ export function ContentShields({ config, options, shieldTracker, notify }: Conte
           </div>
         ) : (
           <>
-            <SettingRow
-              title="Photos & Videos"
-              description={mediaDescription(
-                effectiveState.mediaMode,
-                activeScope.nounSingular,
-                activeScope.nounPlural,
-              )}
-              jumpId="shield:media"
-            >
-              <SegmentedControl
-                options={MEDIA_MODE_CHOICES}
-                value={effectiveState.mediaMode}
-                ariaLabel={`Photos and videos filter for ${activeScope.label}`}
-                onChange={(next) => setOption(activeScope.keys.mediaMode, next)}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title="Links"
-              description={linkDescription(
-                effectiveState.linkMode,
-                activeScope.nounPlural,
-                config.siteName,
-              )}
-              jumpId="shield:links"
-            >
-              <SegmentedControl
-                options={LINK_MODE_CHOICES}
-                value={effectiveState.linkMode}
-                ariaLabel={`Links filter for ${activeScope.label}`}
-                onChange={(next) => setOption(activeScope.keys.linkMode, next)}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={`Hide tag-only ${activeScope.nounPlural}`}
-              description={`Hide ${activeScope.nounPlural} containing only #hashtags or @mentions with zero written words.`}
-              htmlFor={tagOnlyId}
-              jumpId="shield:tag-only"
-            >
-              <Switch
-                id={tagOnlyId}
-                checked={effectiveState.hideTagOnly}
-                onChange={(checked) => setOption(activeScope.keys.hideTagOnly, checked)}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title="Block @mention spam"
-              description={
-                effectiveState.limitMentions
-                  ? `Hiding ${activeScope.nounPlural} tagging more than ${effectiveState.maxMentions} ${pluralize(effectiveState.maxMentions, 'account', 'accounts')}.`
-                  : `Hide ${activeScope.nounPlural} tagging too many accounts at once.`
-              }
-              htmlFor={limitMentionsId}
-              jumpId="shield:mentions"
-            >
-              <div className="cs-row-control">
-                {effectiveState.limitMentions && (
-                  <CompactStepper
-                    label="Max @"
-                    ariaLabel={`Maximum @mentions per ${activeScope.nounSingular}`}
-                    value={effectiveState.maxMentions}
-                    min={0}
-                    max={MAX_MENTIONS_CAP}
-                    onChange={(next) => setOption(activeScope.keys.maxMentions, next)}
-                  />
+            {supports('media') && (
+              <SettingRow
+                title="Photos & Videos"
+                description={mediaDescription(
+                  effectiveState.mediaMode,
+                  activeScope.nounSingular,
+                  activeScope.nounPlural,
                 )}
-                <Switch
-                  id={limitMentionsId}
-                  checked={effectiveState.limitMentions}
-                  onChange={(checked) => setOption(activeScope.keys.limitMentions, checked)}
-                />
-              </div>
-            </SettingRow>
-
-            <SettingRow
-              title="Emojis"
-              description={emojiDescription(
-                effectiveState.emojiMode,
-                effectiveState.maxEmojis,
-                activeScope.nounPlural,
-              )}
-              jumpId="shield:emojis"
-            >
-              <div className="cs-row-control">
-                {effectiveState.emojiMode === 'limit' && (
-                  <CompactStepper
-                    label="Max"
-                    ariaLabel={`Maximum emojis per ${activeScope.nounSingular}`}
-                    value={effectiveState.maxEmojis}
-                    min={0}
-                    max={MAX_EMOJIS_CAP}
-                    onChange={(next) => setOption(activeScope.keys.maxEmojis, next)}
-                  />
-                )}
+                jumpId="shield:media"
+              >
                 <SegmentedControl
-                  options={EMOJI_MODE_CHOICES}
-                  value={effectiveState.emojiMode}
-                  ariaLabel={`Emoji filter for ${activeScope.label}`}
-                  onChange={(next) => setOption(activeScope.keys.emojiMode, next)}
+                  options={MEDIA_MODE_CHOICES}
+                  value={effectiveState.mediaMode}
+                  ariaLabel={`Photos and videos filter for ${activeScope.label}`}
+                  onChange={(next) => setOption(activeScope.keys.mediaMode, next)}
                 />
-              </div>
-            </SettingRow>
+              </SettingRow>
+            )}
 
-            <SettingRow
-              title="Minimum written words"
-              description={
-                effectiveState.minWords > 0
-                  ? `Hiding ${activeScope.nounPlural} with fewer than ${effectiveState.minWords} written ${pluralize(effectiveState.minWords, 'word', 'words')} (ignores @mentions, #hashtags, links & emojis).`
-                  : `Off — allow short ${activeScope.nounPlural} of any length.`
-              }
-              jumpId="shield:min-words"
-            >
-              <CompactStepper
-                ariaLabel={`Minimum written words per ${activeScope.nounSingular}`}
-                value={effectiveState.minWords}
-                min={0}
-                max={MAX_MIN_WORDS_CAP}
-                zeroLabel="Off"
-                onChange={(next) => setOption(activeScope.keys.minWords, next)}
-              />
-            </SettingRow>
+            {supports('links') && (
+              <SettingRow
+                title="Links"
+                description={linkDescription(
+                  effectiveState.linkMode,
+                  activeScope.nounPlural,
+                  config.siteName,
+                )}
+                jumpId="shield:links"
+              >
+                <SegmentedControl
+                  options={LINK_MODE_CHOICES}
+                  value={effectiveState.linkMode}
+                  ariaLabel={`Links filter for ${activeScope.label}`}
+                  onChange={(next) => setOption(activeScope.keys.linkMode, next)}
+                />
+              </SettingRow>
+            )}
+
+            {supports('tagOnly') && (
+              <SettingRow
+                title={`Hide tag-only ${activeScope.nounPlural}`}
+                description={`Hide ${activeScope.nounPlural} containing only #hashtags or @mentions with zero written words.`}
+                htmlFor={tagOnlyId}
+                jumpId="shield:tag-only"
+              >
+                <Switch
+                  id={tagOnlyId}
+                  checked={effectiveState.hideTagOnly}
+                  onChange={(checked) => setOption(activeScope.keys.hideTagOnly, checked)}
+                />
+              </SettingRow>
+            )}
+
+            {supports('mentions') && (
+              <SettingRow
+                title="Block @mention spam"
+                description={
+                  effectiveState.limitMentions
+                    ? `Hiding ${activeScope.nounPlural} tagging more than ${effectiveState.maxMentions} ${pluralize(effectiveState.maxMentions, 'account', 'accounts')}.`
+                    : `Hide ${activeScope.nounPlural} tagging too many accounts at once.`
+                }
+                htmlFor={limitMentionsId}
+                jumpId="shield:mentions"
+              >
+                <div className="cs-row-control">
+                  {effectiveState.limitMentions && (
+                    <CompactStepper
+                      label="Max @"
+                      ariaLabel={`Maximum @mentions per ${activeScope.nounSingular}`}
+                      value={effectiveState.maxMentions}
+                      min={0}
+                      max={MAX_MENTIONS_CAP}
+                      onChange={(next) => setOption(activeScope.keys.maxMentions, next)}
+                    />
+                  )}
+                  <Switch
+                    id={limitMentionsId}
+                    checked={effectiveState.limitMentions}
+                    onChange={(checked) => setOption(activeScope.keys.limitMentions, checked)}
+                  />
+                </div>
+              </SettingRow>
+            )}
+
+            {supports('emojis') && (
+              <SettingRow
+                title="Emojis"
+                description={emojiDescription(
+                  effectiveState.emojiMode,
+                  effectiveState.maxEmojis,
+                  activeScope.nounPlural,
+                )}
+                jumpId="shield:emojis"
+              >
+                <div className="cs-row-control">
+                  {effectiveState.emojiMode === 'limit' && (
+                    <CompactStepper
+                      label="Max"
+                      ariaLabel={`Maximum emojis per ${activeScope.nounSingular}`}
+                      value={effectiveState.maxEmojis}
+                      min={0}
+                      max={MAX_EMOJIS_CAP}
+                      onChange={(next) => setOption(activeScope.keys.maxEmojis, next)}
+                    />
+                  )}
+                  <SegmentedControl
+                    options={EMOJI_MODE_CHOICES}
+                    value={effectiveState.emojiMode}
+                    ariaLabel={`Emoji filter for ${activeScope.label}`}
+                    onChange={(next) => setOption(activeScope.keys.emojiMode, next)}
+                  />
+                </div>
+              </SettingRow>
+            )}
+
+            {supports('minWords') && (
+              <SettingRow
+                title="Minimum written words"
+                description={
+                  effectiveState.minWords > 0
+                    ? `Hiding ${activeScope.nounPlural} with fewer than ${effectiveState.minWords} written ${pluralize(effectiveState.minWords, 'word', 'words')} (ignores @mentions, #hashtags, links & emojis).`
+                    : `Off — allow short ${activeScope.nounPlural} of any length.`
+                }
+                jumpId="shield:min-words"
+              >
+                <CompactStepper
+                  ariaLabel={`Minimum written words per ${activeScope.nounSingular}`}
+                  value={effectiveState.minWords}
+                  min={0}
+                  max={MAX_MIN_WORDS_CAP}
+                  zeroLabel="Off"
+                  onChange={(next) => setOption(activeScope.keys.minWords, next)}
+                />
+              </SettingRow>
+            )}
           </>
         )}
 

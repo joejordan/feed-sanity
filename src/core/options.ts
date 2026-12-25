@@ -13,6 +13,8 @@ export interface OptionSpec {
   section: string;
   /** Optional card group heading inside `section` (e.g. `'Quick Shields'`, `'Home Feed'`). */
   group?: string;
+  /** Optional sort order within its card group (lower comes first; unspecified preserves registration order). */
+  order?: number;
   /** When true, tucked inside the card's collapsible "More options" disclosure drawer. */
   advanced?: boolean;
   /** When true, omitted from the generic section list because a custom panel embeds it. */
@@ -38,6 +40,11 @@ export interface OptionSpec {
   title: string;
   description: string;
   default: OptionValue;
+  /**
+   * Optional fallback reader used when this key has not been saved yet, so renamed
+   * or consolidated options preserve legacy saved values until the user edits them.
+   */
+  migrate?: (saved: Readonly<Record<string, OptionValue>>) => OptionValue | undefined;
   /** For a text option: true when the value is several lines, such as a list. */
   multiline?: boolean;
   /**
@@ -89,6 +96,18 @@ type Saved = Record<string, OptionValue>;
 /** True when `value` is one of the option's choices, or the option has none. */
 const isChoice = (spec: OptionSpec, value: OptionValue): boolean =>
   !spec.choices || spec.choices.some((choice) => choice.value === value);
+
+/** True when `value` matches `spec`'s expected primitive type, finiteness, and allowed choices. */
+export function isValidOptionValue(spec: OptionSpec, value: unknown): value is OptionValue {
+  if (
+    value === undefined ||
+    typeof value !== typeof spec.default ||
+    (typeof value === 'number' && !Number.isFinite(value))
+  ) {
+    return false;
+  }
+  return isChoice(spec, value as OptionValue);
+}
 
 /** What the store holds under the storage key. Anything but an object reads as nothing saved. */
 function asSaved(stored: unknown): Saved {
@@ -176,9 +195,16 @@ export class Options implements FeatureOptions<OptionSpecs> {
   get(key: string): OptionValue {
     const spec = this.#spec(key);
     const saved = Object.hasOwn(this.#saved, key) ? this.#saved[key] : undefined;
-    return saved !== undefined && typeof saved === typeof spec.default && isChoice(spec, saved)
-      ? saved
-      : spec.default;
+    if (isValidOptionValue(spec, saved)) {
+      return saved;
+    }
+    if (saved === undefined && spec.migrate) {
+      const migrated = spec.migrate(this.#saved);
+      if (isValidOptionValue(spec, migrated)) {
+        return migrated;
+      }
+    }
+    return spec.default;
   }
 
   async set(key: string, value: OptionValue): Promise<void> {
@@ -247,19 +273,45 @@ export class Options implements FeatureOptions<OptionSpecs> {
     if (this.#pendingSaves > 0) {
       return;
     }
+    const changedKeys: string[] = [];
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const value = after[key];
-      if (before[key] === value) {
-        continue;
+      if (before[key] !== after[key]) {
+        changedKeys.push(key);
       }
-      const known = this.#specs.has(key);
-      const previous = known ? this.get(key) : undefined;
+    }
+    if (changedKeys.length === 0) {
+      return;
+    }
+    // Snapshot every migrated option and every changed known option BEFORE mutating
+    // `#saved` so simultaneous target + legacy key writes evaluate against the final state.
+    const previousValues = new Map<string, OptionValue>();
+    for (const [key, spec] of this.#specs) {
+      if (spec.migrate) {
+        previousValues.set(key, this.get(key));
+      }
+    }
+    for (const key of changedKeys) {
+      if (this.#specs.has(key) && !previousValues.has(key)) {
+        previousValues.set(key, this.get(key));
+      }
+    }
+    for (const key of changedKeys) {
+      const value = after[key];
       if (value === undefined) {
         delete this.#saved[key];
       } else {
         this.#saved[key] = value;
       }
-      if (known && this.get(key) !== previous) {
+    }
+    const toEmit: [string, OptionValue][] = [];
+    for (const [key, previous] of previousValues) {
+      const next = this.get(key);
+      if (next !== previous) {
+        toEmit.push([key, next]);
+      }
+    }
+    for (const [key, next] of toEmit) {
+      if (this.get(key) === next) {
         this.#emit(key);
       }
     }
